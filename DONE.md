@@ -1,0 +1,56 @@
+# DONE
+
+## 2026-12-29 – Erstbau LilDashBoard (Claude)
+
+- Go-Dashboard in `main.go` nach Penpot-Seite "Dotted HUD", Port 6067, Commit `725cada`.
+- Abnahme: gofmt, go vet, go build ohne Befund; Start auf 6067 (HTTP 200); Desktop hell/dunkel, Tablet, Handy im Headless-Browser gegen Penpot verglichen.
+- Offen: nicht gepusht/deployt; nicht auf echtem Handy/Tablet getestet; Work Sans lokal nicht installiert.
+
+## 2026-12-29 – Umbau auf Design "Dotted 3D" (Claude)
+
+- Oberfläche in `main.go` neu: Canvas-Punktschichten, 3D-Ringe, CPU/RAM-Gelände, verwobene Wellen, Speicherzylinder, stufenlose Auslastungsfarbe.
+- `/api/status` liefert zusätzlich `history.ram` (gemessener RAM-Verlauf in Prozent), sonst unverändert.
+- Abnahme: gofmt, go vet, go build ohne Befund; Desktop, Tablet und Handy hell/dunkel im Headless-Browser gegen die PNG-Entwürfe verglichen, Konsole ohne Fehler.
+- Offen: nicht gepusht/deployt; Penpot war nicht verbunden, Maße stammen aus den PNG-Exporten; nicht auf echten Geräten getestet.
+
+## 2026-12-29 – Deployment "Dotted 3D" (Mokona)
+
+- Neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet.
+- Abnahme: gofmt, go vet, go build ohne Befund; HTTP 200 auf Port 6067 (LAN und Tailscale), Screenshot des laufenden Dienstes geprüft, Konsole ohne Meldungen.
+- Offen: nicht gepusht. Nächstes: Radar-Logo (Radar über einer Punktschicht), Entwurf noch nicht begonnen.
+
+## 2026-12-29 – Radar-Logo und Favicon (Claude, Deployment Mokona)
+
+- Abgenommenes Radar-Logo (`logoSVG` in `main.go`) im Kopfbereich und als Favicon, Commit `d766b99`.
+- Neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet.
+- Abnahme: gofmt, go vet, go build ohne Befund; Screenshots Desktop/Tablet/Handy hell/dunkel geprüft; HTTP 200 auf Port 6067, ausgeliefertes Favicon identisch mit dem abgenommenen SVG.
+- Offen: nicht gepusht; nicht auf echten Geräten getestet.
+
+## 2026-12-29 – Glasring-Tacho als Logo und Favicon (Claude, Deployment Mokona)
+
+- Entwurf C "Glasring" in `main.go` mit je einer Palette für Hell und Dunkel, ersetzt das Radar-Logo, Commit `348b6b9`.
+- Neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet.
+- Abnahme: gofmt, go vet, go build ohne Befund; Screenshots Desktop/Handy hell/dunkel und Favicon mit dem Entwurf verglichen; HTTP 200 auf Port 6067.
+- Offen: nicht gepusht; nur in Chromium geprüft, nicht auf echten Geräten; bei 16 px ist der Zeiger nur ein kurzer Stummel.
+
+## 2026-12-29 – Punktschrift und grüne Akzente (Claude, Deployment Mokona)
+
+- Titel und große Zahlen als eckige Dot-Matrix (SVG, zwei Punktreihen pro Strich), Akzente in Hell und Dunkel grün, Commit `73743dc`.
+- Neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet.
+- Abnahme: gofmt, go vet, go build ohne Befund; Screenshots Desktop/Handy hell/dunkel geprüft; HTTP 200 auf Port 6067.
+- Offen: nicht gepusht; nur in Chromium geprüft, nicht auf echten Geräten.
+
+## 2026-12-29 – Alles in Punktschrift, passende Punkt-Icons (Claude)
+
+- Eigene einreihige Punktschrift (Webfont, beim Start aus Punktrastern in `main.go` gebaut) für allen Text außer Titel und großen Zahlen; je Karte und Navigation ein thematisches Punkt-Icon, Commit `17de907`.
+- Doto verglichen und verworfen: kein ↓/↑, unklares %, Punkte nicht aufs Pixelraster zu legen.
+- Abnahme: gofmt, go vet, go build ohne Befund; 320 bis 1920 px hell/dunkel bei 1x und 2x (dazu Stichproben 1,1x bis 3x) im Headless-Browser auf Überlauf, Überlappung und Schrift geprüft, Konsole ohne Fehler.
+- Offen: nicht gepusht/deployt; nur in Chromium/Chrome geprüft, nicht auf echten Geräten; nicht-lateinische Schrift und Emojis in Dienstnamen erscheinen in der Systemschrift.
+- Deployment (Mokona): neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet, HTTP 200 auf Port 6067; weiterhin nicht gepusht.
+
+## 2026-12-29 – Version 1.0.0 (Mokona)
+
+- Versionierung: `var version` in `main.go` (per `-ldflags` überschreibbar), Flag `-version`, "v1.0.0" in der Overview-Zeile, README-Abschnitt "Versioning" (SemVer, Tags `vX.Y.Z`).
+- Deployment nach `~/.local/bin/lildashboard` (vorherige Version: `lildashboard.bak`).
+- Historie für das Release auf einen Commit zusammengefasst, Tag `v1.0.0`; alte Historie als Bundle in `~/Agents/reports/lildashboard-pre-v1.bundle`.
+- Offen: nicht auf echten Geräten getestet.
