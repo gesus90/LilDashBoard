@@ -1,0 +1,159 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// writeDemo schreibt die Oberfläche als statische Seite, die ohne Server läuft. Es
+// wird nichts gemessen oder abgefragt: Alle Werte erfindet demoJS im Browser.
+// Dieselbe Programmversion schreibt immer genau dieselben Dateien.
+func writeDemo(dir string) error {
+	page, _ := buildPage(true)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for name, data := range map[string][]byte{"index.html": page, licenseFile: []byte(hanLicense)} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+			return err
+		}
+	}
+	fmt.Println("Demo written to " + filepath.Join(dir, "index.html"))
+	return nil
+}
+
+// demoJS ersetzt /api/status durch eine erfundene Aufnahme von drei Minuten im selben
+// Format wie snapshot: ruhig, ein Download, ein Rechenjob mit voller CPU und viel RAM,
+// Ergebnis schreiben und hochladen, wieder ruhig. Alle Kurven sind über die Länge der
+// Schleife periodisch, deshalb gibt es an ihrem Ende keinen Sprung. Welches Bild
+// gerade läuft, hängt nur von der Uhrzeit ab, darum passen Verlauf und aktuelle Werte
+// auch nach dem Neuladen zusammen.
+const demoJS = `
+'use strict';
+(function () {
+  var MIB = 1024 * 1024, GIB = 1024 * MIB, TIB = 1024 * GIB, MINUTE = 60000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+  var LOOP = 180, STEP = 2, FRAMES = LOOP / STEP; // Sekunden, Bilder im Takt der echten Messung
+  var THREADS = 48, RAM = 128 * GIB;
+
+  // Fester Zufallswert von 0 bis 1 für die Stelle i.
+  function dice(i, seed) {
+    var x = Math.sin(i * 12.9898 + seed * 78.233) * 43758.5453;
+    return x - Math.floor(x);
+  }
+  function smooth(f) { f = Math.max(0, Math.min(1, f)); return f * f * (3 - 2 * f); }
+  // Weiches Rauschen von 0 bis 1 mit einem neuen Wert alle size Sekunden. size muss
+  // die Schleife ohne Rest teilen, dann schließt das Ende an den Anfang an.
+  function noise(t, size, seed) {
+    var n = LOOP / size, i = Math.floor(t / size), f = smooth(t / size - i);
+    return dice(i % n, seed) * (1 - f) + dice((i + 1) % n, seed) * f;
+  }
+  // Steigt ab from in rise Sekunden auf 1 und fällt in fall Sekunden bis to auf 0.
+  function phase(t, from, to, rise, fall) { return smooth((t - from) / rise) * smooth((to - t) / fall); }
+  function record(fn) { return Array.from({ length: FRAMES }, function (_, i) { return fn(i * STEP); }); }
+  // Folgt den Werten träge wie Temperatur und Load. Der Startwert ist der, bei dem
+  // die Schleife genau dort endet, wo sie beginnt.
+  function lag(list, seconds) {
+    var keep = Math.exp(-STEP / seconds), v = 0;
+    function run() { return list.map(function (x) { return v = v * keep + x * (1 - keep); }); }
+    run();
+    v /= 1 - Math.pow(keep, FRAMES);
+    return run();
+  }
+
+  function download(t) { return phase(t, 22, 66, 9, 12); }
+  function job(t) { return phase(t, 56, 124, 12, 16); }
+  function upload(t) { return phase(t, 112, 154, 8, 14); }
+  var tape = {
+    cpu: record(function (t) {
+      return 6 + 5 * noise(t, 12, 1) + 3 * noise(t, 4, 2) + 15 * download(t) + 9 * upload(t) + job(t) * (62 + 14 * noise(t, 10, 3) + 6 * noise(t, 4, 4));
+    }),
+    ram: record(function (t) { return 34 + 2 * noise(t, 20, 5) + 5 * download(t) + 38 * phase(t, 58, 148, 46, 26); }),
+    rx: record(function (t) { return MIB * (9 + 22 * noise(t, 12, 10) + 14 * noise(t, 4, 11) + download(t) * (150 + 48 * noise(t, 6, 12)) + 30 * job(t) * noise(t, 10, 13)); }),
+    tx: record(function (t) { return MIB * (6 + 20 * noise(t, 10, 20) + 12 * noise(t, 4, 21) + 24 * download(t) + upload(t) * (108 + 40 * noise(t, 6, 22))); }),
+    r: record(function (t) { return MIB * (20 + 70 * noise(t, 12, 30) + 40 * noise(t, 4, 31) + job(t) * (260 + 460 * noise(t, 10, 32)) + 330 * upload(t)); }),
+    w: record(function (t) { return MIB * (30 + 60 * noise(t, 10, 40) + 40 * noise(t, 4, 41) + 380 * download(t) * (0.7 + 0.5 * noise(t, 6, 42)) + 620 * phase(t, 104, 136, 8, 14)); }),
+    procs: record(function (t) { return Math.round(868 + 14 * noise(t, 12, 50) + 96 * job(t)); }),
+    containers: record(function (t) { return 23 + (t >= 54 && t < 140 ? 1 : 0) + (t >= 58 && t < 128 ? 2 : 0); }),
+    cache: record(function (t) { return phase(t, 26, 158, 80, 18); }) // Zwischenspeicher des Jobs
+  };
+  tape.temp = lag(tape.cpu, 9).map(function (v, i) { return 35 + 0.46 * v + 1.5 * noise(i * STEP, 10, 60); });
+  tape.load = [60, 300, 900].map(function (s) { return lag(tape.cpu.map(function (v) { return v / 100 * THREADS; }), s); });
+
+  function loop(i) { return (i % FRAMES + FRAMES) % FRAMES; }
+  function mean(list) { return list.reduce(function (a, b) { return a + b; }, 0) / list.length; }
+
+  // Geprüft wird alle fünf Sekunden statt alle 30, sonst wären es zu wenige Punkte je
+  // Schleife. Unter Last antworten die Dienste langsamer, fail sind die Zeitpunkte ohne Antwort.
+  function service(now, name, seed, ms, busy, fail) {
+    var last = Math.floor(now / 5000), n = LOOP / 5;
+    var checks = Array.from({ length: 120 }, function (_, k) {
+      var i = last - 119 + k, t = i % n * 5;
+      return { t: i * 5000, ms: fail.indexOf(t) >= 0 ? null : ms * (0.7 + 0.35 * noise(t, 15, seed) + 0.25 * dice(i % n, seed + 1) + busy * job(t)) };
+    });
+    var up = checks[119].ms !== null;
+    return { name: name, url: '', state: up ? 'up' : 'down', detail: up ? 'running' : 'timeout', checks: checks };
+  }
+  // Ein Zeitfenster, das sich bis zum Reset von from auf to Prozent füllt. Es läuft mit
+  // der echten Uhr, denn ein Verbrauch, der in der Schleife wieder sinkt, wäre falsch.
+  function quota(now, label, length, shift, from, to) {
+    var begin = Math.floor((now - shift) / length) * length + shift;
+    return { label: label, used: Math.round(from + (to - from) * (now - begin) / length), reset: begin + length, note: '' };
+  }
+  function provider(now, id, plan, extra, resets, windows) {
+    return { id: id, state: 'ok', note: '', at: Math.floor(now / 300000) * 300000, plan: plan, extra: extra, resets: resets, windows: windows };
+  }
+  function drive(label, kind, share, total) {
+    return { label: label, kind: kind, mount: label ? '/mnt/' + label : '/', used: share * total, total: total };
+  }
+
+  window.lilDemo = function () {
+    var now = Date.now(), frame = Math.floor(now / 1000 / STEP), i = loop(frame), count = 121;
+    var history = { now: now, start: (frame - count + 1) * STEP * 1000, step: STEP * 1000, window: 4 * MINUTE };
+    function past(list) { return Array.from({ length: count }, function (_, k) { return list[loop(frame - count + 1 + k)]; }); }
+    ['cpu', 'ram', 'rx', 'tx', 'r', 'w'].forEach(function (key) { history[key] = past(tape[key]); });
+    var temps = past(tape.temp);
+
+    var today = new Date(now), day = 0.3 + 1.6 * (now % DAY) / DAY, month = day + 13.45;
+    var spent = provider(now, 'openrouter', '', '');
+    spent.credit = { day: day, week: day + 4.2, month: month, total: month + 61.3, limit: 40, left: 40 - month,
+      period: 'month', reset: Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1) };
+
+    return {
+      host: 'demo',
+      cpu: { pct: tape.cpu[i], avg: mean(history.cpu), cores: THREADS / 2, threads: THREADS, ghz: 2.4 + 0.021 * tape.cpu[i] },
+      mem: { used: tape.ram[i] / 100 * RAM, total: RAM },
+      temp: { now: tape.temp[i], min: Math.min.apply(null, temps), avg: mean(temps), max: Math.max.apply(null, temps) },
+      net: { rx: tape.rx[i], tx: tape.tx[i] },
+      io: { r: tape.r[i], w: tape.w[i] },
+      // Größen wie nach dem Formatieren, Reihenfolge und Art wie im echten Dashboard:
+      // 1 TB NVMe, HDDs mit 20, 18, 18 und 12 TB, 2 TB NVMe, 500 GB SATA-SSD.
+      fs: [
+        drive('', 'SSD', 0.42, 915.8 * GIB),
+        drive('archive', 'HDD', 0.96, 18.13 * TIB),
+        drive('media', 'HDD', 0.83, 16.31 * TIB),
+        drive('photos', 'HDD', 0.58, 16.31 * TIB),
+        drive('backup', 'HDD', 0.31, 10.86 * TIB),
+        drive('projects', 'SSD', 0.7, 1.79 * TIB),
+        drive('cache', 'SSD', 0.12 + 0.06 * tape.cache[i], 457.4 * GIB)
+      ],
+      uptime: 12 * 86400 + now / 1000 % (30 * 86400),
+      load: tape.load.map(function (list) { return list[i]; }),
+      procs: tape.procs[i],
+      containers: tape.containers[i],
+      history: history,
+      services: [service(now, 'Cloud', 50, 42, 1.1, []), service(now, 'Media', 60, 18, 0.7, []),
+        service(now, 'Wiki', 70, 9, 0.5, []), service(now, 'Backup', 80, 65, 1.6, [95, 100])],
+      usage: [
+        provider(now, 'codex', 'Plus', 'credits:250', { count: 2, until: (Math.floor(now / DAY) + 19) * DAY, note: '' },
+          [quota(now, '5h', 5 * HOUR, 1.4 * HOUR, 12, 64), quota(now, '1w', 7 * DAY, 2.3 * DAY, 20, 71)]),
+        provider(now, 'claude', 'Pro', '', { count: 1, until: (Math.floor(now / DAY) + 8) * DAY, note: '' },
+          [quota(now, '5h', 5 * HOUR, 3.1 * HOUR, 48, 97), quota(now, '7d', 7 * DAY, 5.6 * DAY, 15, 82)]),
+        provider(now, 'agy', '', '', { count: null, until: 0, note: 'bothunreported' },
+          [quota(now, '5h', 5 * HOUR, 0.2 * HOUR, 3, 38), quota(now, '1w', 7 * DAY, 0.8 * DAY, 9, 45)]),
+        spent
+      ]
+    };
+  };
+})();
+`

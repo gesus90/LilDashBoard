@@ -2,11 +2,13 @@
 
 # LilDashBoard
 
-![Version: v1.2.1](https://img.shields.io/badge/Version-v1.2.1-178260?style=flat)
+**[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
+
+![Version: v1.3.0](https://img.shields.io/badge/Version-v1.3.0-178260?style=flat)
 ![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Dependencies: none](https://img.shields.io/badge/Dependencies-none-2ed573?style=flat)
-![UI: German](https://img.shields.io/badge/UI-German-4b5d86?style=flat)
+![UI: 8 languages](https://img.shields.io/badge/UI-8_languages-4b5d86?style=flat)
 
 LilDashBoard is a small dashboard for your Linux server. It is a single program that serves one web page for desktop, tablet and phone.
 
@@ -14,6 +16,13 @@ LilDashBoard is a small dashboard for your Linux server. It is a single program 
 - Status of your own services
 - AI usage of Codex, Claude, Gemini and OpenRouter
 - Light and dark theme
+- Eight languages
+
+## Tested on
+
+LilDashBoard v1.3.0 ran in Docker on Debian 13, Ubuntu 26.04 LTS, Fedora 45, Rocky Linux 10.3, openSUSE Tumbleweed and Alpine 3.25 (native amd64 and emulated arm64 with QEMU). We also tested Arch Linux on amd64.
+
+Containers share the host kernel. Hardware readings depend on what the host exposes through `/proc` and `/sys`.
 
 ## Build
 
@@ -110,6 +119,20 @@ LilDashBoard uses the logins that already exist on your server. Set up only what
 
 Turn a provider off with `off`, for example `-codex off`. Values a provider does not report show as `—`.
 
+## Languages
+
+English, German, Chinese (simplified), Japanese, Spanish, French, Portuguese and Italian. The page follows the language of your browser and falls back to English. You can also choose one under Settings, the choice is stored in the browser.
+
+The texts are in `lang/`. After changing Chinese or Japanese texts, `go test` tells you if characters are missing in the dot font and `fonts/update.go` explains how to add them.
+
+## Demo
+
+```bash
+./lildashboard -demo demo
+```
+
+This writes a static demo to the folder `demo`. It runs on any web host without a server and plays an invented three-minute recording in a loop. All values are made up, nothing comes from your machine.
+
 ## Options
 
 | Option | Default | Meaning |
@@ -120,4 +143,9 @@ Turn a provider off with `off`, for example `-codex off`. Values a provider does
 | `-agy`, `-codex` | `agy`, `codex` | Name or path of the program |
 | `-claude` | `~/.claude/.credentials.json` | Claude Code login, read only |
 | `-openrouter` | `~/.config/lildashboard/openrouter.key` | File with your OpenRouter key |
+| `-demo` | none | Write the static demo to this folder and exit |
 | `-version` | none | Print the version and exit |
+
+## Font license
+
+The Chinese and Japanese characters are a subset of [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font), licensed under the [SIL Open Font License 1.1](fonts/OFL.txt).

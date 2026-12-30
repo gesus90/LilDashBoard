@@ -61,7 +61,9 @@
 - Alle Icons in Karten und Navigation einheitlich 11 x 11 Punkte, Anbieterlogos 24 x 24 Punkte; Abstände unter den Kartentiteln angeglichen.
 - OpenRouter-Key liegt mit 0600 in `~/.config/lildashboard/openrouter.key`.
 - Abnahme: gofmt, go vet, go build ohne Befund; Start mit minimalem PATH und als systemd-User-Dienst, Werte mit den Quellen verglichen; 320 bis 2560 px hell/dunkel ohne Überlauf, Konsole fehlerfrei.
-- Offen: nicht gepusht/deployt; nur in Chrome geprüft. Claude meldet derzeit kein 5-Stunden-Fenster, Codex nur die Woche.
+- Deployment: neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet; HTTP 200 auf Port 6067.
+- Demo auf Cloudflare Pages: https://lildashboard-demo.pages.dev/ (HTTP 200, Inhalt identisch mit dem Export), in der README verlinkt.
+- Offen: nur in Chrome geprüft. Claude meldet derzeit kein 5-Stunden-Fenster, Codex nur die Woche.
 - Deployment (Mokona): neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet; HTTP 200 auf Port 6067, alle vier Anbieter liefern echte Werte (Claude ohne 5-Stunden-Fenster); weiterhin nicht gepusht.
 
 ## 2026-12-30 – Navigation, Kurzform und Abos, Version 1.2.0 (Claude)
@@ -70,7 +72,9 @@
 - Zahl und Ring überlappen nicht mehr: Die Zahl bekommt den Platz links vom Ring abzüglich 14 px, bei Bedarf in kleinerer Schrift.
 - Dashboard endet mit einer AI-Usage-Kurzform je Anbieter, die zu den Details führt. Dort neu: Abo, manuelle Resets (nur gelesen, nie eingelöst) und Codex-Credits.
 - Abnahme: gofmt, go vet, go build ohne Befund; Start mit minimalem PATH und als systemd-User-Dienst; 320 bis 1440 px hell/dunkel bei 1x und 3x ohne Überlauf, Konsole fehlerfrei, kleinster Abstand Zahl zu Ring 14,5 px.
-- Offen: nicht gepusht/deployt; nur in Chrome geprüft. Anthropic nennt die Claude-Resets nur eigenen Programmen (`ineligible_reason: surface`), agy nennt kein Abo; beides erscheint als "—".
+- Deployment: neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet; HTTP 200 auf Port 6067.
+- Demo auf Cloudflare Pages: https://lildashboard-demo.pages.dev/ (HTTP 200, Inhalt identisch mit dem Export), in der README verlinkt.
+- Offen: nur in Chrome geprüft. Anthropic nennt die Claude-Resets nur eigenen Programmen (`ineligible_reason: surface`), agy nennt kein Abo; beides erscheint als "—".
 - Deployment (Mokona): neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet; HTTP 200 auf Port 6067, alle vier Anbieter melden "ok"; weiterhin nicht gepusht.
 
 ## 2026-12-30 – Punkt-Tacho als Logo und Favicon, Version 1.2.1 (Claude, Deployment Mokona)
@@ -79,3 +83,32 @@
 - Abnahme: gofmt, go vet, go build ohne Befund; Screenshots Desktop/Handy hell/dunkel, Logo und Favicon geprüft.
 - Deployment: neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet; HTTP 200 auf Port 6067, Screenshot geprüft.
 - Offen: nicht gepusht; Favicon nicht in echtem Browser-Tab und nicht auf echten Geräten geprüft.
+
+## 2026-12-30 – Mehrsprachigkeit und statische Demo, Version 1.3.0 (Claude)
+
+- Oberfläche in acht Sprachen (`lang/*.json`): Standard ist die Browsersprache, sonst Englisch; in den Einstellungen wählbar, Wechsel ohne Neuladen. Der Server liefert Codes statt Sätzen, Programmausgaben sind englisch.
+- Chinesisch und Japanisch in Punktschrift: nur die gebrauchten Zeichen aus Fusion Pixel Font 12px (SIL OFL, `fonts/OFL.txt`, auf der Seite verlinkt), erzeugt mit `fonts/update.go`. `go test` prüft Vollständigkeit der Texte und Zeichen.
+- `-demo <Ordner>` schreibt eine statische Demo mit erfundenen Werten (`demo.go`), byteweise reproduzierbar.
+- Deutsche Begriffe vereinheitlicht: "Einstellungen", "KI-Nutzung", "Netzwerk", "Speicherplatz", "Kerne", "Laufzeit" statt der englischen.
+- Behoben: Große Zahlen in einreihiger Schrift passten sich nach einem Wechsel der Fensterbreite nicht an.
+- Abnahme: gofmt, go vet, go build, go test ohne Befund; alle Sprachen und Ansichten von 320 bis 2560 px bei 1x bis 3x ohne Überlauf, Konsole fehlerfrei; Demo über einen statischen Server geprüft, ohne echte Daten.
+- Deployment: neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet; HTTP 200 auf Port 6067.
+- Demo auf Cloudflare Pages: https://lildashboard-demo.pages.dev/ (HTTP 200, Inhalt identisch mit dem Export), in der README verlinkt.
+- Offen: nur in Chrome geprüft, nicht auf echten Geräten; Übersetzungen nicht von Muttersprachlern gelesen.
+
+Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
+
+- Demo (`demo.go`): erfundene Aufnahme von drei Minuten in Schleife (Download, Rechenjob, Upload, Ruhe) mit 24 Kernen, 128 GB RAM und sieben Laufwerken. Alle Kurven sind periodisch, KI-Nutzung und Laufzeit folgen der echten Uhr.
+- Speicherplatz: Passen die Zylinder nicht nebeneinander, wird die Karte breiter und die Dienste rücken darunter; reicht auch das nicht, werden es Zeilen mit liegenden Zylindern.
+- Behoben: Bei Netzwerk und Disk I/O brachen die Werte um und drückten die Kurven flach. Die Einheit der Skala steht jetzt an der Achse statt im Titel, die Kurvenhöhe ist fest. Nur auf schmalen Handys stehen die Werte bei Bedarf unter dem Titel, unabhängig von den aktuellen Zahlen.
+- Load ab 10 mit einer Nachkommastelle, Größen ab 100 TiB ebenso.
+- Abnahme: gofmt, go vet, go build, go test ohne Befund; acht Sprachen von 320 bis 2560 px bei 1x bis 3x und 0 bis 25 Laufwerke ohne Überlauf oder Überlappung, Schleife samt Grenze abgespielt, Konsole fehlerfrei.
+- Deployment (Mokona): Demo neu auf Cloudflare Pages (HTTP 200, identisch mit dem Export); Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst neu gestartet, HTTP 200 auf Port 6067. In den Commit und Tag v1.3.0 zusammengeführt und per Force-with-Lease gepusht.
+- Offen: nur in Chrome geprüft, nicht auf echten Geräten.
+
+## 2026-12-30 – Linux-Distributionstests für 1.3.0 (Codex, Abschluss Mokona)
+
+- Debian 13.8, Ubuntu 26.04.1, Fedora 45, Rocky 10.3, Arch, openSUSE Tumbleweed und Alpine 3.25.1: 28 von 28 Läufen bestanden (arm64 nur per QEMU, Arch arm64 im amd64-Image).
+- Behoben: Einzeldatei-Bind-Mounts wie `/etc/hosts` erschienen als Laufwerk; Regressionstest und README ergänzt, Commit `112757d`.
+- Abnahme: gofmt, go vet, go test ohne Befund; keine Testcontainer übrig.
+- Offen: nicht gepusht, nicht deployt, nicht in v1.3.0 zusammengeführt.
