@@ -54,3 +54,12 @@
 - Deployment nach `~/.local/bin/lildashboard` (vorherige Version: `lildashboard.bak`).
 - Historie für das Release auf einen Commit zusammengefasst, Tag `v1.0.0`; alte Historie als Bundle in `~/Agents/reports/lildashboard-pre-v1.bundle`.
 - Offen: nicht auf echten Geräten getestet.
+
+## 2026-12-30 – KI-Usage, Version 1.1.0 (Claude)
+
+- Neue Ansicht "KI-Usage" (`#usage`): Verbrauch und Reset von agy (Gemini), Codex, Claude und OpenRouter, serverseitig alle 5 Minuten abgefragt; Pfade per Flag oder `LILDASHBOARD_*`, `off` schaltet einen Anbieter ab.
+- Alle Icons in Karten und Navigation einheitlich 11 x 11 Punkte, Anbieterlogos 24 x 24 Punkte; Abstände unter den Kartentiteln angeglichen.
+- OpenRouter-Key liegt mit 0600 in `~/.config/lildashboard/openrouter.key`.
+- Abnahme: gofmt, go vet, go build ohne Befund; Start mit minimalem PATH und als systemd-User-Dienst, Werte mit den Quellen verglichen; 320 bis 2560 px hell/dunkel ohne Überlauf, Konsole fehlerfrei.
+- Offen: nicht gepusht/deployt; nur in Chrome geprüft. Claude meldet derzeit kein 5-Stunden-Fenster, Codex nur die Woche.
+- Deployment (Mokona): neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet; HTTP 200 auf Port 6067, alle vier Anbieter liefern echte Werte (Claude ohne 5-Stunden-Fenster); weiterhin nicht gepusht.

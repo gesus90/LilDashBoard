@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"compress/zlib"
 	"context"
@@ -23,6 +24,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sort"
@@ -42,10 +44,14 @@ const (
 	historySpan  = time.Hour
 	maxChecks    = int(historySpan / checkEvery)
 	maxBuckets   = 240 // Obergrenze der Verlaufspunkte pro Antwort
+
+	usageEvery   = 5 * time.Minute // KI-Kontingente
+	usageTimeout = 30 * time.Second
+	usageKeep    = time.Hour // so lange gelten letzte Werte bei kurzen Ausfällen
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.0.0"
+var version = "1.1.0"
 
 // ---------------------------------------------------------------- Werte
 
@@ -109,6 +115,7 @@ type snapshot struct {
 	Containers num           `json:"containers"`
 	History    history       `json:"history"`
 	Services   []serviceView `json:"services"` // null = keine Datei angegeben
+	Usage      []usageView   `json:"usage"`    // null = alle Anbieter abgeschaltet
 }
 
 // history enthält gleich breite Zeitabschnitte (Mittelwerte), älteste zuerst.
@@ -680,6 +687,472 @@ func (s *service) view() serviceView {
 	return serviceView{s.name, s.url, s.state, s.detail, append([]checkResult{}, s.checks...)}
 }
 
+// ---------------------------------------------------------------- KI-Usage
+
+// usageView geht an den Browser: nur Prozente, Beträge, Zeiten und eigene Texte.
+type usageView struct {
+	ID    string `json:"id"`
+	State string `json:"state"` // "pending", "ok", "old" (letzte Werte) oder "fail"
+	Note  string `json:"note"`  // Grund bei "old" und "fail"
+	At    int64  `json:"at"`    // Zeitpunkt der Werte in ms, 0 = keine
+	usageData
+}
+
+type usageData struct {
+	Windows []usageWindow `json:"windows,omitempty"`
+	Credit  *usageCredit  `json:"credit,omitempty"`
+}
+
+// usageWindow ist ein Zeitfenster, nach dem das Kontingent wieder voll ist.
+type usageWindow struct {
+	Label string `json:"label"`
+	Used  num    `json:"used"`  // verbraucht in Prozent
+	Reset int64  `json:"reset"` // Zeitpunkt in ms, 0 = unbekannt
+	Note  string `json:"note"`  // Grund, falls used fehlt
+}
+
+// usageCredit sind Ausgaben in USD.
+type usageCredit struct {
+	Day    num    `json:"day"`
+	Week   num    `json:"week"`
+	Month  num    `json:"month"`
+	Total  num    `json:"total"`
+	Limit  num    `json:"limit"`  // null = kein Limit oder unbekannt
+	Left   num    `json:"left"`   // Rest bis zum Limit
+	Period string `json:"period"` // "Tag", "Woche", "Monat" oder leer = kein Reset
+	Reset  int64  `json:"reset"`
+}
+
+// reason ist ein Fehlergrund, der auf der Seite und im Log stehen darf. Andere
+// Fehlertexte könnten Tokens, Konten oder Pfade enthalten und erscheinen nie.
+type reason struct {
+	text  string
+	brief bool // geht vermutlich vorbei, letzte Werte bleiben so lange stehen
+}
+
+func (r reason) Error() string { return r.text }
+
+var (
+	errNoLogin = reason{text: "Nicht angemeldet"}
+	errExpired = reason{text: "Anmeldung abgelaufen"}
+	errAnswer  = reason{text: "Unerwartete Antwort", brief: true}
+)
+
+const notReported = "nicht gemeldet"
+
+func missing(label, note string) usageWindow {
+	return usageWindow{Label: label, Used: none, Note: note}
+}
+
+// provider fragt einen Anbieter im Hintergrund ab, unabhängig von Seitenaufrufen.
+type provider struct {
+	fetch func(context.Context) (usageData, error)
+	empty usageData // Beschriftungen, solange Werte fehlen
+
+	mu  sync.Mutex
+	cur usageView
+}
+
+// usageProviders legt die Anbieter in der Reihenfolge der Seite an.
+func usageProviders(agy, codex, claude, router string) (list []*provider) {
+	add := func(id, source string, fetch func(context.Context, string) (usageData, error), empty usageData) {
+		if source == "off" {
+			return
+		}
+		list = append(list, &provider{
+			fetch: func(ctx context.Context) (usageData, error) { return fetch(ctx, source) },
+			empty: empty,
+			cur:   usageView{ID: id, State: "pending", usageData: empty},
+		})
+	}
+	windows := func(labels ...string) (d usageData) {
+		for _, l := range labels {
+			d.Windows = append(d.Windows, missing(l, ""))
+		}
+		return d
+	}
+	add("agy", agy, agyUsage, windows("5 Stunden", "Woche"))
+	add("codex", codex, codexUsage, windows("Kontingent")) // welche Fenster es gibt, sagt erst die Antwort
+	add("claude", claude, claudeUsage, windows("5 Stunden", "7 Tage"))
+	add("openrouter", router, openRouterUsage, usageData{Credit: &usageCredit{
+		Day: none, Week: none, Month: none, Total: none, Limit: none, Left: none}})
+	return list
+}
+
+func (p *provider) run(ctx context.Context) {
+	tick := time.NewTicker(usageEvery)
+	defer tick.Stop()
+	for {
+		p.poll(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+func (p *provider) poll(ctx context.Context) {
+	limited, cancel := context.WithTimeout(ctx, usageTimeout)
+	defer cancel()
+	data, err := p.fetch(limited)
+	if ctx.Err() != nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now().UnixMilli()
+	next := usageView{ID: p.cur.ID, State: "ok", At: now, usageData: data}
+	if err != nil {
+		why := reason{"Nicht verfügbar", true}
+		if !errors.As(err, &why) && limited.Err() != nil {
+			why.text = "Timeout"
+		}
+		next = usageView{ID: p.cur.ID, State: "fail", Note: why.text, usageData: p.empty}
+		if why.brief && p.cur.At > 0 && now-p.cur.At < usageKeep.Milliseconds() {
+			next.State, next.At, next.usageData = "old", p.cur.At, p.cur.usageData
+		}
+	}
+	if next.Note != p.cur.Note {
+		log.Printf("KI-Usage %s: %s", next.ID, strings.TrimSpace(next.State+" "+next.Note))
+	}
+	p.cur = next
+}
+
+func (p *provider) view() usageView {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.cur
+}
+
+// toolDirs sind der PATH und übliche Orte, die einem systemd-Dienst im PATH
+// fehlen. Bei nvm gewinnt die neueste node-Version.
+func toolDirs() (dirs []string) {
+	for _, d := range filepath.SplitList(os.Getenv("PATH")) {
+		if filepath.IsAbs(d) {
+			dirs = append(dirs, d)
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return dirs
+	}
+	nvm, _ := filepath.Glob(home + "/.nvm/versions/node/v*/bin")
+	age := func(dir string) (n int) {
+		var v [3]int
+		fmt.Sscanf(filepath.Base(filepath.Dir(dir)), "v%d.%d.%d", &v[0], &v[1], &v[2])
+		return v[0]*1e6 + v[1]*1e3 + v[2]
+	}
+	sort.Slice(nvm, func(i, j int) bool { return age(nvm[i]) > age(nvm[j]) })
+	return append(append(dirs, home+"/.local/bin", "/usr/local/bin"), nvm...)
+}
+
+// toolCommand bereitet einen Aufruf vor. Der PATH enthält auch den Ordner des
+// Programms, weil dort bei codex das nötige node liegt. Nach Ablauf der Zeit
+// endet die ganze Prozessgruppe, also auch Unterprozesse.
+func toolCommand(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
+	dirs, path := toolDirs(), ""
+	if strings.Contains(name, "/") {
+		path, _ = exec.LookPath(name)
+	}
+	for i := 0; i < len(dirs) && path == "" && !strings.Contains(name, "/"); i++ {
+		path, _ = exec.LookPath(filepath.Join(dirs[i], name))
+	}
+	if path == "" {
+		return nil, reason{text: filepath.Base(name) + " nicht gefunden"}
+	}
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Dir = "/"
+	cmd.Env = append(os.Environ(), "PATH="+strings.Join(append([]string{filepath.Dir(path)}, dirs...), ":"))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 2 * time.Second
+	return cmd, nil
+}
+
+// agyUsage liest "agy usage". Jede Zeile nennt mit Tabulatoren getrennt Gruppe,
+// Fenster, Rest in Prozent und Reset; es zählt nur die Gruppe mit Gemini.
+func agyUsage(ctx context.Context, tool string) (usageData, error) {
+	cmd, err := toolCommand(ctx, tool, "--log-file", os.DevNull, "usage")
+	if err != nil {
+		return usageData{}, err
+	}
+	cmd.Env = append(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+	out, err := cmd.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if ctx.Err() != nil {
+			return usageData{}, ctx.Err()
+		} else if errors.As(err, &exit) && bytes.Contains(bytes.ToLower(exit.Stderr), []byte("sign in")) {
+			return usageData{}, errNoLogin
+		}
+		return usageData{}, reason{"agy meldet einen Fehler", true}
+	}
+	five, week := missing("5 Stunden", notReported), missing("Woche", notReported)
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Split(strings.TrimSpace(line), "\t")
+		if len(f) < 3 || !strings.HasPrefix(f[0], "Gemini") || !strings.HasSuffix(f[1], "Remaining") {
+			continue
+		}
+		w := &five
+		if strings.HasPrefix(f[1], "Weekly") {
+			w = &week
+		} else if !strings.HasPrefix(f[1], "Five Hour") {
+			continue
+		}
+		left := parseNum(strings.TrimSuffix(f[2], "%"))
+		if !left.ok() {
+			continue
+		}
+		w.Used, w.Note = 100-left, ""
+		if len(f) > 3 {
+			if t, err := time.Parse(time.RFC3339, f[3]); err == nil {
+				w.Reset = t.UnixMilli()
+			}
+		}
+	}
+	if !five.Used.ok() && !week.Used.ok() {
+		return usageData{}, errAnswer
+	}
+	return usageData{Windows: []usageWindow{five, week}}, nil
+}
+
+// codexUsage fragt "codex app-server" über JSON-Zeilen nach den Rate-Limits. Das
+// liest nur den Kontostand, es läuft kein Modell.
+func codexUsage(ctx context.Context, tool string) (usageData, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd, err := toolCommand(ctx, tool, "app-server")
+	if err != nil {
+		return usageData{}, err
+	}
+	failed := reason{"Codex antwortet nicht", true}
+	stdin, err1 := cmd.StdinPipe()
+	stdout, err2 := cmd.StdoutPipe()
+	if err1 != nil || err2 != nil || cmd.Start() != nil {
+		return usageData{}, failed
+	}
+	defer func() { // Ohne Eingabe beendet sich der Server, sonst wird er beendet.
+		stdin.Close()
+		defer time.AfterFunc(3*time.Second, cancel).Stop()
+		cmd.Wait()
+	}()
+
+	fmt.Fprintf(stdin, `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"lildashboard","title":"LilDashBoard","version":%q}}}`+"\n", version)
+	for lines := bufio.NewReader(stdout); ; {
+		line, err := lines.ReadBytes('\n')
+		if err != nil {
+			if ctx.Err() != nil {
+				return usageData{}, ctx.Err()
+			}
+			return usageData{}, failed
+		}
+		var msg struct {
+			ID     json.RawMessage
+			Method string
+			Error  *struct{ Message string }
+			Result struct {
+				RateLimits struct{ Primary, Secondary *codexWindow }
+			}
+		}
+		if json.Unmarshal(line, &msg) != nil || msg.Method != "" {
+			continue // Hinweise des Servers
+		}
+		switch id := string(msg.ID); {
+		case msg.Error != nil && strings.Contains(msg.Error.Message, "authentication required"):
+			return usageData{}, errNoLogin
+		case msg.Error != nil && strings.Contains(msg.Error.Message, "401"):
+			return usageData{}, errExpired
+		case msg.Error != nil:
+			return usageData{}, reason{"Codex meldet einen Fehler", true}
+		case id == "1":
+			io.WriteString(stdin, `{"method":"initialized"}`+"\n"+
+				`{"id":2,"method":"account/rateLimits/read","params":{"excludeResetCreditDetails":true}}`+"\n")
+		case id == "2":
+			return codexWindows(msg.Result.RateLimits.Primary, msg.Result.RateLimits.Secondary)
+		}
+	}
+}
+
+type codexWindow struct {
+	UsedPercent        *num
+	WindowDurationMins int64
+	ResetsAt           int64 // Sekunden
+}
+
+// codexWindows übernimmt die Fenster der Antwort, das kürzere zuerst.
+func codexWindows(list ...*codexWindow) (d usageData, err error) {
+	sort.SliceStable(list, func(i, j int) bool {
+		return list[i] != nil && (list[j] == nil || list[i].WindowDurationMins < list[j].WindowDurationMins)
+	})
+	for _, w := range list {
+		if w == nil {
+			continue
+		}
+		out := missing(spanLabel(w.WindowDurationMins), notReported)
+		out.Reset = w.ResetsAt * 1000
+		if w.UsedPercent != nil {
+			out.Used, out.Note = *w.UsedPercent, ""
+		}
+		d.Windows = append(d.Windows, out)
+	}
+	if d.Windows == nil {
+		return d, reason{text: "Keine Limits gemeldet"}
+	}
+	return d, nil
+}
+
+// spanLabel benennt eine Fensterlänge in Minuten.
+func spanLabel(mins int64) string {
+	for _, u := range []struct {
+		mins      int64
+		one, many string
+	}{{7 * 24 * 60, "Woche", "Wochen"}, {24 * 60, "Tag", "Tage"}, {60, "Stunde", "Stunden"}, {1, "Minute", "Minuten"}} {
+		if n := mins / u.mins; n > 0 && mins%u.mins == 0 {
+			if n == 1 {
+				return u.one
+			}
+			return strconv.FormatInt(n, 10) + " " + u.many
+		}
+	}
+	return "Kontingent"
+}
+
+// usageClient folgt keinen Weiterleitungen, damit Tokens nur ans Ziel gehen.
+var usageClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// usageGet liest JSON von einer festen Adresse. denied gilt bei Status 401.
+func usageGet(ctx context.Context, url, token string, denied reason, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return errAnswer
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("User-Agent", "LilDashBoard/"+version)
+	if req.URL.Host == "api.anthropic.com" {
+		req.Header.Set("Anthropic-Beta", "oauth-2025-04-20") // sonst gilt das OAuth-Token nicht
+	}
+	resp, err := usageClient.Do(req)
+	if err != nil {
+		return reason{failure(err), true}
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized:
+		return denied
+	case http.StatusTooManyRequests:
+		return reason{"Zu viele Anfragen", true}
+	default:
+		return reason{"HTTP " + strconv.Itoa(resp.StatusCode), true}
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out) != nil {
+		return errAnswer
+	}
+	return nil
+}
+
+// claudeUsage fragt dieselbe Adresse wie /usage in Claude Code. Die Anmeldung
+// wird nur gelesen: Erneuern darf sie allein Claude Code, sonst würde dessen
+// eigenes Token ungültig.
+func claudeUsage(ctx context.Context, file string) (usageData, error) {
+	raw, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return usageData{}, errNoLogin
+	} else if err != nil {
+		return usageData{}, reason{text: "Anmeldung nicht lesbar"}
+	}
+	var login struct {
+		OAuth struct {
+			AccessToken string `json:"accessToken"`
+			ExpiresAt   int64  `json:"expiresAt"`
+		} `json:"claudeAiOauth"`
+	}
+	if json.Unmarshal(raw, &login) != nil || login.OAuth.AccessToken == "" {
+		return usageData{}, errNoLogin
+	}
+	if login.OAuth.ExpiresAt <= time.Now().UnixMilli() {
+		return usageData{}, errExpired
+	}
+	type window struct {
+		Utilization *num       `json:"utilization"`
+		ResetsAt    *time.Time `json:"resets_at"`
+	}
+	var res struct {
+		FiveHour *window `json:"five_hour"`
+		SevenDay *window `json:"seven_day"`
+	}
+	if err := usageGet(ctx, "https://api.anthropic.com/api/oauth/usage", login.OAuth.AccessToken, errExpired, &res); err != nil {
+		return usageData{}, err
+	}
+	read := func(label string, w *window) usageWindow {
+		out := missing(label, notReported)
+		if w != nil && w.Utilization != nil {
+			out.Used, out.Note = *w.Utilization, ""
+		}
+		if w != nil && w.ResetsAt != nil {
+			out.Reset = w.ResetsAt.UnixMilli()
+		}
+		return out
+	}
+	return usageData{Windows: []usageWindow{read("5 Stunden", res.FiveHour), read("7 Tage", res.SevenDay)}}, nil
+}
+
+// openRouterUsage liest Ausgaben und Limit des Keys, alle Beträge in USD.
+func openRouterUsage(ctx context.Context, file string) (usageData, error) {
+	key := readString(file)
+	if key == "" {
+		return usageData{}, reason{text: "Kein Key hinterlegt"}
+	}
+	var res struct {
+		Data *struct {
+			Usage   *num   `json:"usage"`
+			Daily   *num   `json:"usage_daily"`
+			Weekly  *num   `json:"usage_weekly"`
+			Monthly *num   `json:"usage_monthly"`
+			Limit   *num   `json:"limit"`
+			Left    *num   `json:"limit_remaining"`
+			Reset   string `json:"limit_reset"`
+		} `json:"data"`
+	}
+	if err := usageGet(ctx, "https://openrouter.ai/api/v1/key", key, reason{text: "Key ungültig"}, &res); err != nil {
+		return usageData{}, err
+	}
+	d := res.Data
+	if d == nil || d.Usage == nil {
+		return usageData{}, errAnswer
+	}
+	value := func(v *num) num {
+		if v == nil {
+			return none
+		}
+		return *v
+	}
+	c := &usageCredit{Day: value(d.Daily), Week: value(d.Weekly), Month: value(d.Monthly), Total: value(d.Usage),
+		Limit: value(d.Limit), Left: value(d.Left)}
+	if d.Reset == "" && d.Limit == nil {
+		d.Reset = "weekly" // ohne Limit zählt, wann der Wochenbetrag neu beginnt
+	}
+	// Laut OpenRouter beginnen Tag, Woche (montags) und Monat um 0 Uhr UTC.
+	now := time.Now().UTC()
+	year, month, day := now.Date()
+	var next time.Time
+	switch d.Reset {
+	case "daily":
+		c.Period, next = "Tag", time.Date(year, month, day+1, 0, 0, 0, 0, time.UTC)
+	case "weekly":
+		c.Period, next = "Woche", time.Date(year, month, day+7-(int(now.Weekday())+6)%7, 0, 0, 0, 0, time.UTC)
+	case "monthly":
+		c.Period, next = "Monat", time.Date(year, month+1, 1, 0, 0, 0, 0, time.UTC)
+	default:
+		return usageData{Credit: c}, nil
+	}
+	c.Reset = next.UnixMilli()
+	return usageData{Credit: c}, nil
+}
+
 // ---------------------------------------------------------------- Sammler
 
 // collector misst im Hintergrund und legt fertiges JSON bereit. Anfragen
@@ -687,6 +1160,7 @@ func (s *service) view() serviceView {
 type collector struct {
 	host     string
 	services []*service
+	usage    []*provider
 	cores    num
 	threads  num
 
@@ -698,8 +1172,8 @@ type collector struct {
 	containers num
 }
 
-func newCollector(services []*service) *collector {
-	c := &collector{services: services, procs: none, containers: none}
+func newCollector(services []*service, usage []*provider) *collector {
+	c := &collector{services: services, usage: usage, procs: none, containers: none}
 	c.host, _ = os.Hostname()
 	c.cores, c.threads = cpuTopology()
 	return c
@@ -813,6 +1287,9 @@ func (c *collector) publish(samples []sample, now time.Time, memUsed, memTotal n
 			out.Services = append(out.Services, s.view())
 		}
 	}
+	for _, p := range c.usage {
+		out.Usage = append(out.Usage, p.view())
+	}
 	b, err := json.Marshal(out)
 	if err != nil {
 		log.Printf("JSON: %v", err)
@@ -829,7 +1306,7 @@ func newHandler(c *collector) http.Handler {
 	}
 	svg := func(s string) string { return dataURI("image/svg+xml", []byte(s)) }
 	glyphs, icons := dotGlyphs()
-	fill := strings.NewReplacer(append(icons, "/*VERSION*/", html.EscapeString(version), "/*FONT*/", dataURI("font/woff", dotFont(glyphs)),
+	fill := strings.NewReplacer(append(append(icons, logoSVGs()...), "/*VERSION*/", html.EscapeString(version), "/*FONT*/", dataURI("font/woff", dotFont(glyphs)),
 		"/*LOGO-LIGHT*/", svg(logoSVG(logoLight)), "/*LOGO-DARK*/", svg(logoSVG(logoDark)),
 		"/*ICON-LIGHT*/", svg(faviconSVG(logoLight)), "/*ICON-DARK*/", svg(faviconSVG(logoDark)))...)
 	css, js := fill.Replace(styleCSS), fill.Replace(scriptJS)
@@ -887,6 +1364,17 @@ func run() error {
 	cert := flag.String("cert", "", "TLS-Zertifikat (PEM), nur zusammen mit -key")
 	key := flag.String("key", "", "TLS-Schlüssel (PEM), nur zusammen mit -cert")
 	file := flag.String("services", "", "JSON-Datei mit Diensten (optional)")
+	home, _ := os.UserHomeDir()
+	env := func(name, fallback string) string {
+		if v := os.Getenv("LILDASHBOARD_" + name); v != "" {
+			return v
+		}
+		return fallback
+	}
+	agy := flag.String("agy", env("AGY", "agy"), "Programm agy für die KI-Usage, Name oder Pfad; \"off\" schaltet ab")
+	codex := flag.String("codex", env("CODEX", "codex"), "Programm codex für die KI-Usage, Name oder Pfad; \"off\" schaltet ab")
+	claude := flag.String("claude", env("CLAUDE", home+"/.claude/.credentials.json"), "Anmeldedatei von Claude Code, wird nur gelesen; \"off\" schaltet ab")
+	router := flag.String("openrouter", env("OPENROUTER", home+"/.config/lildashboard/openrouter.key"), "Datei mit dem OpenRouter-Key; \"off\" schaltet ab")
 	showVersion := flag.Bool("version", false, "Version ausgeben und beenden")
 	flag.Parse()
 	if flag.NArg() > 0 {
@@ -914,11 +1402,15 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	c := newCollector(services)
+	usage := usageProviders(*agy, *codex, *claude, *router)
+	c := newCollector(services, usage)
 	go c.runSlow(ctx)
 	go c.run(ctx)
 	for _, s := range services {
 		go s.run(ctx)
+	}
+	for _, p := range usage {
+		go p.run(ctx)
 	}
 
 	server := &http.Server{
@@ -1295,21 +1787,72 @@ const dotTails = `
 ˛ .#../..## .#.../..##. ĄA ąa ĘE ęe ĮI įi ŲU ųu
 `
 
-// dotIcons sind Zeichen derselben Schrift ab U+E000, bis zu elf Reihen hoch.
+// dotIcons sind Zeichen derselben Schrift ab U+E000. Alle sind elf Punkte breit
+// und elf Reihen hoch, also so hoch wie eine Textzeile und überall gleich groß.
 // In Seite, CSS und JavaScript steht dafür der Name als Platzhalter, etwa /*chip*/.
 const dotIcons = `
 chip ...#.#.#... ...#.#.#... ..#######.. ###.....### ..#.###.#.. ###.###.### ..#.###.#.. ###.....### ..#######.. ...#.#.#... ...#.#.#...
-ram - - ############# #...........# #.##.###.##.# #.##.###.##.# #...........# ######.###### #.#.#...#.#.#
-disk - ..#######.. .#.......#. .#.......#. #.........# ########### #.........# #.#.#.....# #.........# ###########
-temp .###... .#.#.## .#.#... .#.#.## .#.#... .###.## .###... ##### ##### ##### .###.
-chart #.......... #........## #........## #.......#.. #..#....#.. #.#.#..#... ##...##.... #.......... #.......... ########### -
-net ....###.... ....#.#.... ....###.... .....#..... .#########. .#...#...#. .#...#...#. ###.###.### #.#.#.#.#.# ###.###.### -
-diskio ..#.....#.. .###....#.. #.#.#...#.. ..#...#.#.# ..#....###. ..#.....#.. - ########### #.......#.# ########### -
+ram ........... ########### #.........# #.###.###.# #.###.###.# #.###.###.# #.........# #####.##### #.#.#.#.#.# #.#.#.#.#.# ...........
+disk ........... ..#######.. .#.......#. .#.......#. #.........# ########### #.........# #.#.#.....# #.........# ########### ...........
+temp ...###..... ...#.#.###. ...#.#..... ...#.#.##.. ...#.#..... ...###.###. ...###..... ..#####.... ..#####.... ..#####.... ...###.....
+chart #.......... #.......... #........## #........## #.......#.. #..#....#.. #.#.#..#... ##...##.... #.......... #.......... ###########
+net ....###.... ....#.#.... ....###.... .....#..... .....#..... .#########. .#...#...#. .#...#...#. ###.###.### #.#.#.#.#.# ###.###.###
+diskio ..#.....#.. .###....#.. #.#.#...#.. ..#.....#.. ..#...#.#.# ..#....###. ..#.....#.. ........... ########### #.......#.# ###########
 storage ..#######.. ##.......## #.........# ###.....### #..#####..# #.........# ###.....### #..#####..# #.........# ##.......## ..#######..
-server ########### #.........# #.#.#..##.# #.........# ########### - ########### #.........# #.#.#..##.# #.........# ###########
+server ########### #.........# #.#.#..##.# #.........# ########### ........... ########### #.........# #.#.#..##.# #.........# ###########
 globe ...#####... .##..#..##. .#..#.#..#. #...#.#...# #...#.#...# ########### #...#.#...# #...#.#...# .#..#.#..#. .##..#..##. ...#####...
-gauge ...#####... .##.....##. .#.......#. #......#..# #.....#...# #....#....# #...###...# #...###...# .#.......#. .##.....##. -
+gauge ...#####... .##.....##. .#.......#. #.......#.# #......#..# #.....#...# #....#....# #...###...# #...###...# .#.......#. .##.....##.
+usage .....#..... ....###.... ...##.##... ..##...##.. .##..#..##. ##..###..## .##..#..##. ..##...##.. ...##.##... ....###.... .....#.....
+clock ...#####... .##.....##. .#...#...#. #....#....# #....#....# #....#....# #.....#...# #......#..# .#.......#. .##.....##. ...#####...
 `
+
+// dotLogos sind die Anbieterlogos als Raster aus 24 x 24 Punkten, in Seite und
+// JavaScript als /*logo-codex*/ und so weiter.
+const dotLogos = `
+agy ........................ ...........##........... ...........##........... ...........##........... ..........####.......... ..........####.......... .........######......... ........########........ .......##########....... ......############...... ....################.... .######################. .######################. ....################.... ......############...... .......##########....... ........########........ .........######......... ..........####.......... ..........####.......... ...........##........... ...........##........... ...........##........... ........................
+codex ........#####........... ......############...... .....##.....########.... .....#.....###....###... ....##...###........##.. ...###..##....###...##.. .#####..#....#####...#.. .##.##..#..###...#####.. ##..##..#######....###.. ##..##..###..###....###. ##..##..#......###...##. ##..##..#......#####..## ##...####......#..##..## .##...####....##..##..## .###....###..###..##..## ..####....######..##..## ..#.###..####..#..##.##. ..#...#####....#..####.. ..##....#....###..###... ...##......####...##.... ...###....###....##..... ....########....###..... ..........########...... ............####........
+claude ......##................ .....####....##......... ......###....##......... ......####...##...###... .......###...##..####... ..###..####.###.####.... ..####..###.##.####..... ...#####.#####.####..... .....#############...... ......###########.....#. ........################ ########.#############.. .#################...... .........##############. .......#########..###### .....####.#######.....#. ....###..##.#######..... ...###..##.##.######.... ...#...###.##..##.###... .......##..##..###..#... ......##...##...###..... .....##....##....##..... ..........###........... ...........#............
+openrouter ........................ ........................ ........................ .......#############.... ....##################.. ...####################. ..#####################. .#####.....############# .####.......############ ####.........########### ####.........##########. ####.........##########. ####.........#########.. ####.........#######.... ####.........#######.... .####.......#########... .#####.....###########.. ..#####################. ...##################### ....#################### .......################. ........................ ........................ ........................
+`
+
+// logoSVGs liefert Paare aus Platzhalter und SVG. Jeder Punkt ist ein Strich der
+// Länge null mit runden Enden. Codex übernimmt die Textfarbe, die Verläufe von
+// Gemini stammen aus dem Originallogo mit demselben 24er-Raster.
+func logoSVGs() (pairs []string) {
+	paints := map[string][]string{
+		"agy":        {"#3186ff", "url(#gem-g)", "url(#gem-r)", "url(#gem-y)"},
+		"codex":      {"currentColor"},
+		"claude":     {"#d97757"},
+		"openrouter": {"#7624f4"},
+	}
+	fade := func(id, at, color, end string) string {
+		return `<linearGradient id="` + id + `" gradientUnits="userSpaceOnUse" ` + at + `><stop stop-color="` + color +
+			`"/><stop offset="` + end + `" stop-color="` + color + `" stop-opacity="0"/></linearGradient>`
+	}
+	for _, line := range strings.Split(strings.TrimSpace(dotLogos), "\n") {
+		f := strings.Fields(line)
+		var path, s strings.Builder
+		for y, row := range f[1:] {
+			for x := range row {
+				if row[x] == '#' {
+					fmt.Fprintf(&path, "M%d.5 %d.5h0", x, y)
+				}
+			}
+		}
+		s.WriteString(`<svg viewBox="0 0 24 24" fill="none" stroke-width=".86" stroke-linecap="round" aria-hidden="true">`)
+		if f[0] == "agy" {
+			s.WriteString("<defs>" + fade("gem-g", `x1="7" y1="15.5" x2="11" y2="12"`, "#08b962", "1") +
+				fade("gem-r", `x1="8" y1="5.5" x2="11.5" y2="11"`, "#f94543", "1") +
+				fade("gem-y", `x1="3.5" y1="13.5" x2="17.5" y2="12"`, "#fabc12", ".46") + "</defs>")
+		}
+		for _, paint := range paints[f[0]] {
+			s.WriteString(`<path stroke="` + paint + `" d="` + path.String() + `"/>`)
+		}
+		s.WriteString("</svg>")
+		pairs = append(pairs, "/*logo-"+f[0]+"*/", s.String())
+	}
+	return pairs
+}
 
 type dotGlyph struct {
 	width int
@@ -1541,15 +2084,21 @@ const pageHTML = `<!doctype html>
 </div>
 </header>
 <nav aria-label="Bereiche">
-<a href="#cpu" data-tip="Überblick" aria-label="Überblick"><i class="ic" aria-hidden="true">/*gauge*/</i></a>
+<a href="#overview" data-tip="Überblick" aria-label="Überblick"><i class="ic" aria-hidden="true">/*gauge*/</i></a>
 <a href="#history" data-tip="Verläufe" aria-label="Verläufe"><i class="ic" aria-hidden="true">/*chart*/</i></a>
 <a href="#storage" data-tip="Speicher" aria-label="Speicher"><i class="ic" aria-hidden="true">/*storage*/</i></a>
 <a href="#system" data-tip="System" aria-label="System"><i class="ic" aria-hidden="true">/*server*/</i></a>
 <a href="#services" data-tip="Dienste" aria-label="Dienste"><i class="ic" aria-hidden="true">/*globe*/</i></a>
+<a href="#usage" data-tip="KI-Usage" aria-label="KI-Usage"><i class="ic" aria-hidden="true">/*usage*/</i></a>
 </nav>
+<div class="tabs" role="navigation" aria-label="Ansicht">
+<a href="#overview"><i class="ic" aria-hidden="true">/*gauge*/</i><span>Overview</span></a><a href="#usage"><i class="ic" aria-hidden="true">/*usage*/</i><span>KI-Usage</span></a>
+</div>
 <main id="main">
 <div class="head"><h1>Overview</h1><span id="host"></span><span class="ver">v/*VERSION*/</span><div class="scale" role="img" aria-label="Farbskala der Auslastung von 0 bis 100 %: grün, gelb, orange, rot"><span>0 %</span><i></i><span>100 %</span></div></div>
 <noscript>Das Dashboard braucht JavaScript.</noscript>
+<div class="row usage" id="usage" hidden></div>
+<div id="overview">
 <div class="row gauges">
 <section class="card gauge" id="cpu"><canvas class="plot" aria-hidden="true"></canvas><h2><i class="ic" aria-hidden="true">/*chip*/</i><span>CPU</span></h2><p class="value">—</p><p class="sub"></p><p class="more"></p></section>
 <section class="card gauge" id="ram"><canvas class="plot" aria-hidden="true"></canvas><h2><i class="ic" aria-hidden="true">/*ram*/</i><span>RAM</span></h2><p class="value">—</p><p class="sub"></p><p class="more"></p></section>
@@ -1566,6 +2115,7 @@ const pageHTML = `<!doctype html>
 <section class="card" id="system"><h2><i class="ic" aria-hidden="true">/*server*/</i><span>System</span></h2>
 <dl><div><dt>Uptime</dt><dd id="uptime">—</dd></div><div><dt>Load (1/5/15)</dt><dd id="load">—</dd></div><div><dt>Prozesse</dt><dd id="procs">—</dd></div><div><dt>Container</dt><dd id="containers">—</dd></div></dl></section>
 <div class="services" id="services"></div>
+</div>
 </div>
 </main>
 <div id="cursor" hidden></div>
@@ -1588,7 +2138,7 @@ const styleCSS = `
 [hidden]{display:none!important}
 html{background:var(--bg);-webkit-text-size-adjust:100%;text-size-adjust:100%}
 /* Eigene Ebenen schalten die Subpixel-Glättung ab, sie gäbe den Punkten farbige Säume. */
-header,nav,main,#tip{will-change:transform}
+header,nav,.tabs,main,#tip{will-change:transform}
 body{background:var(--bg);color:var(--text);font:400 calc(10*var(--p))/1.1 LilDots,system-ui,sans-serif;font-synthesis:none;padding-left:64px}
 h1,h2,b,strong{font-size:inherit;font-weight:400}
 .ic{flex:none;font-style:normal;color:var(--c,var(--free));transition:color .4s}
@@ -1612,10 +2162,12 @@ nav{position:fixed;left:0;top:56px;bottom:0;width:64px;z-index:2;display:flex;fl
 nav a{flex:none;width:36px;height:36px;display:grid;place-items:center;padding-left:var(--p);border-radius:8px;color:var(--muted);text-decoration:none}
 nav a:hover{color:var(--text)}
 nav a[aria-current]{background:var(--nav);color:var(--accent)}
-nav .ic{color:inherit}
+nav .ic,.tabs .ic{color:inherit}
+.tabs{display:none}
 
 main{display:flex;flex-direction:column;gap:12px;min-height:calc(100vh - 56px);padding:0 16px 16px}
 main.stale .row{opacity:.45}
+#overview{display:contents}
 .head{flex:none;display:flex;align-items:center;gap:22px;min-height:40px;margin-bottom:-12px}
 h1{font-size:calc(10*var(--big))}
 #host{flex:1;min-width:0;overflow-wrap:anywhere;color:var(--muted)}
@@ -1649,7 +2201,7 @@ h2{position:absolute;left:14px;top:12px;display:flex;gap:calc(3*var(--p))}
 .plot{position:absolute;left:0;top:0;width:100%;height:100%;border-radius:12px;touch-action:pan-y;image-rendering:pixelated}
 
 .gauge{padding:90px 14px 10px}
-.gauge .value{position:absolute;left:14px;top:40px}
+.gauge .value{position:absolute;left:14px;top:42px}
 .gauge .more{margin-top:var(--p);color:var(--muted)}
 
 .fslist{height:100%;padding:calc(20px + 11*var(--p)) 14px 0;display:grid;column-gap:8px;grid-template-columns:repeat(auto-fit,minmax(94px,1fr));grid-auto-rows:auto minmax(110px,1fr) auto}
@@ -1677,6 +2229,45 @@ dd{margin-top:3px}
 .hint{padding:14px;line-height:1.3;color:var(--muted)}
 .hint code{font:inherit;color:var(--text)}
 
+/* KI-Usage: --n ist die Zahl der Anbieter mit Zeitfenstern, --pad der Rand in den Karten. */
+.usage{--pad:16px;flex:1 0 auto;max-height:1040px;grid-template-columns:repeat(var(--n),minmax(0,1fr));grid-template-rows:1fr auto}
+.prov{display:flex;flex-direction:column}
+.prov>*{padding:0 var(--pad)}
+.wide{grid-column:1/-1}
+.phead{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;min-height:57px;padding:8px var(--pad);border-bottom:1px solid var(--line)}
+.phead svg{flex:none;width:40px;height:40px}
+.prov h2{position:static;font-size:calc(10*var(--big))}
+.phead p{margin-left:auto}
+.phead p,.note,.lamp{display:flex;align-items:center;gap:6px;color:var(--muted)}
+.lamp{color:var(--text)}
+.lamp .led,.phead .led{background:var(--c)}
+.note{align-items:flex-start;padding-top:16px}
+.note .led{margin-top:calc(5.5*var(--p) - 4px);background:var(--muted)}
+.note .led.wait{background:none}
+.wins{flex:1;display:grid;grid-auto-rows:1fr;column-gap:32px}
+.win{position:relative;min-width:0;display:grid;grid-template-rows:auto 1fr auto;gap:12px;padding:16px 0}
+.win+.win::before,.sum+.sum::before{content:"";position:absolute;inset:0 0 auto;height:3px;background:radial-gradient(circle,var(--free) 1px,transparent 1.4px) -2px 0/6px 3px}
+.wide .wins{grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+.wide .win+.win::before,.sum+.sum::before{inset:16px auto 16px -17px;width:3px;height:auto;background-position:0 -2px;background-size:3px 6px}
+.cap,.renew{display:flex;flex-wrap:wrap;gap:calc(2*var(--p)) 8px}
+.cap .lamp{margin-left:auto}
+h3{font-size:inherit;font-weight:400;color:var(--accent)}
+.mid{display:flex;align-items:center;justify-content:space-between;color:var(--muted)}
+.mid .big{margin:8px 0;color:var(--text)}
+.mid canvas{flex:none;width:min(50%,100% - 148px,290px);aspect-ratio:3/2;image-rendering:pixelated}
+.solo .mid{flex-direction:column-reverse;align-items:stretch;justify-content:space-evenly}
+.solo .mid canvas{align-self:center;width:min(84%,340px)}
+.reset{display:flex;align-items:center;gap:calc(3*var(--p));white-space:nowrap}
+.reset .ic{color:var(--muted)}
+.when{margin-left:auto;color:var(--muted);white-space:nowrap}
+.sums{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:32px;border-bottom:1px solid var(--line)}
+.sum{position:relative;min-width:0;padding:16px 0}
+.sum div{display:flex;align-items:flex-end;gap:8px;margin-top:8px}
+.sum .unit{margin-bottom:calc(-2*var(--p));color:var(--muted)}
+.sum h3 span{display:none}
+.usage .renew{column-gap:32px;padding:14px var(--pad)}
+.renew .when{margin-left:0}
+
 #cursor{position:absolute;z-index:1;width:3px;margin-left:-1.5px;pointer-events:none;background:radial-gradient(circle,var(--text) 1px,transparent 1.4px) 0 0/3px 6px}
 #tip{position:fixed;z-index:4;left:0;top:0;padding:8px 10px;border-radius:8px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line),0 4px 16px rgba(0,0,0,.25);pointer-events:none;max-width:calc(100vw - 16px);overflow-wrap:anywhere}
 #tip p{display:flex;align-items:center;gap:6px;margin-top:4px}
@@ -1698,6 +2289,16 @@ main{min-height:0;padding:0 12px 12px}
 .bottom,.bottom.many,.bottom.none{flex:none;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(312px,auto)}
 .bottom .services{grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr))}
 .none #storage{grid-row:auto}
+.usage{--pad:14px;flex:none;max-height:none;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none}
+.wins,.sums{column-gap:28px}
+.wide .win+.win::before,.sum+.sum::before{left:-15px}
+.win{padding:14px 0}
+.note{padding-top:14px}
+.sum .unit{display:none}
+.sum h3 span{display:inline}
+}
+@media (max-width:799px){
+.scale i{width:144.66px}
 }
 @media (max-width:699px){
 body{padding-left:0}
@@ -1707,8 +2308,12 @@ header{position:relative;align-items:flex-start;gap:12px;height:94px;padding-lef
 .conn{position:absolute;right:18px;top:21px}
 .theme{top:54px;left:0;right:0;width:max-content;margin:auto}
 nav{display:none}
+.tabs{display:grid;grid-template-columns:1fr 1fr;height:42px;margin:4px 12px;padding:3px;border-radius:12px;background:var(--panel)}
+.tabs a{display:flex;align-items:center;justify-content:center;gap:calc(3*var(--p));border-radius:9px;color:var(--muted);text-decoration:none}
+.tabs a[aria-current]{background:var(--nav);color:var(--accent)}
+.tabs:not([hidden])~main h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 main{gap:10px}
-.head{min-height:32px;gap:16px;margin-bottom:-10px}
+.head{min-height:40px;gap:16px;margin-bottom:-10px}
 .scale{display:none}
 .row{gap:10px}
 .gauges{grid-auto-rows:minmax(128px,auto)}
@@ -1716,10 +2321,22 @@ main{gap:10px}
 .bottom,.bottom.many,.bottom.none{grid-template-columns:minmax(0,1fr);grid-template-rows:auto}
 .bottom .services{grid-template-columns:minmax(0,1fr);grid-auto-rows:minmax(78px,auto)}
 .gauge{padding-top:86px}
-.gauge .value{top:37px}
+.gauge .value{top:39px}
 .fslist{grid-auto-rows:auto 140px auto}
 dl{grid-template-columns:1fr 1fr;row-gap:8px;padding-bottom:12px}
 .svc .foot{padding:12px 14px}
+.usage{grid-template-columns:minmax(0,1fr)}
+.phead{min-height:53px;padding:6px var(--pad)}
+.wide .wins{grid-auto-flow:row}
+.wide .win+.win::before{inset:0 0 auto;width:auto;height:3px;background-position:-2px 0;background-size:6px 3px}
+.fail .wins{grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+.fail .win+.win::before{inset:14px auto 14px -15px;width:3px;height:auto;background-position:0 -2px;background-size:3px 6px}
+.fail canvas{display:none}
+.sums{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:0;padding-bottom:14px}
+.sum{padding:14px 0 0}
+.sum+.sum::before{inset:14px auto 0 -15px}
+.sum:nth-child(odd)::before{display:none}
+.renew .when{margin-left:auto}
 }
 @media (max-width:359px){
 .gauge{padding-left:10px;padding-right:8px}
@@ -1728,6 +2345,8 @@ dl{grid-template-columns:1fr 1fr;row-gap:8px;padding-bottom:12px}
 header{padding-left:40px}
 .conn{right:8px}
 dl{grid-template-columns:1fr}
+.usage{--pad:10px}
+.reset .ic{display:none}
 }
 @media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
 @media (prefers-reduced-motion:reduce){.card:target,.services:target .card{animation:none}}
@@ -1875,9 +2494,14 @@ const scriptJS = `
   // Reicht der Platz nur für winzige Punkte, erscheint s in der einreihigen Schrift.
   // Der Titel darf feiner werden als die Zahlen (least = kleinster Punktabstand).
   var ruler = document.createElement('canvas').getContext('2d');
+  function matrix(s) {
+    return Array.from(s, function (c) { var g = c in GLYPHS ? GLYPHS[c] : GLYPHS['—']; return g ? g.split(' ') : []; });
+  }
+  function columnsOf(glyphs) {
+    return glyphs.reduce(function (n, g) { return n + (g.length ? g[0].length : 0) + 1; }, -1);
+  }
   function dots(node, s, p, max, least) {
-    var glyphs = Array.from(s, function (c) { var g = c in GLYPHS ? GLYPHS[c] : GLYPHS['—']; return g ? g.split(' ') : []; });
-    var cols = glyphs.reduce(function (n, g) { return n + (g.length ? g[0].length : 0) + 1; }, -1);
+    var glyphs = matrix(s), cols = columnsOf(glyphs);
     var dpr = devicePixelRatio || 1;
     var k = Math.min(Math.max(2, Math.round(p * dpr)), Math.floor(max * dpr / (2 * cols)));
     if (k < Math.max(2, (least || 1.3) * dpr)) k = 0;
@@ -2023,28 +2647,33 @@ const scriptJS = `
     dots(node, value, p, place.cx - 49 * place.s - node.offsetLeft - 1);
     setText(card.querySelector('.sub'), sub);
     setText(card.querySelector('.more'), more);
-    var n = 34, on = has(share) ? Math.round(clamp(share) * n) : 0;
-    if (share > 0) on = Math.max(1, on);
+    var n = 34, on = lit(share, n);
     paint(card.querySelector('.plot'), [on, color].join(), function (pen, w) {
       var at = ringPlace(w);
-      ring(pen, at.cx, w < 260 ? 54 : 55.5, at.s, n, on, color);
+      ring(pen, at.cx, w < 260 ? 54 : 55.5, at.s, n, on, color, 1);
     });
+  }
+  // Zahl der farbigen von n Punkten: mindestens einer, voll erst bei 100 %.
+  function lit(share, n) {
+    if (!has(share) || share <= 0) return 0;
+    return share >= 1 ? n : Math.max(1, Math.min(n - 1, Math.round(share * n)));
   }
   function ringPlace(w) {
     var s = w < 260 ? 0.74 * Math.min(1, w / 176) : Math.min(1, w / 300);
     return { s: s, cx: w - (w < 260 ? 46 : 68) * Math.min(1, s / (w < 260 ? 0.74 : 1)) };
   }
   // Der Ring beginnt links und läuft vorn herum. Vordere Punkte sind groß,
-  // hintere klein; zwei blassere Lagen darunter geben ihm Höhe.
-  function ring(pen, cx, cy, s, n, on, color) {
-    var i, a, d, layer;
+  // hintere klein; zwei blassere Lagen darunter geben ihm Höhe. Der feine Innenring
+  // beginnt bei side = 1 rechts, bei -1 links.
+  function ring(pen, cx, cy, s, n, on, color, side) {
+    var i, a, d, layer, f = Math.max(1, s);
     for (i = 0; i < 80; i++) {
       a = i * Math.PI / 40;
-      pen.dot(cx + 57 * s * Math.cos(a), cy + (3.5 + 36 * Math.sin(a)) * s, 0.6, C.free);
+      pen.dot(cx + 57 * s * Math.cos(a), cy + (3.5 + 36 * Math.sin(a)) * s, 0.6 * f, C.free);
     }
     for (i = 0; i < n; i++) {
       a = 2 * Math.PI * i / n;
-      pen.dot(cx + 28.6 * s * Math.cos(a), cy + (5.5 + 16.7 * Math.sin(a)) * s, i < on ? 0.95 : 0.8, i < on ? color : C.free, i < on ? 0.8 : 1);
+      pen.dot(cx + side * 28.6 * s * Math.cos(a), cy + (5.5 + 16.7 * Math.sin(a)) * s, (i < on ? 0.95 : 0.8) * f, i < on ? color : C.free, i < on ? 0.8 : 1);
     }
     pen.flush();
     for (layer = 2; layer >= 0; layer--) {
@@ -2228,8 +2857,8 @@ const scriptJS = `
     var cv = $(id).querySelector('.plot'), head = headOf($(id));
     paint(cv, [h.now, head], function (pen, w, ht) {
       // Links ist Platz für die Einheit, sie steht über dem obersten Achsenwert.
-      var x0 = pen.width('MiB/s') + 24, unit = head + 3.5 * P + 3;
-      var x1 = w - 22, base = ht - 33, top = unit + 9 * P, tall = base - top, half = 3.25, row = 5.1;
+      var x0 = pen.width('MiB/s') + 24, unit = head + 3.5 * P + 8;
+      var x1 = w - 22, base = ht - 33, top = unit + 10 * P, tall = base - top, half = 3.25, row = 5.1;
       var n = Math.floor((x1 - x0) / (2 * half)) + 1, pitch = (x1 - x0) / (n - 1);
       var a = columns(h, va, n), b = columns(h, vb, n), scale = rateScale(Math.max(peak(a), peak(b)));
       var ca = id === 'network' ? C.s0 : C.s2, cb = id === 'network' ? C.s1 : C.s3;
@@ -2477,6 +3106,130 @@ const scriptJS = `
     };
   }
 
+  // ---- KI-Usage
+
+  var PROVIDERS = {
+    agy: ['agy · Gemini', '/*logo-agy*/'], codex: ['Codex', '/*logo-codex*/'],
+    claude: ['Claude', '/*logo-claude*/'], openrouter: ['OpenRouter', '/*logo-openrouter*/']
+  };
+  function usd(v) {
+    return !has(v) ? '—' : v.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false });
+  }
+  // Zeitpunkt mit Wochentag, ab sechs Tagen Abstand eindeutig mit Datum.
+  function moment(ms) {
+    var day = Math.abs(ms - data.history.now) < 518400000 ? { weekday: 'short' } : { day: '2-digit', month: '2-digit' };
+    return joined(new Date(ms).toLocaleDateString('de-DE', day) + ' ' + clock(ms));
+  }
+  // Aufgerundet, damit Uhrzeit plus Restzeit den Reset ergibt.
+  function span(ms) {
+    var m = Math.ceil(ms / 60000), d = Math.floor(m / 1440), h = Math.floor(m / 60) % 24;
+    return joined((d ? d + 'T ' : '') + (d || h ? h + 'h ' : '') + m % 60 + 'm');
+  }
+  function usageTime() {
+    var at = Math.max.apply(null, (data && data.usage || []).map(function (p) { return p.at; }).concat(0));
+    return at ? moment(at) : '—';
+  }
+  function lamp(node, text, color) {
+    if (!node.firstChild) node.append(el('i', 'led'), el('span'));
+    node.hidden = !text;
+    node.style.setProperty('--c', color || C.muted);
+    setText(node.lastChild, text);
+  }
+  function resetLine(cls) {
+    var line = el('div', cls), left = el('p', 'reset'), icon = el('i', 'ic', '/*clock*/');
+    icon.setAttribute('aria-hidden', 'true');
+    left.append(icon, el('span'));
+    line.append(left, el('p', 'when'));
+    return line;
+  }
+  function setReset(line, name, at, why) {
+    var left = at - data.history.now;
+    setText(line.firstChild.lastChild, !at ? name + ' —' : left > 0 ? name + ' in ' + span(left) : name + ' erfolgt');
+    setText(line.lastChild, at ? moment(at) : why);
+  }
+
+  var usageKey = null;
+  function buildUsage(list) {
+    $('usage').replaceChildren.apply($('usage'), list.map(function (p) {
+      var card = el('section', 'card prov'), head = el('div', 'phead');
+      head.innerHTML = PROVIDERS[p.id][1];
+      head.append(el('h2', '', PROVIDERS[p.id][0]), el('p'));
+      card.append(head, el('p', 'note'));
+      if (p.credit) {
+        var sums = el('div', 'sums');
+        ['Heute', 'Woche', 'Monat', 'Gesamt'].forEach(function (name) {
+          var sum = el('div', 'sum'), label = el('h3', '', name), row = el('div');
+          label.append(el('span', '', ' · USD'));
+          row.append(el('p', 'big'), el('p', 'unit', 'USD'));
+          sum.append(label, row);
+          sums.append(sum);
+        });
+        card.append(sums, resetLine('renew'));
+        return card;
+      }
+      card.append(el('div', 'wins'));
+      p.windows.forEach(function () {
+        var win = el('div', 'win'), cap = el('div', 'cap'), mid = el('div', 'mid'), text = el('div');
+        cap.append(el('h3'), el('p', 'lamp'));
+        text.append(el('p', '', 'Verbraucht'), el('p', 'big'), el('p'));
+        win.cv = el('canvas');
+        win.cv.setAttribute('aria-hidden', 'true');
+        watcher.observe(win.cv);
+        mid.append(text, win.cv);
+        win.append(cap, mid, resetLine('cap'));
+        card.lastChild.append(win);
+      });
+      return card;
+    }));
+  }
+  function drawUsage(d) {
+    var list = d.usage, m = mode(), cards = $('usage').children;
+    var key = JSON.stringify(list.map(function (p) { return [p.id, (p.windows || []).length]; }));
+    if (key !== usageKey) { usageKey = key; buildUsage(list); }
+    var n = list.filter(function (p) { return p.windows; }).length;
+    $('usage').style.setProperty('--n', Math.max(1, n));
+    // Erst alle Breiten festlegen, dann zeichnen.
+    list.forEach(function (p, i) {
+      var wide = !p.windows || (m === 'd' ? n === 1 : n % 2 === 1 && i === 0);
+      cards[i].className = 'card prov' + (wide ? ' wide' : '') + (p.state === 'fail' ? ' fail' : '') +
+        (p.windows && p.windows.length === 1 && !wide && m !== 'm' ? ' solo' : '');
+      var note = cards[i].children[1];
+      lamp(note, p.state === 'pending' ? 'Erste Abfrage läuft' : p.state === 'old' ? 'Stand ' + moment(p.at) + ' · ' + p.note : p.note);
+      note.firstChild.className = 'led' + (p.state === 'pending' ? ' wait' : '');
+    });
+    list.forEach(function (p, i) { (p.windows ? drawWindows : drawCredit)(cards[i], p, m); });
+  }
+  function drawWindows(card, p, m) {
+    p.windows.forEach(function (w, i) {
+      var win = card.lastChild.children[i], mid = win.children[1], text = mid.firstChild;
+      // Nach dem Reset gilt der alte Wert nicht mehr, der neue kommt mit der nächsten Abfrage.
+      var over = w.reset > 0 && w.reset <= data.history.now, share = has(w.used) && !over ? w.used / 100 : null;
+      var color = has(share) ? heat(share) : C.free, full = share >= 1;
+      setText(win.firstChild.firstChild, w.label);
+      lamp(win.firstChild.lastChild, full ? 'Aufgebraucht' : share >= 0.85 ? 'Fast aufgebraucht' : '', color);
+      dots(text.children[1], !has(share) ? '—' : full ? '100%' : share > 0 && share < 0.005 ? '<1%' : Math.min(99, Math.round(share * 100)) + '%',
+        3, card.classList.contains('solo') ? mid.clientWidth : mid.clientWidth - win.cv.offsetWidth - 8);
+      setText(text.lastChild, over ? 'Wert folgt' : has(share) ? 'von 100 %' : w.note || ' ');
+      setReset(win.lastChild, 'Reset', w.reset, has(w.used) ? 'nicht gemeldet' : '');
+      var on = lit(share, 40);
+      paint(win.cv, [on, color].join(), function (pen, wd) {
+        var s = (wd - 4) / 114;
+        ring(pen, wd / 2, 32.5 * s + 2, s, 40, on, color, -1);
+      });
+    });
+  }
+  function drawCredit(card, p, m) {
+    var c = p.credit, sums = card.children[2].children, used = has(c.limit) && has(c.left) && c.limit > 0 ? 1 - c.left / c.limit : null;
+    // Der längste Betrag bestimmt die Schriftgröße für alle vier.
+    var texts = [c.day, c.week, c.month, c.total].map(usd), cols = texts.map(function (s) { return columnsOf(matrix(s)); });
+    var room = (sums[0].clientWidth - (m === 'd' ? 48 : 0)) / Math.max.apply(null, cols);
+    texts.forEach(function (s, i) { dots(sums[i].lastChild.firstChild, s, m === 'd' ? 3 : 2, room * cols[i]); });
+    var side = card.firstChild.lastChild;
+    lamp(side, p.at === 0 ? '' : !has(c.limit) ? 'kein Limit' : 'noch ' + usd(c.left) + ' von ' + usd(c.limit) + ' USD', has(used) ? heat(used) : '');
+    side.firstChild.hidden = !has(used);
+    setReset(card.lastChild, { Tag: 'Tagesreset', Woche: 'Wochenreset', Monat: 'Monatsreset' }[c.period] || 'Reset', c.reset, has(c.limit) ? 'Limit ohne Reset' : '');
+  }
+
   // ---- Werte beim Überfahren oder per Pfeiltasten
 
   // Die Linie wandert in die jeweilige Karte und wird deshalb gemerkt.
@@ -2559,12 +3312,13 @@ const scriptJS = `
     pitch();
     if (line) title();
     var d = data;
+    if (line) switchView();
     if (!d) return;
+    if (view === 'usage') { drawUsage(d); return; }
     var phone = mode() === 'm', used = 0, total = 0, t = d.temp;
     var or = function (v) { return has(v) ? String(v) : '—'; }, round = function (v) { return has(v) ? Math.round(v) : '—'; };
     (d.fs || []).forEach(function (fs) { used += fs.used; total += fs.total; });
     var mem = has(d.mem.used) && d.mem.total ? d.mem.used / d.mem.total : null, disk = total ? used / total : null;
-    setText($('host'), d.host || '—');
     // Speicher und Dienste bestimmen die Kartenhöhen, deshalb zuerst.
     drawServices(d);
     drawStorage(d);
@@ -2616,12 +3370,36 @@ const scriptJS = `
     });
   }
 
+  // Zwei Ansichten, gewählt über die Adresse: #usage, sonst die Übersicht.
+  var view = '';
+  function switchView() {
+    var on = !data || !!data.usage, next = on && location.hash === '#usage' ? 'usage' : 'overview';
+    document.querySelector('.tabs').hidden = document.querySelector('nav a[href="#usage"]').hidden = !on;
+    if (next !== view) {
+      view = next;
+      endHover();
+      $('usage').hidden = view !== 'usage';
+      $('overview').hidden = view === 'usage';
+      setText(document.querySelector('h1'), view === 'usage' ? 'KI-Usage' : 'Overview');
+      markNav();
+    }
+    setText($('host'), view === 'usage' ? 'Stand ' + usageTime() : data && data.host || '—');
+  }
   function markNav() {
-    var hash = location.hash || '#cpu';
-    document.querySelectorAll('nav a').forEach(function (a) {
-      if (a.getAttribute('href') === hash) a.setAttribute('aria-current', 'true');
+    var links = Array.from(document.querySelectorAll('nav a')), hash = location.hash;
+    if (!links.some(function (a) { return a.hash === hash; }) || (hash === '#usage') !== (view === 'usage')) hash = '#' + view;
+    links.concat(Array.from(document.querySelectorAll('.tabs a'))).forEach(function (a) {
+      if (a.hash === hash || (a.parentNode.className === 'tabs' && a.hash === '#' + view)) a.setAttribute('aria-current', 'true');
       else a.removeAttribute('aria-current');
     });
+  }
+  // Beim Ansichtswechsel war das Ziel noch ausgeblendet, deshalb hier scrollen.
+  function goTo() {
+    var target = location.hash.length > 1 && $(location.hash.slice(1));
+    draw();
+    markNav();
+    if (!target || target === $(view)) scrollTo({ top: 0, behavior: 'instant' });
+    else target.scrollIntoView();
   }
 
   readChoice();
@@ -2646,8 +3424,7 @@ const scriptJS = `
     addEventListener('scroll', function () { endHover(); $('tip').hidden = true; }, { passive: true });
     ['pointerover', 'focusin', 'focusout'].forEach(function (type) { document.addEventListener(type, note); });
     root.addEventListener('pointerleave', note);
-    addEventListener('hashchange', markNav);
-    markNav();
+    addEventListener('hashchange', goTo);
     document.addEventListener('visibilitychange', poll);
     new ResizeObserver(queueDraw).observe($('main'));
     // Die Zeichenflächen messen ihre Texte, dafür muss die Schrift bereitstehen.
