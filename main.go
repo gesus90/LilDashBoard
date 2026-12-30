@@ -51,7 +51,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.1.0"
+var version = "1.2.1"
 
 // ---------------------------------------------------------------- Werte
 
@@ -687,7 +687,7 @@ func (s *service) view() serviceView {
 	return serviceView{s.name, s.url, s.state, s.detail, append([]checkResult{}, s.checks...)}
 }
 
-// ---------------------------------------------------------------- KI-Usage
+// ---------------------------------------------------------------- AI Usage
 
 // usageView geht an den Browser: nur Prozente, Beträge, Zeiten und eigene Texte.
 type usageView struct {
@@ -699,8 +699,26 @@ type usageView struct {
 }
 
 type usageData struct {
+	Plan    string        `json:"plan"`             // Abo, leer = unbekannt
+	Extra   string        `json:"extra"`            // Guthaben neben dem Abo oder leer
+	Resets  *usageResets  `json:"resets,omitempty"` // fehlt, wenn es beim Anbieter keine gibt
 	Windows []usageWindow `json:"windows,omitempty"`
 	Credit  *usageCredit  `json:"credit,omitempty"`
+}
+
+// usageResets sind Resets, die man selbst auslösen kann. LilDashBoard zählt sie
+// nur und löst nie einen ein.
+type usageResets struct {
+	Count num    `json:"count"`
+	Until int64  `json:"until"` // frühester Ablauf in ms, 0 = keiner bekannt
+	Note  string `json:"note"`  // Grund, falls count fehlt
+}
+
+// expire merkt sich den frühesten Ablauf, ms = 0 heißt nie.
+func (r *usageResets) expire(ms int64) {
+	if ms > 0 && (r.Until == 0 || ms < r.Until) {
+		r.Until = ms
+	}
 }
 
 // usageWindow ist ein Zeitfenster, nach dem das Kontingent wieder voll ist.
@@ -738,10 +756,34 @@ var (
 	errAnswer  = reason{text: "Unerwartete Antwort", brief: true}
 )
 
-const notReported = "nicht gemeldet"
+const (
+	notReported = "nicht gemeldet"
+	payAsYouGo  = "Pay as you go"
+)
 
 func missing(label, note string) usageWindow {
 	return usageWindow{Label: label, Used: none, Note: note}
+}
+
+// planName macht aus der Kennung eines Abos wie "prolite" oder "edu_plus" den
+// Namen für die Seite. Unerwartete Zeichen gelten als unbekannt.
+func planName(id string) string {
+	switch id {
+	case "prolite":
+		return "Pro Lite"
+	case "promax":
+		return "Pro Max"
+	case "", "unknown":
+		return ""
+	}
+	words := strings.Split(id, "_")
+	for i, w := range words {
+		if w == "" || len(id) > 40 || strings.Trim(w, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {
+			return ""
+		}
+		words[i] = strings.ToUpper(w[:1]) + w[1:]
+	}
+	return strings.Join(words, " ")
 }
 
 // provider fragt einen Anbieter im Hintergrund ab, unabhängig von Seitenaufrufen.
@@ -766,15 +808,16 @@ func usageProviders(agy, codex, claude, router string) (list []*provider) {
 		})
 	}
 	windows := func(labels ...string) (d usageData) {
+		d.Resets = &usageResets{Count: none}
 		for _, l := range labels {
 			d.Windows = append(d.Windows, missing(l, ""))
 		}
 		return d
 	}
-	add("agy", agy, agyUsage, windows("5 Stunden", "Woche"))
 	add("codex", codex, codexUsage, windows("Kontingent")) // welche Fenster es gibt, sagt erst die Antwort
 	add("claude", claude, claudeUsage, windows("5 Stunden", "7 Tage"))
-	add("openrouter", router, openRouterUsage, usageData{Credit: &usageCredit{
+	add("agy", agy, agyUsage, windows("5 Stunden", "Woche"))
+	add("openrouter", router, openRouterUsage, usageData{Plan: payAsYouGo, Credit: &usageCredit{
 		Day: none, Week: none, Month: none, Total: none, Limit: none, Left: none}})
 	return list
 }
@@ -809,12 +852,15 @@ func (p *provider) poll(ctx context.Context) {
 			why.text = "Timeout"
 		}
 		next = usageView{ID: p.cur.ID, State: "fail", Note: why.text, usageData: p.empty}
+		if data.Plan != "" {
+			next.Plan = data.Plan // steht bei Claude schon in der Anmeldung
+		}
 		if why.brief && p.cur.At > 0 && now-p.cur.At < usageKeep.Milliseconds() {
 			next.State, next.At, next.usageData = "old", p.cur.At, p.cur.usageData
 		}
 	}
 	if next.Note != p.cur.Note {
-		log.Printf("KI-Usage %s: %s", next.ID, strings.TrimSpace(next.State+" "+next.Note))
+		log.Printf("AI Usage %s: %s", next.ID, strings.TrimSpace(next.State+" "+next.Note))
 	}
 	p.cur = next
 }
@@ -871,7 +917,8 @@ func toolCommand(ctx context.Context, name string, args ...string) (*exec.Cmd, e
 }
 
 // agyUsage liest "agy usage". Jede Zeile nennt mit Tabulatoren getrennt Gruppe,
-// Fenster, Rest in Prozent und Reset; es zählt nur die Gruppe mit Gemini.
+// Fenster, Rest in Prozent und Reset; es zählt nur die Gruppe mit Gemini. Das
+// Abo nennt agy nur in seiner interaktiven Oberfläche.
 func agyUsage(ctx context.Context, tool string) (usageData, error) {
 	cmd, err := toolCommand(ctx, tool, "--log-file", os.DevNull, "usage")
 	if err != nil {
@@ -914,7 +961,7 @@ func agyUsage(ctx context.Context, tool string) (usageData, error) {
 	if !five.Used.ok() && !week.Used.ok() {
 		return usageData{}, errAnswer
 	}
-	return usageData{Windows: []usageWindow{five, week}}, nil
+	return usageData{Resets: &usageResets{Count: none, Note: "beides " + notReported}, Windows: []usageWindow{five, week}}, nil
 }
 
 // codexUsage fragt "codex app-server" über JSON-Zeilen nach den Rate-Limits. Das
@@ -951,9 +998,7 @@ func codexUsage(ctx context.Context, tool string) (usageData, error) {
 			ID     json.RawMessage
 			Method string
 			Error  *struct{ Message string }
-			Result struct {
-				RateLimits struct{ Primary, Secondary *codexWindow }
-			}
+			Result codexLimits
 		}
 		if json.Unmarshal(line, &msg) != nil || msg.Method != "" {
 			continue // Hinweise des Servers
@@ -967,9 +1012,9 @@ func codexUsage(ctx context.Context, tool string) (usageData, error) {
 			return usageData{}, reason{"Codex meldet einen Fehler", true}
 		case id == "1":
 			io.WriteString(stdin, `{"method":"initialized"}`+"\n"+
-				`{"id":2,"method":"account/rateLimits/read","params":{"excludeResetCreditDetails":true}}`+"\n")
+				`{"id":2,"method":"account/rateLimits/read","params":{}}`+"\n")
 		case id == "2":
-			return codexWindows(msg.Result.RateLimits.Primary, msg.Result.RateLimits.Secondary)
+			return msg.Result.data()
 		}
 	}
 }
@@ -980,8 +1025,44 @@ type codexWindow struct {
 	ResetsAt           int64 // Sekunden
 }
 
-// codexWindows übernimmt die Fenster der Antwort, das kürzere zuerst.
-func codexWindows(list ...*codexWindow) (d usageData, err error) {
+// codexLimits ist der genutzte Teil der Antwort auf account/rateLimits/read.
+type codexLimits struct {
+	RateLimits struct {
+		Primary, Secondary *codexWindow
+		PlanType           string
+		Credits            *struct {
+			Unlimited bool
+			Balance   string
+		}
+	}
+	RateLimitResetCredits *struct {
+		AvailableCount *num
+		Credits        []struct {
+			Status    string
+			ExpiresAt int64 // Sekunden, 0 = nie
+		}
+	}
+}
+
+// data übernimmt die Fenster der Antwort, das kürzere zuerst.
+func (l codexLimits) data() (usageData, error) {
+	d := usageData{Plan: planName(l.RateLimits.PlanType), Resets: &usageResets{Count: none, Note: notReported}}
+	if c := l.RateLimits.Credits; c != nil && c.Unlimited {
+		d.Extra = "Credits unbegrenzt"
+	} else if c != nil {
+		if n := parseNum(c.Balance); n.ok() {
+			d.Extra = strconv.FormatFloat(math.Floor(float64(n)), 'f', 0, 64) + " Credits"
+		}
+	}
+	if r := l.RateLimitResetCredits; r != nil && r.AvailableCount != nil {
+		*d.Resets = usageResets{Count: *r.AvailableCount}
+		for _, c := range r.Credits {
+			if c.Status == "available" {
+				d.Resets.expire(c.ExpiresAt * 1000)
+			}
+		}
+	}
+	list := []*codexWindow{l.RateLimits.Primary, l.RateLimits.Secondary}
 	sort.SliceStable(list, func(i, j int) bool {
 		return list[i] != nil && (list[j] == nil || list[i].WindowDurationMins < list[j].WindowDurationMins)
 	})
@@ -1054,7 +1135,9 @@ func usageGet(ctx context.Context, url, token string, denied reason, out any) er
 	return nil
 }
 
-// claudeUsage fragt dieselbe Adresse wie /usage in Claude Code. Die Anmeldung
+// claudeUsage fragt dieselbe Adresse wie /usage in Claude Code, mit cedar_ember
+// liefert sie auch den Stand der manuellen Resets (/limit-reset). Das ist ein
+// reiner Lesezugriff, eingelöst wird über eine andere Adresse. Die Anmeldung
 // wird nur gelesen: Erneuern darf sie allein Claude Code, sonst würde dessen
 // eigenes Token ungültig.
 func claudeUsage(ctx context.Context, file string) (usageData, error) {
@@ -1068,24 +1151,31 @@ func claudeUsage(ctx context.Context, file string) (usageData, error) {
 		OAuth struct {
 			AccessToken string `json:"accessToken"`
 			ExpiresAt   int64  `json:"expiresAt"`
+			Plan        string `json:"subscriptionType"`
+			Tier        string `json:"rateLimitTier"`
 		} `json:"claudeAiOauth"`
 	}
 	if json.Unmarshal(raw, &login) != nil || login.OAuth.AccessToken == "" {
 		return usageData{}, errNoLogin
 	}
+	d := usageData{Plan: planName(login.OAuth.Plan)}
+	if times, ok := strings.CutPrefix(login.OAuth.Tier, "default_claude_max_"); ok && d.Plan == "Max" {
+		d.Plan = strings.TrimSpace("Max " + planName(times)) // "20x"
+	}
 	if login.OAuth.ExpiresAt <= time.Now().UnixMilli() {
-		return usageData{}, errExpired
+		return d, errExpired
 	}
 	type window struct {
 		Utilization *num       `json:"utilization"`
 		ResetsAt    *time.Time `json:"resets_at"`
 	}
 	var res struct {
-		FiveHour *window `json:"five_hour"`
-		SevenDay *window `json:"seven_day"`
+		FiveHour *window         `json:"five_hour"`
+		SevenDay *window         `json:"seven_day"`
+		Resets   json.RawMessage `json:"cedar_ember"`
 	}
-	if err := usageGet(ctx, "https://api.anthropic.com/api/oauth/usage", login.OAuth.AccessToken, errExpired, &res); err != nil {
-		return usageData{}, err
+	if err := usageGet(ctx, "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1", login.OAuth.AccessToken, errExpired, &res); err != nil {
+		return d, err
 	}
 	read := func(label string, w *window) usageWindow {
 		out := missing(label, notReported)
@@ -1097,7 +1187,51 @@ func claudeUsage(ctx context.Context, file string) (usageData, error) {
 		}
 		return out
 	}
-	return usageData{Windows: []usageWindow{read("5 Stunden", res.FiveHour), read("7 Tage", res.SevenDay)}}, nil
+	d.Windows = []usageWindow{read("5 Stunden", res.FiveHour), read("7 Tage", res.SevenDay)}
+	var resets *claudeResets
+	if json.Unmarshal(res.Resets, &resets) != nil {
+		resets = nil // ändert sich dieser Teil, gelten die Fenster trotzdem
+	}
+	d.Resets = resets.count(time.Now())
+	return d, nil
+}
+
+// claudeResets ist der Stand der manuellen Resets. Anthropic gibt ihn nicht
+// jedem Programm, dann steht der Grund in Reason und die Zahl bleibt unbekannt.
+type claudeResets struct {
+	Eligible bool   `json:"eligible"`
+	Reason   string `json:"ineligible_reason"`
+	Grants   []struct {
+		Left   num        `json:"resets_left"`
+		Ends   *time.Time `json:"ends_at"`
+		Paused bool       `json:"paused"`
+	} `json:"grants"`
+}
+
+// count zählt wie Claude Code nur Resets, die weder pausiert noch abgelaufen sind.
+func (c *claudeResets) count(now time.Time) *usageResets {
+	switch {
+	case c == nil:
+		return &usageResets{Count: none, Note: notReported}
+	case c.Eligible || c.Reason == "no_grant":
+	case c.Reason == "surface" || c.Reason == "cli_version":
+		return &usageResets{Count: none, Note: "nur in Claude Code"}
+	case c.Reason == "tier" || c.Reason == "seat":
+		return &usageResets{Count: none, Note: "nicht im Abo"}
+	default:
+		return &usageResets{Count: none, Note: notReported}
+	}
+	out := &usageResets{}
+	for _, g := range c.Grants {
+		if g.Left <= 0 || g.Paused || g.Ends != nil && !g.Ends.After(now) {
+			continue
+		}
+		out.Count += g.Left
+		if g.Ends != nil {
+			out.expire(g.Ends.UnixMilli())
+		}
+	}
+	return out
 }
 
 // openRouterUsage liest Ausgaben und Limit des Keys, alle Beträge in USD.
@@ -1147,10 +1281,10 @@ func openRouterUsage(ctx context.Context, file string) (usageData, error) {
 	case "monthly":
 		c.Period, next = "Monat", time.Date(year, month+1, 1, 0, 0, 0, 0, time.UTC)
 	default:
-		return usageData{Credit: c}, nil
+		return usageData{Plan: payAsYouGo, Credit: c}, nil
 	}
 	c.Reset = next.UnixMilli()
-	return usageData{Credit: c}, nil
+	return usageData{Plan: payAsYouGo, Credit: c}, nil
 }
 
 // ---------------------------------------------------------------- Sammler
@@ -1307,8 +1441,8 @@ func newHandler(c *collector) http.Handler {
 	svg := func(s string) string { return dataURI("image/svg+xml", []byte(s)) }
 	glyphs, icons := dotGlyphs()
 	fill := strings.NewReplacer(append(append(icons, logoSVGs()...), "/*VERSION*/", html.EscapeString(version), "/*FONT*/", dataURI("font/woff", dotFont(glyphs)),
-		"/*LOGO-LIGHT*/", svg(logoSVG(logoLight)), "/*LOGO-DARK*/", svg(logoSVG(logoDark)),
-		"/*ICON-LIGHT*/", svg(faviconSVG(logoLight)), "/*ICON-DARK*/", svg(faviconSVG(logoDark)))...)
+		"/*LOGO-LIGHT*/", svg(logoSVG(logoLight, 1)), "/*LOGO-DARK*/", svg(logoSVG(logoDark, 1)),
+		"/*ICON-LIGHT*/", svg(logoSVG(logoLight, faviconGrow)), "/*ICON-DARK*/", svg(logoSVG(logoDark, faviconGrow)))...)
 	css, js := fill.Replace(styleCSS), fill.Replace(scriptJS)
 	page := []byte(strings.NewReplacer("/*CSS*/", css, "/*JS*/", js).Replace(fill.Replace(pageHTML)))
 	hash := func(s string) string {
@@ -1371,8 +1505,8 @@ func run() error {
 		}
 		return fallback
 	}
-	agy := flag.String("agy", env("AGY", "agy"), "Programm agy für die KI-Usage, Name oder Pfad; \"off\" schaltet ab")
-	codex := flag.String("codex", env("CODEX", "codex"), "Programm codex für die KI-Usage, Name oder Pfad; \"off\" schaltet ab")
+	agy := flag.String("agy", env("AGY", "agy"), "Programm agy für die AI Usage, Name oder Pfad; \"off\" schaltet ab")
+	codex := flag.String("codex", env("CODEX", "codex"), "Programm codex für die AI Usage, Name oder Pfad; \"off\" schaltet ab")
 	claude := flag.String("claude", env("CLAUDE", home+"/.claude/.credentials.json"), "Anmeldedatei von Claude Code, wird nur gelesen; \"off\" schaltet ab")
 	router := flag.String("openrouter", env("OPENROUTER", home+"/.config/lildashboard/openrouter.key"), "Datei mit dem OpenRouter-Key; \"off\" schaltet ab")
 	showVersion := flag.Bool("version", false, "Version ausgeben und beenden")
@@ -1456,55 +1590,24 @@ func main() {
 
 // logoColors sind die Logofarben eines Farbschemas, abgestimmt auf styleCSS.
 type logoColors struct {
-	load      [5]string // --g1 bis --g5
-	glass     [5]string // Glasring von innen nach außen
-	shine     string    // Lichtkante unten
-	hand      [2]string // Zeiger, Verlauf von oben nach unten
-	edge      string    // Zeigerkontur
-	pearl     [3]string // Nabe
-	hubRing   string
-	smallRing string // leerer Ringteil im Favicon
+	load [5]string // --g1 bis --g5
+	rest string    // Ringteil ohne Last
+	hand string    // Zeiger und Nabe
+	core string    // Nabenkern
 }
 
 var (
-	logoLight = logoColors{
-		load:  [5]string{"#0e9149", "#4f8f14", "#b08800", "#d95d00", "#c90c2c"},
-		glass: [5]string{"#178260", "#d3f1e4", "#8ad2b4", "#46a983", "#0f5c43"},
-		shine: "#c4f2de", hand: [2]string{"#156349", "#07291c"}, edge: "#fff",
-		pearl: [3]string{"#a2e6c8", "#178260", "#07291c"}, hubRing: "#fff", smallRing: "#69b597",
-	}
-	logoDark = logoColors{
-		load:  [5]string{"#2ed573", "#86dc4c", "#efd832", "#ff922b", "#ff2e44"},
-		glass: [5]string{"#23815f", "#a6eed0", "#2b8e6a", "#1e6a4f", "#66dcae"},
-		shine: "#c2f4de", hand: [2]string{"#ffffff", "#ddfaec"}, edge: "#14291f",
-		pearl: [3]string{"#b6f3d8", "#3fd6a0", "#0d5a40"}, hubRing: "#fff", smallRing: "#3d9573",
-	}
+	logoLight = logoColors{[5]string{"#0e9149", "#4f8f14", "#b08800", "#d95d00", "#c90c2c"}, "#46a983", "#07291c", "#178260"}
+	logoDark  = logoColors{[5]string{"#2ed573", "#86dc4c", "#efd832", "#ff922b", "#ff2e44"}, "#2b8e6a", "#ffffff", "#3fd6a0"}
 )
 
-// Winkel im Uhrzeigersinn, 0 = rechts. Das Licht reicht bis zum Zeiger.
-const logoFrom, logoTo = 135.0, 345.0
-
-func logoPoint(r, deg float64) string {
-	sin, cos := math.Sincos(deg * math.Pi / 180)
-	return fmt.Sprintf("%.1f %.1f", 256+r*cos, 256+r*sin)
-}
-
-func logoArc(r, from, to float64) string {
-	large := 0
-	if to-from > 180 {
-		large = 1
-	}
-	return fmt.Sprintf("M%sA%g %g 0 %d 1 %s", logoPoint(r, from), r, r, large, logoPoint(r, to))
-}
+// In Originalgröße sind die Punkte als Favicon bei 16 und 32 px zu dünn.
+const faviconGrow = 1.4
 
 // logoMix liefert die Lastfarbe an der Stelle t von 0 bis 1.
 func logoMix(load [5]string, t float64) string {
-	at := [5]float64{0, .2, .42, .7, 1}
-	i := 0
-	for i < 3 && t > at[i+1] {
-		i++
-	}
-	f := (t - at[i]) / (at[i+1] - at[i])
+	i := min(3, int(t*4))
+	f := t*4 - float64(i)
 	var a, b [3]int
 	fmt.Sscanf(load[i], "#%02x%02x%02x", &a[0], &a[1], &a[2])
 	fmt.Sscanf(load[i+1], "#%02x%02x%02x", &b[0], &b[1], &b[2])
@@ -1514,77 +1617,37 @@ func logoMix(load [5]string, t float64) string {
 	return fmt.Sprintf("#%02x%02x%02x", a[0], a[1], a[2])
 }
 
-// logoLiquid zeichnet den Lastverlauf als kurze, überlappende Bogenstücke.
-func logoLiquid(load [5]string, r, width float64) string {
-	const n = 42
-	step := (logoTo - logoFrom) / n
+// logoSVG ist der Punkt-Tacho, außen herum transparent. Winkel laufen im
+// Uhrzeigersinn ab rechts, die Last von 135° über 210° bis zum Zeiger.
+// grow vergrößert nur die Punkte, nicht die Form.
+func logoSVG(c logoColors, grow float64) string {
 	var s strings.Builder
-	for i := range n {
-		from := logoFrom + float64(i)*step
-		fmt.Fprintf(&s, `<path d="%s" fill="none" stroke="%s" stroke-width="%g"/>`,
-			logoArc(r, from, min(logoTo, from+3*step)), logoMix(load, (float64(i)+.5)/n), width)
+	s.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">`)
+	dot := func(r, deg, size float64, color string) {
+		sin, cos := math.Sincos(deg * math.Pi / 180)
+		fmt.Fprintf(&s, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="%s"/>`, 256+r*cos, 256+r*sin, size*grow, color)
 	}
-	for i, deg := range []float64{logoFrom, logoTo} {
-		x, y, _ := strings.Cut(logoPoint(r, deg), " ")
-		fmt.Fprintf(&s, `<circle cx="%s" cy="%s" r="%g" fill="%s"/>`, x, y, width/2, load[i*4])
+	const size = 11.5
+	for _, ring := range []struct {
+		r    float64
+		dots int
+	}{{232, 56}, {196, 48}, {160, 40}} {
+		for i := range ring.dots {
+			deg := 360 * float64(i) / float64(ring.dots)
+			color := c.rest
+			if past := math.Mod(deg-135+360, 360); past <= 210 {
+				color = logoMix(c.load, past/210)
+			}
+			dot(ring.r, deg, size, color)
+		}
 	}
+	for i, r := range []float64{58, 90, 120, 148} {
+		dot(r, -15, float64(13-i), c.hand)
+	}
+	dot(0, 0, 2.1*size, c.hand)
+	dot(0, 0, size, c.core)
+	s.WriteString(`</svg>`)
 	return s.String()
-}
-
-// logoSVG ist der Glasring-Tacho im Kopfbereich, außen herum transparent.
-func logoSVG(c logoColors) string {
-	grad := func(id string, stops ...string) string {
-		return `<linearGradient id="` + id + `" x1="0" y1="0" x2="0" y2="1">` + strings.Join(stops, "") + `</linearGradient>`
-	}
-	stop := func(at float64, color string, opacity float64) string {
-		return fmt.Sprintf(`<stop offset="%g" stop-color="%s" stop-opacity="%g"/>`, at, color, opacity)
-	}
-	blur := func(id string, dev int) string {
-		return fmt.Sprintf(`<filter id="%s" filterUnits="userSpaceOnUse" x="-64" y="-64" width="640" height="640"><feGaussianBlur stdDeviation="%d"/></filter>`, id, dev)
-	}
-	var s strings.Builder
-	s.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs>`)
-	s.WriteString(grad("gloss", stop(0, "#fff", .85), stop(1, "#fff", 0)))
-	s.WriteString(grad("hand", stop(0, c.hand[0], 1), stop(1, c.hand[1], 1)))
-	s.WriteString(`<linearGradient id="rim" x1=".3" y1="0" x2=".7" y2="1">` + stop(0, "#fff", .7) + stop(.3, "#fff", 0) +
-		stop(.66, c.shine, 0) + stop(1, c.shine, .95) + `</linearGradient>`)
-	s.WriteString(`<radialGradient id="glass" cx="256" cy="256" r="248" gradientUnits="userSpaceOnUse">`)
-	for i, at := range []float64{.55, .66, .78, .9, 1} {
-		s.WriteString(stop(at, c.glass[i], .95))
-	}
-	s.WriteString(`</radialGradient><radialGradient id="pearl" cx=".35" cy=".28" r=".8">` +
-		stop(0, c.pearl[0], 1) + stop(.45, c.pearl[1], 1) + stop(1, c.pearl[2], 1) + `</radialGradient>`)
-	s.WriteString(blur("glow", 15) + blur("soft", 4))
-	s.WriteString(`<filter id="lift" filterUnits="userSpaceOnUse" x="-64" y="-64" width="640" height="640"><feDropShadow dx="0" dy="16" stdDeviation="12" flood-color="#04261a" flood-opacity=".4"/></filter>`)
-	s.WriteString(`<clipPath id="inside"><circle cx="256" cy="256" r="246"/></clipPath><g id="liquid">` +
-		logoLiquid(c.load, 188, 74) + `</g></defs>`)
-
-	s.WriteString(`<circle cx="256" cy="256" r="188" fill="none" stroke="url(#glass)" stroke-width="108"/>`)
-	s.WriteString(`<g clip-path="url(#inside)"><use href="#liquid" filter="url(#glow)" opacity=".6"/></g><use href="#liquid"/>`)
-	line := func(r, from, to float64, color string, opacity float64, width int, extra string) {
-		fmt.Fprintf(&s, `<path d="%s" fill="none" stroke="%s" stroke-opacity="%g" stroke-width="%d" stroke-linecap="round"%s/>`,
-			logoArc(r, from, to), color, opacity, width, extra)
-	}
-	line(167, logoFrom+2, logoTo-2, "#000b3a", .22, 20, ` filter="url(#soft)"`)
-	line(208, logoFrom+6, logoTo-10, "#fff", .55, 12, ` filter="url(#soft)"`)
-	s.WriteString(`<circle cx="256" cy="256" r="241" fill="none" stroke="url(#rim)" stroke-width="12"/>` +
-		`<circle cx="256" cy="256" r="136" fill="none" stroke="url(#rim)" stroke-width="7" transform="rotate(180 256 256)"/>`)
-	line(222, 200, 252, "#fff", .85, 20, "")
-	line(224, 36, 58, "#fff", .55, 13, "")
-	fmt.Fprintf(&s, `<g filter="url(#lift)"><path transform="rotate(-15 256 256)" d="M222 228L440 250.4Q452.6 256 440 261.6L222 284Q194 256 222 228Z" fill="url(#hand)" stroke="%s" stroke-width="10" stroke-linejoin="round"/>`, c.edge)
-	fmt.Fprintf(&s, `<circle cx="256" cy="256" r="54" fill="url(#pearl)" stroke="%s" stroke-width="12"/></g>`, c.hubRing)
-	s.WriteString(`<ellipse cx="238" cy="230" rx="24" ry="13" transform="rotate(-32 238 230)" fill="url(#gloss)"/></svg>`)
-	return s.String()
-}
-
-// faviconSVG ist dieselbe Form für 16 und 32 px: dickerer Ring und Zeiger, ohne Glanz.
-func faviconSVG(c logoColors) string {
-	return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">` +
-		`<circle cx="256" cy="256" r="184" fill="none" stroke="` + c.smallRing + `" stroke-width="128"/>` +
-		logoLiquid(c.load, 184, 128) +
-		`<g fill="` + c.hand[1] + `" stroke="` + c.edge + `" stroke-width="28" stroke-linejoin="round">` +
-		`<path transform="rotate(-15 256 256)" d="M250 192L468 236Q496 256 468 276L250 320Z"/>` +
-		`<circle cx="256" cy="256" r="72"/></g></svg>`
 }
 
 // ---------------------------------------------------------------- Punktschrift
@@ -1803,6 +1866,10 @@ server ########### #.........# #.#.#..##.# #.........# ########### ........... #
 globe ...#####... .##..#..##. .#..#.#..#. #...#.#...# #...#.#...# ########### #...#.#...# #...#.#...# .#..#.#..#. .##..#..##. ...#####...
 gauge ...#####... .##.....##. .#.......#. #.......#.# #......#..# #.....#...# #....#....# #...###...# #...###...# .#.......#. .##.....##.
 usage .....#..... ....###.... ...##.##... ..##...##.. .##..#..##. ##..###..## .##..#..##. ..##...##.. ...##.##... ....###.... .....#.....
+gear ....###.... .##.###.##. .#########. ..##...##.. ###.....### ###.....### ###.....### ..##...##.. .#########. .##.###.##. ....###....
+sun .....#..... .#...#...#. ..#.....#.. ....###.... ...#...#... ##.#...#.## ...#...#... ....###.... ..#.....#.. .#...#...#. .....#.....
+moon ....##..... ..###...... .###....... .##........ ###........ ###.......# ####.....## .#####.###. .#########. ..#######.. ....###....
+screen ........... ########### #.........# #.........# #.........# #.........# #.........# ########### .....#..... ..#######.. ...........
 clock ...#####... .##.....##. .#...#...#. #....#....# #....#....# #....#....# #.....#...# #......#..# .#.......#. .##.....##. ...#####...
 `
 
@@ -2079,26 +2146,26 @@ const pageHTML = `<!doctype html>
 <img class="logo dark" src="/*LOGO-DARK*/" alt="">
 <strong class="brand">LilDashBoard</strong>
 <span class="conn" id="conn" role="status"><i class="led wait"></i><span>Verbinde</span></span>
-<div class="theme" role="group" aria-label="Farbschema">
-<button type="button" data-choice="light">Hell</button><button type="button" data-choice="dark">Dunkel</button><button type="button" data-choice="system">System</button>
-</div>
 </header>
-<nav aria-label="Bereiche">
-<a href="#overview" data-tip="Überblick" aria-label="Überblick"><i class="ic" aria-hidden="true">/*gauge*/</i></a>
-<a href="#history" data-tip="Verläufe" aria-label="Verläufe"><i class="ic" aria-hidden="true">/*chart*/</i></a>
-<a href="#storage" data-tip="Speicher" aria-label="Speicher"><i class="ic" aria-hidden="true">/*storage*/</i></a>
-<a href="#system" data-tip="System" aria-label="System"><i class="ic" aria-hidden="true">/*server*/</i></a>
-<a href="#services" data-tip="Dienste" aria-label="Dienste"><i class="ic" aria-hidden="true">/*globe*/</i></a>
-<a href="#usage" data-tip="KI-Usage" aria-label="KI-Usage"><i class="ic" aria-hidden="true">/*usage*/</i></a>
+<nav aria-label="Ansichten">
+<a href="#dashboard" data-tip="Dashboard"><i class="ic" aria-hidden="true">/*gauge*/</i><span>Dashboard</span></a>
+<a href="#usage" data-tip="AI Usage"><i class="ic" aria-hidden="true">/*usage*/</i><span>AI Usage</span></a>
+<a href="#settings" data-tip="Settings"><i class="ic" aria-hidden="true">/*gear*/</i><span>Settings</span></a>
 </nav>
-<div class="tabs" role="navigation" aria-label="Ansicht">
-<a href="#overview"><i class="ic" aria-hidden="true">/*gauge*/</i><span>Overview</span></a><a href="#usage"><i class="ic" aria-hidden="true">/*usage*/</i><span>KI-Usage</span></a>
-</div>
 <main id="main">
-<div class="head"><h1>Overview</h1><span id="host"></span><span class="ver">v/*VERSION*/</span><div class="scale" role="img" aria-label="Farbskala der Auslastung von 0 bis 100 %: grün, gelb, orange, rot"><span>0 %</span><i></i><span>100 %</span></div></div>
+<div class="head"><h1>Dashboard</h1><span id="host"></span><div class="scale" role="img" aria-label="Farbskala der Auslastung von 0 bis 100 %: grün, gelb, orange, rot"><span>0 %</span><i></i><span>100 %</span></div></div>
 <noscript>Das Dashboard braucht JavaScript.</noscript>
 <div class="row usage" id="usage" hidden></div>
-<div id="overview">
+<div id="settings" hidden>
+<section class="card looks"><h2>Darstellung</h2><p class="hint">System übernimmt das Farbschema des Geräts.</p>
+<div role="group" aria-label="Darstellung">
+<button type="button" data-choice="light"><canvas aria-hidden="true"></canvas><span><i class="ic" aria-hidden="true">/*sun*/</i>Hell</span></button>
+<button type="button" data-choice="dark"><canvas aria-hidden="true"></canvas><span><i class="ic" aria-hidden="true">/*moon*/</i>Dunkel</span></button>
+<button type="button" data-choice="system"><canvas aria-hidden="true"></canvas><span><i class="ic" aria-hidden="true">/*screen*/</i>System</span></button>
+</div></section>
+<footer><span>LilDashBoard</span><span>v/*VERSION*/</span></footer>
+</div>
+<div id="dashboard">
 <div class="row gauges">
 <section class="card gauge" id="cpu"><canvas class="plot" aria-hidden="true"></canvas><h2><i class="ic" aria-hidden="true">/*chip*/</i><span>CPU</span></h2><p class="value">—</p><p class="sub"></p><p class="more"></p></section>
 <section class="card gauge" id="ram"><canvas class="plot" aria-hidden="true"></canvas><h2><i class="ic" aria-hidden="true">/*ram*/</i><span>RAM</span></h2><p class="value">—</p><p class="sub"></p><p class="more"></p></section>
@@ -2107,8 +2174,8 @@ const pageHTML = `<!doctype html>
 </div>
 <div class="row charts">
 <section class="card" id="history"><div class="bar"><h2><i class="ic" aria-hidden="true">/*chart*/</i><span>CPU &amp; RAM</span></h2><p class="meta">vorn CPU · hinten RAM</p></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
-<section class="card" id="network"><div class="bar"><h2><i class="ic" aria-hidden="true">/*net*/</i><span>Network</span></h2><p class="meta"></p></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
-<section class="card" id="diskio"><div class="bar"><h2><i class="ic" aria-hidden="true">/*diskio*/</i><span>Disk I/O</span></h2><p class="meta"></p></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
+<section class="card" id="network"><div class="bar"><h2><i class="ic" aria-hidden="true">/*net*/</i><span>Network · KiB/s</span></h2><p class="meta"></p></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
+<section class="card" id="diskio"><div class="bar"><h2><i class="ic" aria-hidden="true">/*diskio*/</i><span>Disk I/O · KiB/s</span></h2><p class="meta"></p></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
 </div>
 <div class="row bottom" id="bottom">
 <section class="card" id="storage"><h2><i class="ic" aria-hidden="true">/*storage*/</i><span>Storage</span></h2><div class="fslist"></div></section>
@@ -2116,6 +2183,7 @@ const pageHTML = `<!doctype html>
 <dl><div><dt>Uptime</dt><dd id="uptime">—</dd></div><div><dt>Load (1/5/15)</dt><dd id="load">—</dd></div><div><dt>Prozesse</dt><dd id="procs">—</dd></div><div><dt>Container</dt><dd id="containers">—</dd></div></dl></section>
 <div class="services" id="services"></div>
 </div>
+<a class="card brief" id="brief" href="#usage" hidden><div class="bar"><h2><i class="ic" aria-hidden="true">/*usage*/</i><span>AI Usage</span></h2><p class="meta">Details <i class="ic" aria-hidden="true">→</i></p></div><div class="cells"></div></a>
 </div>
 </main>
 <div id="cursor" hidden></div>
@@ -2130,15 +2198,15 @@ const pageHTML = `<!doctype html>
 // Punktabstand von Text und Überschrift, auf ganze Gerätepixel.
 const styleCSS = `
 @font-face{font-family:LilDots;src:url(/*FONT*/) format("woff");font-display:block}
-:root{--p:2px;--big:3px;--bg:#eef0f8;--panel:#fff;--line:#dfe2f0;--text:#121738;--muted:#454d70;--free:#c3c8e0;--accent:#0f7a55;--on-accent:#fff;--nav:#d5efe3;--system:#0f766e;--led:#0c8c6c;
+:root,[data-theme=light]{--p:2px;--big:3px;--bg:#eef0f8;--panel:#fff;--line:#dfe2f0;--text:#121738;--muted:#454d70;--free:#c3c8e0;--accent:#0f7a55;--on-accent:#fff;--nav:#d5efe3;--system:#0f766e;--led:#0c8c6c;
 --s0:#06503f;--s1:#1a9e96;--s2:#15803d;--s3:#0b7f99;--g0:#078a52;--g1:#0e9149;--g2:#4f8f14;--g3:#b08800;--g4:#d95d00;--g5:#c90c2c;--shadow:0 8px 20px rgba(60,70,130,.16);color-scheme:light}
-:root[data-theme=dark]{--bg:#000;--panel:#0e0e0e;--line:#272727;--text:#fff;--muted:#b0b0b0;--free:#3a3a3a;--accent:#3fd6a0;--on-accent:#04180f;--nav:#122c22;--system:#5eead4;--led:#3fe0b8;
+[data-theme=dark]{--bg:#000;--panel:#0e0e0e;--line:#272727;--text:#fff;--muted:#b0b0b0;--free:#3a3a3a;--accent:#3fd6a0;--on-accent:#04180f;--nav:#122c22;--system:#5eead4;--led:#3fe0b8;
 --s0:#1fc7b0;--s1:#b5f5d0;--s2:#35b96a;--s3:#8beaf2;--g0:#1fc977;--g1:#2ed573;--g2:#86dc4c;--g3:#efd832;--g4:#ff922b;--g5:#ff2e44;--shadow:0 0 0 transparent;color-scheme:dark}
 *{box-sizing:border-box;margin:0;padding:0}
 [hidden]{display:none!important}
 html{background:var(--bg);-webkit-text-size-adjust:100%;text-size-adjust:100%}
 /* Eigene Ebenen schalten die Subpixel-Glättung ab, sie gäbe den Punkten farbige Säume. */
-header,nav,.tabs,main,#tip{will-change:transform}
+header,nav,main,#tip{will-change:transform}
 body{background:var(--bg);color:var(--text);font:400 calc(10*var(--p))/1.1 LilDots,system-ui,sans-serif;font-synthesis:none;padding-left:64px}
 h1,h2,b,strong{font-size:inherit;font-weight:400}
 .ic{flex:none;font-style:normal;color:var(--c,var(--free));transition:color .4s}
@@ -2149,46 +2217,38 @@ h1,h2,b,strong{font-size:inherit;font-weight:400}
 header{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:24px;height:56px;padding-left:54px;margin-left:-64px;background:var(--bg)}
 .logo{position:absolute;left:14px;top:12px;width:32px;height:32px}
 :root[data-theme=dark] .logo.light,:root:not([data-theme=dark]) .logo.dark{display:none}
-.ver{flex:none;color:var(--muted);white-space:nowrap}
 .conn{display:flex;align-items:center;gap:6px;white-space:nowrap}
 .led{flex:none;width:8px;height:8px;border-radius:50%;background:var(--led)}
 .led.wait{background:none;box-shadow:inset 0 0 0 2px var(--muted)}
 .led.off{background:var(--g5)}
-.theme{position:absolute;right:16px;top:12px;height:32px;display:flex;padding:3px;border-radius:10px;background:var(--panel)}
-.theme button{padding:0 calc(5*var(--p));border:0;border-radius:7px;background:none;color:var(--text);font:inherit;cursor:pointer}
-.theme button[aria-pressed=true]{background:var(--accent);color:var(--on-accent)}
 
 nav{position:fixed;left:0;top:56px;bottom:0;width:64px;z-index:2;display:flex;flex-direction:column;align-items:center;gap:12px;padding-top:12px;background:var(--panel)}
 nav a{flex:none;width:36px;height:36px;display:grid;place-items:center;padding-left:var(--p);border-radius:8px;color:var(--muted);text-decoration:none}
 nav a:hover{color:var(--text)}
 nav a[aria-current]{background:var(--nav);color:var(--accent)}
-nav .ic,.tabs .ic{color:inherit}
-.tabs{display:none}
+nav .ic{color:inherit}
+nav span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 
 main{display:flex;flex-direction:column;gap:12px;min-height:calc(100vh - 56px);padding:0 16px 16px}
 main.stale .row{opacity:.45}
-#overview{display:contents}
+#dashboard,#settings{display:contents}
 .head{flex:none;display:flex;align-items:center;gap:22px;min-height:40px;margin-bottom:-12px}
 h1{font-size:calc(10*var(--big))}
 #host{flex:1;min-width:0;overflow-wrap:anywhere;color:var(--muted)}
 .scale{flex:none;display:flex;align-items:center;gap:6px;color:var(--muted);white-space:nowrap}
 .scale i{width:217px;height:8px;background:linear-gradient(90deg,var(--g0),var(--g1) 15%,var(--g2) 35%,var(--g3) 55%,var(--g4) 75%,var(--g5) 95%);-webkit-mask:radial-gradient(circle,#000 2.8px,transparent 3.4px) 0 0/7.233px 8px;mask:radial-gradient(circle,#000 2.8px,transparent 3.4px) 0 0/7.233px 8px}
 .row{display:grid;gap:12px}
-.gauges{flex:none;grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:minmax(146px,auto)}
-.charts{flex:360 0 360px;grid-template-columns:minmax(0,888fr) minmax(0,444fr);grid-template-rows:repeat(2,minmax(0,1fr))}
+.gauges{flex:none;grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:minmax(140px,auto)}
+.charts{flex:260 0 260px;grid-template-columns:minmax(0,888fr) minmax(400px,444fr);grid-template-rows:repeat(2,minmax(0,1fr))}
 #history{grid-row:span 2}
 .bottom{flex:312 0 auto;min-height:312px;grid-template-columns:minmax(0,360fr) minmax(206px,240fr) minmax(0,720fr)}
 .services{display:grid;gap:8px 12px;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(142px,1fr)}
-.bottom.many{grid-template-columns:minmax(0,888fr) minmax(0,444fr);grid-template-rows:minmax(312px,auto)}
+.bottom.many{grid-template-columns:minmax(0,888fr) minmax(400px,444fr);grid-template-rows:minmax(312px,auto)}
 .many .services{grid-column:1/-1;grid-template-columns:repeat(4,minmax(0,1fr))}
-.bottom.none{grid-template-columns:minmax(0,888fr) minmax(0,444fr);grid-template-rows:1fr auto}
-.none #storage{grid-row:span 2}
-.none .services{display:block}
+.bottom.none{flex:225 0 auto;min-height:225px;grid-template-columns:minmax(0,888fr) minmax(400px,444fr)}
+.none .services{display:none}
 
 .card{position:relative;min-width:0;border-radius:12px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line),var(--shadow)}
-.card,.services{scroll-margin-top:96px}
-.card:target,.services:target .card{animation:flash 1.6s ease-out}
-@keyframes flash{0%,40%{box-shadow:inset 0 0 0 1px var(--accent)}}
 h2{position:absolute;left:14px;top:12px;display:flex;gap:calc(3*var(--p))}
 .bar{display:flex;flex-wrap:wrap;justify-content:space-between;gap:calc(2*var(--p)) 14px;padding:12px 14px 0}
 .bar h2{position:static}
@@ -2200,11 +2260,11 @@ h2{position:absolute;left:14px;top:12px;display:flex;gap:calc(3*var(--p))}
 /* Ein Bildpunkt je Gerätepixel: Bei krummer Skalierung (125 %) nicht weichzeichnen. */
 .plot{position:absolute;left:0;top:0;width:100%;height:100%;border-radius:12px;touch-action:pan-y;image-rendering:pixelated}
 
-.gauge{padding:90px 14px 10px}
-.gauge .value{position:absolute;left:14px;top:42px}
+.gauge{padding:88px 14px 6px}
+.gauge .value{position:absolute;left:14px;white-space:nowrap}
 .gauge .more{margin-top:var(--p);color:var(--muted)}
 
-.fslist{height:100%;padding:calc(20px + 11*var(--p)) 14px 0;display:grid;column-gap:8px;grid-template-columns:repeat(auto-fit,minmax(94px,1fr));grid-auto-rows:auto minmax(110px,1fr) auto}
+.fslist{height:100%;padding:calc(20px + 11*var(--p)) 14px 0;display:grid;column-gap:8px;grid-template-columns:repeat(auto-fit,minmax(94px,1fr));grid-auto-rows:auto minmax(94px,1fr) auto}
 /* Zahl, Zylinder und Beschriftung stehen über alle Spalten auf gleicher Höhe. */
 .fs{min-width:0;display:grid;grid-row:span 3;grid-template-rows:subgrid;justify-items:center;text-align:center}
 .fs .tank{position:relative;justify-self:stretch}
@@ -2226,10 +2286,21 @@ dd{margin-top:3px}
 .svc .led.off{width:8px;height:8px;background:var(--g5)}
 .svc .led.off+span{color:var(--text)}
 .svc .foot{align-self:flex-start;margin-top:auto;padding:46px 14px 8px;color:var(--muted);white-space:nowrap}
-.hint{padding:14px;line-height:1.3;color:var(--muted)}
-.hint code{font:inherit;color:var(--text)}
 
-/* KI-Usage: --n ist die Zahl der Anbieter mit Zeitfenstern, --pad der Rand in den Karten. */
+/* Kurzform der AI Usage im Dashboard */
+.brief{flex:none;color:inherit;text-decoration:none}
+.brief:hover{box-shadow:inset 0 0 0 1px var(--accent),var(--shadow)}
+.brief .ic{color:var(--accent)}
+.cells{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));padding:10px 16px 14px;column-gap:32px}
+.cell{position:relative;min-width:0}
+.cell h3{display:flex;align-items:center;gap:10px;color:var(--text)}
+.cell svg{flex:none;width:34px;height:34px}
+.cell p{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;min-height:calc(11*var(--big));margin-top:2px;color:var(--muted)}
+.cell b{margin-left:auto;color:var(--c,var(--text));font-size:calc(10*var(--big));line-height:1.1;white-space:nowrap}
+.cell.old b{opacity:.5}
+.pips{flex:1 1 56px;max-width:154px;height:8px;background:linear-gradient(90deg,var(--c) var(--on),var(--free) 0);-webkit-mask:radial-gradient(circle,#000 2.5px,transparent 3.1px) 0 0/7px 8px round;mask:radial-gradient(circle,#000 2.5px,transparent 3.1px) 0 0/7px 8px round}
+
+/* AI Usage: --n ist die Zahl der Anbieter mit Zeitfenstern, --pad der Rand in den Karten. */
 .usage{--pad:16px;flex:1 0 auto;max-height:1040px;grid-template-columns:repeat(var(--n),minmax(0,1fr));grid-template-rows:1fr auto}
 .prov{display:flex;flex-direction:column}
 .prov>*{padding:0 var(--pad)}
@@ -2238,35 +2309,55 @@ dd{margin-top:3px}
 .phead svg{flex:none;width:40px;height:40px}
 .prov h2{position:static;font-size:calc(10*var(--big))}
 .phead p{margin-left:auto}
-.phead p,.note,.lamp{display:flex;align-items:center;gap:6px;color:var(--muted)}
+.note,.lamp{display:flex;align-items:center;gap:6px;color:var(--muted)}
 .lamp{color:var(--text)}
-.lamp .led,.phead .led{background:var(--c)}
+.lamp .led{background:var(--c)}
+.facts{display:flex;flex-wrap:wrap;gap:calc(2*var(--p)) 14px;padding:12px var(--pad);border-bottom:1px solid var(--line);color:var(--muted)}
+.facts b{color:var(--text)}
+.facts .some b,.facts .extra{color:var(--accent)}
+.facts p+p{margin-left:auto}
 .note{align-items:flex-start;padding-top:16px}
 .note .led{margin-top:calc(5.5*var(--p) - 4px);background:var(--muted)}
 .note .led.wait{background:none}
 .wins{flex:1;display:grid;grid-auto-rows:1fr;column-gap:32px}
 .win{position:relative;min-width:0;display:grid;grid-template-rows:auto 1fr auto;gap:12px;padding:16px 0}
-.win+.win::before,.sum+.sum::before{content:"";position:absolute;inset:0 0 auto;height:3px;background:radial-gradient(circle,var(--free) 1px,transparent 1.4px) -2px 0/6px 3px}
+.win+.win::before,.sum+.sum::before,.cell+.cell::before{content:"";position:absolute;inset:0 0 auto;height:3px;background:radial-gradient(circle,var(--free) 1px,transparent 1.4px) -2px 0/6px 3px}
 .wide .wins{grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
-.wide .win+.win::before,.sum+.sum::before{inset:16px auto 16px -17px;width:3px;height:auto;background-position:0 -2px;background-size:3px 6px}
+.wide .win+.win::before,.sum+.sum::before,.cell+.cell::before{inset:16px auto 16px -17px;width:3px;height:auto;background-position:0 -2px;background-size:3px 6px}
 .cap,.renew{display:flex;flex-wrap:wrap;gap:calc(2*var(--p)) 8px}
 .cap .lamp{margin-left:auto}
 h3{font-size:inherit;font-weight:400;color:var(--accent)}
 .mid{display:flex;align-items:center;justify-content:space-between;color:var(--muted)}
 .mid .big{margin:8px 0;color:var(--text)}
-.mid canvas{flex:none;width:min(50%,100% - 148px,290px);aspect-ratio:3/2;image-rendering:pixelated}
+.mid canvas{flex:none;width:min(50%,100% - 154px,290px);aspect-ratio:3/2;image-rendering:pixelated}
 .solo .mid{flex-direction:column-reverse;align-items:stretch;justify-content:space-evenly}
 .solo .mid canvas{align-self:center;width:min(84%,340px)}
 .reset{display:flex;align-items:center;gap:calc(3*var(--p));white-space:nowrap}
 .reset .ic{color:var(--muted)}
 .when{margin-left:auto;color:var(--muted);white-space:nowrap}
 .sums{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:32px;border-bottom:1px solid var(--line)}
-.sum{position:relative;min-width:0;padding:16px 0}
+.sum{position:relative;min-width:0;padding:14px 0 11px}
 .sum div{display:flex;align-items:flex-end;gap:8px;margin-top:8px}
 .sum .unit{margin-bottom:calc(-2*var(--p));color:var(--muted)}
 .sum h3 span{display:none}
-.usage .renew{column-gap:32px;padding:14px var(--pad)}
+.usage .renew{padding:12px var(--pad)}
+.renew .limit{display:flex;align-items:center;gap:6px;margin-left:auto;color:var(--muted)}
 .renew .when{margin-left:0}
+.renew .led{background:var(--c)}
+
+/* Settings */
+#settings .card{flex:none;padding:19px 20px}
+#settings h2{position:static;float:left;font-size:calc(10*var(--big))}
+.hint{color:var(--muted);text-align:right;line-height:calc(11*var(--big))}
+.looks div{clear:both;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding-top:17px}
+.looks button{display:grid;gap:14px;padding:16px;border:1px solid var(--line);border-radius:12px;background:none;color:var(--muted);font:inherit;cursor:pointer}
+.looks canvas{width:100%;aspect-ratio:392/228;border-radius:8px;image-rendering:pixelated}
+.looks span{display:flex;align-items:center;justify-content:center;gap:calc(4*var(--p));height:48px;border:1px solid var(--line);border-radius:9px}
+.looks .ic{color:inherit}
+.looks button:hover,.looks [aria-pressed=true]{border-color:var(--accent)}
+.looks [aria-pressed=true]{background:var(--nav)}
+.looks [aria-pressed=true] span{border-color:var(--accent);background:var(--accent);color:var(--on-accent)}
+footer{display:flex;justify-content:space-between;margin-top:22px;padding-top:16px;border-top:1px solid var(--line);color:var(--muted)}
 
 #cursor{position:absolute;z-index:1;width:3px;margin-left:-1.5px;pointer-events:none;background:radial-gradient(circle,var(--text) 1px,transparent 1.4px) 0 0/3px 6px}
 #tip{position:fixed;z-index:4;left:0;top:0;padding:8px 10px;border-radius:8px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line),0 4px 16px rgba(0,0,0,.25);pointer-events:none;max-width:calc(100vw - 16px);overflow-wrap:anywhere}
@@ -2276,7 +2367,12 @@ h3{font-size:inherit;font-weight:400;color:var(--accent)}
 #tip i{width:7px;height:7px;border-radius:50%}
 
 @media (min-width:1100px){
-.none dl{grid-template-columns:1fr 1fr}
+.none dl{grid-template-columns:1fr 1fr;padding-top:calc(30px + 11*var(--p))}
+.brief .cell::before{inset:0 auto 0 -17px}
+}
+@media (min-width:1100px) and (max-width:1279px){
+.usage{--pad:14px}
+.facts{align-content:flex-start;min-height:calc(25px + 24*var(--p))} /* überall zwei Zeilen, damit die Ringe fluchten */
 }
 @media (max-width:1099px){
 body{padding-left:56px}
@@ -2284,11 +2380,18 @@ header{margin-left:-56px}
 nav{width:56px}
 main{min-height:0;padding:0 12px 12px}
 .gauges{grid-template-columns:repeat(2,minmax(0,1fr))}
-.charts{flex:none;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:330px 184px}
+.charts{flex:none;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:240px 150px}
 #history{grid-row:auto;grid-column:1/-1}
-.bottom,.bottom.many,.bottom.none{flex:none;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(312px,auto)}
+.bottom,.bottom.many{flex:none;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(312px,auto)}
+.bottom.none{flex:none;min-height:0;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(204px,auto)}
+.none dl{grid-template-columns:1fr 1fr}
 .bottom .services{grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr))}
-.none #storage{grid-row:auto}
+.cells{padding:10px 14px 14px;column-gap:28px}
+.cell+.cell::before{inset:0 auto 0 -15px}
+.cell svg{width:28px;height:28px}
+.cell h3{gap:8px}
+.cell b{font-size:inherit}
+.pips{display:none}
 .usage{--pad:14px;flex:none;max-height:none;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none}
 .wins,.sums{column-gap:28px}
 .wide .win+.win::before,.sum+.sum::before{left:-15px}
@@ -2302,29 +2405,32 @@ main{min-height:0;padding:0 12px 12px}
 }
 @media (max-width:699px){
 body{padding-left:0}
-header{position:relative;align-items:flex-start;gap:12px;height:94px;padding-left:48px;margin-left:0}
+header{position:relative;padding-left:48px;margin-left:0}
 .logo{left:12px;top:14px;width:28px;height:28px}
-.brand{margin-top:18px}
-.conn{position:absolute;right:18px;top:21px}
-.theme{top:54px;left:0;right:0;width:max-content;margin:auto}
-nav{display:none}
-.tabs{display:grid;grid-template-columns:1fr 1fr;height:42px;margin:4px 12px;padding:3px;border-radius:12px;background:var(--panel)}
-.tabs a{display:flex;align-items:center;justify-content:center;gap:calc(3*var(--p));border-radius:9px;color:var(--muted);text-decoration:none}
-.tabs a[aria-current]{background:var(--nav);color:var(--accent)}
-.tabs:not([hidden])~main h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.conn{position:absolute;right:12px;top:0;height:56px}
+nav{position:static;width:auto;height:62px;margin:0 12px;padding:3px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:stretch;gap:0;border-radius:12px;box-shadow:var(--shadow)}
+nav a{width:auto;height:auto;padding:0;align-content:center;gap:calc(2*var(--p));border-radius:9px}
+nav span{position:static;width:auto;height:auto;clip-path:none}
+h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 main{gap:10px}
-.head{min-height:40px;gap:16px;margin-bottom:-10px}
+.head{min-height:34px;margin-bottom:-10px}
+[data-view=settings] .head{min-height:12px}
 .scale{display:none}
 .row{gap:10px}
-.gauges{grid-auto-rows:minmax(128px,auto)}
-.charts{grid-template-columns:minmax(0,1fr);grid-template-rows:290px 184px 184px}
+.gauges{grid-auto-rows:minmax(150px,auto)}
+.charts{grid-template-columns:minmax(0,1fr);grid-template-rows:250px 160px 160px}
 .bottom,.bottom.many,.bottom.none{grid-template-columns:minmax(0,1fr);grid-template-rows:auto}
 .bottom .services{grid-template-columns:minmax(0,1fr);grid-auto-rows:minmax(78px,auto)}
-.gauge{padding-top:86px}
-.gauge .value{top:39px}
-.fslist{grid-auto-rows:auto 140px auto}
+.gauge{padding-top:100px;padding-right:8px}
+.fslist{grid-auto-rows:auto 96px auto}
 dl{grid-template-columns:1fr 1fr;row-gap:8px;padding-bottom:12px}
 .svc .foot{padding:12px 14px}
+.cells{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:24px}
+.cell svg{width:24px;height:24px}
+.cell b{font-size:calc(10*var(--big))}
+.cell:nth-child(odd)::before{display:none}
+.cell:nth-child(n+3)::after{content:"";position:absolute;inset:-14px 0 auto;height:3px;background:radial-gradient(circle,var(--free) 1px,transparent 1.4px) -2px 0/6px 3px}
+.cell:nth-child(odd)::after{right:-28px}
 .usage{grid-template-columns:minmax(0,1fr)}
 .phead{min-height:53px;padding:6px var(--pad)}
 .wide .wins{grid-auto-flow:row}
@@ -2336,20 +2442,23 @@ dl{grid-template-columns:1fr 1fr;row-gap:8px;padding-bottom:12px}
 .sum{padding:14px 0 0}
 .sum+.sum::before{inset:14px auto 0 -15px}
 .sum:nth-child(odd)::before{display:none}
-.renew .when{margin-left:auto}
+#settings .card{display:flex;flex-direction:column;padding:0;background:none;box-shadow:none}
+.hint{order:1;margin-top:20px;text-align:left;line-height:1.4}
+.looks div{grid-template-columns:minmax(0,1fr);gap:12px;padding-top:14px}
+.looks button{grid-template-columns:minmax(0,150fr) minmax(0,168fr);gap:16px;align-items:center;padding:19px 15px;background:var(--panel);box-shadow:var(--shadow)}
+.looks canvas{aspect-ratio:3/2}
+footer{margin-top:30px}
 }
 @media (max-width:359px){
-.gauge{padding-left:10px;padding-right:8px}
+.gauge{padding-left:10px}
 .gauge h2,.gauge .value{left:10px}
 .logo{left:8px}
 header{padding-left:40px}
 .conn{right:8px}
-dl{grid-template-columns:1fr}
 .usage{--pad:10px}
+.cell h3{gap:5px}
 .reset .ic{display:none}
 }
-@media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
-@media (prefers-reduced-motion:reduce){.card:target,.services:target .card{animation:none}}
 `
 
 const scriptJS = `
@@ -2370,17 +2479,19 @@ const scriptJS = `
   }
   function applyTheme() {
     root.dataset.theme = choice === 'system' ? (prefersDark.matches ? 'dark' : 'light') : choice;
-    document.querySelectorAll('.theme button').forEach(function (b) {
+    document.querySelectorAll('.looks button').forEach(function (b) {
       b.setAttribute('aria-pressed', String(b.dataset.choice === choice));
     });
     var icon = document.getElementById('favicon');
     icon.href = icon.dataset[root.dataset.theme];
-    readColors();
+    readColors(root);
     draw();
   }
-  function readColors() {
-    var css = getComputedStyle(root);
-    ['panel', 'text', 'muted', 'free', 's0', 's1', 's2', 's3', 'g0', 'g1', 'g2', 'g3', 'g4', 'g5'].forEach(function (n) {
+  function readColors(node) {
+    var css = getComputedStyle(node);
+    C = {};
+    RAMP = [];
+    ['bg', 'panel', 'accent', 'text', 'muted', 'free', 's0', 's1', 's2', 's3', 'g0', 'g1', 'g2', 'g3', 'g4', 'g5'].forEach(function (n) {
       C[n] = css.getPropertyValue('--' + n).trim();
     });
     var stops = [0, 15, 35, 55, 75, 95, 100];
@@ -2486,36 +2597,40 @@ const scriptJS = `
     '.': '0 0 0 0 0 0 1', ',': '00 00 00 00 00 01 10', ':': '0 0 1 0 0 1 0',
     '—': '00000 00000 00000 11111 00000 00000 00000', '-': '000 000 000 111 000 000 000',
     '/': '001 001 010 010 010 100 100', '<': '000 001 010 100 010 001 000',
-    ' ': ''
+    ' ': '000 000 000 000 000 000 000'
   };
   // Zeigt s in node als Punktmatrix, der Text bleibt für Screenreader erhalten.
   // p ist der gewünschte Punktabstand in CSS-Pixeln, max die verfügbare Breite.
   // Punkte liegen auf ganzen Gerätepixeln; neu gezeichnet wird nur bei Änderung.
   // Reicht der Platz nur für winzige Punkte, erscheint s in der einreihigen Schrift.
   // Der Titel darf feiner werden als die Zahlen (least = kleinster Punktabstand).
+  // Mit like richtet sich die Größe nach diesem Text, falls er breiter ist als s.
   var ruler = document.createElement('canvas').getContext('2d');
   function matrix(s) {
-    return Array.from(s, function (c) { var g = c in GLYPHS ? GLYPHS[c] : GLYPHS['—']; return g ? g.split(' ') : []; });
+    return Array.from(s, function (c) { var g = c in GLYPHS ? GLYPHS[c] : GLYPHS['—']; return g.split(' '); });
   }
   function columnsOf(glyphs) {
-    return glyphs.reduce(function (n, g) { return n + (g.length ? g[0].length : 0) + 1; }, -1);
+    return glyphs.reduce(function (n, g) { return n + g[0].length + 1; }, -1);
   }
-  function dots(node, s, p, max, least) {
-    var glyphs = matrix(s), cols = columnsOf(glyphs);
-    var dpr = devicePixelRatio || 1;
-    var k = Math.min(Math.max(2, Math.round(p * dpr)), Math.floor(max * dpr / (2 * cols)));
-    if (k < Math.max(2, (least || 1.3) * dpr)) k = 0;
+  function dots(node, s, p, max, least, like) {
+    var glyphs = matrix(s), cols = columnsOf(glyphs), dpr = devicePixelRatio || 1;
+    var most = like ? Math.max(cols, columnsOf(matrix(like))) : cols;
+    var k = Math.min(Math.max(2, Math.round(p * dpr)), Math.floor(max * dpr / (2 * most)));
+    // Bei zwei Gerätepixeln Abstand bliebe von jedem Punkt nur einer übrig, das ist zu blass.
+    if (k < Math.max(3, (least || 1.3) * dpr)) k = 0;
     var key = [s, k, dpr].join('|');
     if (node.dotKey === key) return;
     node.dotKey = key;
     if (!k) {
       ruler.font = '100px LilDots';
-      k = Math.min(2 * p * dpr, 10 * max * dpr / ruler.measureText(s).width);
+      most = Math.max(ruler.measureText(s).width, like ? ruler.measureText(like).width : 0) / 10 - 1.25; // ohne Rand rechts
+      k = Math.min(2 * p * dpr, max * dpr / most);
       node.style.fontSize = 10 * Math.max(P, Math.floor(k) / dpr) + 'px';
+      node.style.lineHeight = 0.7; // sieben Punktreihen, so hoch wie das SVG
       node.textContent = s;
       return;
     }
-    node.style.fontSize = '';
+    node.style.fontSize = node.style.lineHeight = '';
     var size = k - Math.max(1, Math.round(k * 0.18)), x = 0, path = '';
     glyphs.forEach(function (g) {
       g.forEach(function (row, r) {
@@ -2526,7 +2641,7 @@ const scriptJS = `
           }
         }
       });
-      x += (g.length ? g[0].length : 0) + 1;
+      x += g[0].length + 1;
     });
     var w = 2 * cols * k - (k - size), h = 14 * k - (k - size);
     var svg = document.createElementNS(SVG, 'svg'), shape = document.createElementNS(SVG, 'path');
@@ -2541,8 +2656,7 @@ const scriptJS = `
   }
   function title() {
     var brand = document.querySelector('.brand'), conn = $('conn'), phone = mode() === 'm';
-    // Rechts daneben liegen der Verbindungsstatus und ab Tablet das Farbschema.
-    var max = (phone ? conn.offsetLeft - 6 : document.querySelector('.theme').offsetLeft - conn.offsetWidth - 40) - brand.offsetLeft;
+    var max = (phone ? conn.offsetLeft - 6 : innerWidth - conn.offsetWidth - 40) - brand.offsetLeft;
     dots(brand, 'LilDashBoard', phone ? 1.5 : 3, max, 1);
   }
 
@@ -2639,18 +2753,21 @@ const scriptJS = `
 
   // ---- Kennzahlen mit 3D-Ring
 
+  // Die Zahl bekommt den Platz links vom Ring abzüglich GAP. Alle vier richten
+  // sich nach "48°C", nur eine breitere wie "100%" wird für sich allein kleiner.
+  var GAP = 14, MIDDLE = 61; // MIDDLE ist die gemeinsame Mittelachse von Zahl und Ring
   function gauge(id, share, value, sub, more) {
-    var card = $(id), color = has(share) ? heat(share) : C.free;
+    var card = $(id), color = has(share) ? heat(share) : C.free, tiny = innerWidth < 360, dpr = devicePixelRatio || 1;
     card.style.setProperty('--c', color);
     var place = ringPlace(card.clientWidth), node = card.querySelector('.value');
-    var p = mode() !== 'm' ? 3 : innerWidth < 360 ? 1.5 : 2;
-    dots(node, value, p, place.cx - 49 * place.s - node.offsetLeft - 1);
+    dots(node, value, mode() !== 'm' ? 3 : tiny ? 1.5 : 2, place.left - GAP - node.offsetLeft, tiny ? 2 : 0, '48°C');
+    node.style.top = Math.round((MIDDLE - node.offsetHeight / 2) * dpr) / dpr + 'px';
     setText(card.querySelector('.sub'), sub);
     setText(card.querySelector('.more'), more);
     var n = 34, on = lit(share, n);
     paint(card.querySelector('.plot'), [on, color].join(), function (pen, w) {
       var at = ringPlace(w);
-      ring(pen, at.cx, w < 260 ? 54 : 55.5, at.s, n, on, color, 1);
+      ring(pen, at.cx, MIDDLE - 5.5 * at.s, at.s, n, on, color, 1);
     });
   }
   // Zahl der farbigen von n Punkten: mindestens einer, voll erst bei 100 %.
@@ -2658,9 +2775,10 @@ const scriptJS = `
     if (!has(share) || share <= 0) return 0;
     return share >= 1 ? n : Math.max(1, Math.min(n - 1, Math.round(share * n)));
   }
+  // Größe und Lage des Rings in einer Karte der Breite w, left ist seine linke Kante.
   function ringPlace(w) {
-    var s = w < 260 ? 0.74 * Math.min(1, w / 176) : Math.min(1, w / 300);
-    return { s: s, cx: w - (w < 260 ? 46 : 68) * Math.min(1, s / (w < 260 ? 0.74 : 1)) };
+    var s = Math.min(1, w / (w < 260 ? 345 : 300)), cx = w - 9 - 57 * s;
+    return { s: s, cx: cx, left: cx - 57 * s - 1 };
   }
   // Der Ring beginnt links und läuft vorn herum. Vordere Punkte sind groß,
   // hintere klein; zwei blassere Lagen darunter geben ihm Höhe. Der feine Innenring
@@ -2756,9 +2874,6 @@ const scriptJS = `
 
   function drawHistory(d) {
     var h = d.history, card = $('history'), cv = card.querySelector('.plot'), m = mode();
-    var minutes = Math.round(h.window / 60000), hour = minutes === 60;
-    setText(card.querySelector('h2 span'), 'CPU & RAM · ' +
-      (m === 'm' ? (hour ? '1 h' : minutes + ' min') : hour ? 'letzte Stunde' : 'letzte ' + minutes + ' Minuten'));
     card.style.setProperty('--c', has(d.cpu.pct) ? heat(d.cpu.pct / 100) : C.free);
     var ramNow = d.mem.total && has(d.mem.used) ? 100 * d.mem.used / d.mem.total : null;
     cv.setAttribute('aria-label', 'Verlauf von CPU und RAM, aktuell CPU ' + percent(d.cpu.pct, ' ') + ', RAM ' + percent(ramNow, ' '));
@@ -2856,18 +2971,16 @@ const scriptJS = `
   function weave(id, h, va, vb, names, known) {
     var cv = $(id).querySelector('.plot'), head = headOf($(id));
     paint(cv, [h.now, head], function (pen, w, ht) {
-      // Links ist Platz für die Einheit, sie steht über dem obersten Achsenwert.
-      var x0 = pen.width('MiB/s') + 24, unit = head + 3.5 * P + 8;
-      var x1 = w - 22, base = ht - 33, top = unit + 10 * P, tall = base - top, half = 3.25, row = 5.1;
+      var x0 = pen.width('0000') + 24, x1 = w - 22, base = ht - 33, top = head + 12, tall = base - top, half = 3.25, row = 5.1;
       var n = Math.floor((x1 - x0) / (2 * half)) + 1, pitch = (x1 - x0) / (n - 1);
       var a = columns(h, va, n), b = columns(h, vb, n), scale = rateScale(Math.max(peak(a), peak(b)));
       var ca = id === 'network' ? C.s0 : C.s2, cb = id === 'network' ? C.s1 : C.s3;
       half = pitch / 2;
       [0, 0.5, 1].forEach(function (s) {
         for (var x = x0; x <= x1; x += 8) pen.dot(x, base - s * tall, 0.6, C.free, 0.6);
-        if (known) pen.text(x0 - 10, base - s * tall, scale.tick(s), 'right');
+        if (known && (s !== 0.5 || tall > 20 * P)) pen.text(x0 - 10, base - s * tall, scale.tick(s), 'right');
       });
-      if (known) pen.text(x0 - 10, unit, scale.unit, 'right');
+      setText($(id).querySelector('h2 span'), names[2] + ' · ' + scale.unit);
       pen.flush();
 
       function level(cols, c) { // Höhe an halben Spalten, linear zwischen Nachbarn
@@ -2935,7 +3048,7 @@ const scriptJS = `
     setText(m.children[0], text[0]);
     setText(m.children[1], text[1]);
     $(id).querySelector('.plot').setAttribute('aria-label',
-      $(id).querySelector('h2 span').textContent + ', ' + (known ? names[0] + ' ' + rate(now[0]) + ', ' + names[1] + ' ' + rate(now[1]) : 'keine Messwerte'));
+      names[2] + ', ' + (known ? names[0] + ' ' + rate(now[0]) + ', ' + names[1] + ' ' + rate(now[1]) : 'keine Messwerte'));
     weave(id, h, va, vb, names, known);
   }
 
@@ -2964,7 +3077,7 @@ const scriptJS = `
         watcher.observe(cell.cv);
       }
       max = Math.max(max, share);
-      dots(cell.children[0], fs.used > 0 && share < 0.005 ? '< 1 %' : percent(share * 100, ' '), mode() === 'm' ? 1.5 : 2, cell.clientWidth);
+      dots(cell.children[0], fs.used > 0 && share < 0.005 ? '<1%' : percent(share * 100), mode() === 'm' ? 1.5 : 2, cell.clientWidth);
       setText(cell.children[2].firstChild, fs.label.normalize());
       setText(cell.children[2].lastChild, usage(fs.used, fs.total));
       cell.dataset.tip = fs.mount.normalize();
@@ -3018,7 +3131,7 @@ const scriptJS = `
     }
     value('uptime', !has(up) ? '—' :
       Math.floor(up / 86400) + 'd ' + two(Math.floor(up / 3600) % 24) + ':' + two(Math.floor(up / 60) % 60));
-    value('load', d.load ? d.load.map(function (v) { return has(v) ? v.toFixed(2) : '—'; }).join(' / ') : '—');
+    value('load', d.load ? d.load.map(function (v) { return has(v) ? v.toFixed(2) : '—'; }).join('/') : '—');
     value('procs', has(d.procs) ? String(d.procs) : '—');
     value('containers', has(d.containers) ? String(d.containers) : '—');
   }
@@ -3030,12 +3143,6 @@ const scriptJS = `
     var box = $('services');
     $('bottom').classList.toggle('none', !list.length);
     $('bottom').classList.toggle('many', list.length > 4);
-    if (!list.length) {
-      var hint = el('p', 'card hint', 'Keine Dienste eingerichtet. Mit ');
-      hint.append(el('code', '', '-services services.json'), ' starten, ein Beispiel steht in der README.');
-      box.replaceChildren(hint);
-      return;
-    }
     box.replaceChildren.apply(box, list.map(function (s, i) {
       var a = el('a', 'card svc'), bar = el('div', 'bar'), title = el('h2'), state = el('p', 'state'), icon = el('i', 'ic', '/*globe*/');
       icon.setAttribute('aria-hidden', 'true');
@@ -3106,10 +3213,10 @@ const scriptJS = `
     };
   }
 
-  // ---- KI-Usage
+  // ---- AI Usage
 
   var PROVIDERS = {
-    agy: ['agy · Gemini', '/*logo-agy*/'], codex: ['Codex', '/*logo-codex*/'],
+    agy: ['Gemini · agy', '/*logo-agy*/'], codex: ['Codex', '/*logo-codex*/'],
     claude: ['Claude', '/*logo-claude*/'], openrouter: ['OpenRouter', '/*logo-openrouter*/']
   };
   function usd(v) {
@@ -3142,6 +3249,13 @@ const scriptJS = `
     line.append(left, el('p', 'when'));
     return line;
   }
+  // Anteil eines Fensters. Nach dem Reset gilt der alte Wert nicht mehr, der neue
+  // kommt mit der nächsten Abfrage.
+  function isOver(w) { return w.reset > 0 && w.reset <= data.history.now; }
+  function shareOf(w) { return has(w.used) && !isOver(w) ? w.used / 100 : null; }
+  function shareText(share) {
+    return !has(share) ? '—' : share >= 1 ? '100%' : share > 0 && share < 0.005 ? '<1%' : Math.min(99, Math.round(share * 100)) + '%';
+  }
   function setReset(line, name, at, why) {
     var left = at - data.history.now;
     setText(line.firstChild.lastChild, !at ? name + ' —' : left > 0 ? name + ' in ' + span(left) : name + ' erfolgt');
@@ -3155,6 +3269,11 @@ const scriptJS = `
       head.innerHTML = PROVIDERS[p.id][1];
       head.append(el('h2', '', PROVIDERS[p.id][0]), el('p'));
       card.append(head, el('p', 'note'));
+      if (p.resets) {
+        var facts = card.appendChild(el('div', 'facts')), left = facts.appendChild(el('p', '', 'Manuelle Resets '));
+        left.append(el('b'), el('span'));
+        facts.append(el('p'));
+      }
       if (p.credit) {
         var sums = el('div', 'sums');
         ['Heute', 'Woche', 'Monat', 'Gesamt'].forEach(function (name) {
@@ -3165,6 +3284,7 @@ const scriptJS = `
           sums.append(sum);
         });
         card.append(sums, resetLine('renew'));
+        card.lastChild.append(el('p', 'limit'));
         return card;
       }
       card.append(el('div', 'wins'));
@@ -3190,26 +3310,34 @@ const scriptJS = `
     $('usage').style.setProperty('--n', Math.max(1, n));
     // Erst alle Breiten festlegen, dann zeichnen.
     list.forEach(function (p, i) {
-      var wide = !p.windows || (m === 'd' ? n === 1 : n % 2 === 1 && i === 0);
+      var wide = !p.windows || (m === 'd' ? n === 1 : n % 2 === 1 && i === n - 1);
       cards[i].className = 'card prov' + (wide ? ' wide' : '') + (p.state === 'fail' ? ' fail' : '') +
         (p.windows && p.windows.length === 1 && !wide && m !== 'm' ? ' solo' : '');
       var note = cards[i].children[1];
       lamp(note, p.state === 'pending' ? 'Erste Abfrage läuft' : p.state === 'old' ? 'Stand ' + moment(p.at) + ' · ' + p.note : p.note);
       note.firstChild.className = 'led' + (p.state === 'pending' ? ' wait' : '');
+      setText(cards[i].firstChild.lastChild, p.credit ? p.plan : 'Abo · ' + (p.plan || '—'));
+      if (p.resets) drawResets(cards[i].children[2], p);
     });
     list.forEach(function (p, i) { (p.windows ? drawWindows : drawCredit)(cards[i], p, m); });
+  }
+  // Zeile unter dem Namen: Zahl der Resets mit Ablauf, rechts Guthaben oder Grund.
+  function drawResets(facts, p) {
+    var r = p.resets, left = facts.firstChild, right = facts.lastChild, some = r.count > 0;
+    left.className = some ? 'some' : '';
+    setText(left.children[0], has(r.count) ? String(r.count) : '—');
+    setText(left.children[1], some && r.until ? ' · bis ' + new Date(r.until).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }) : '');
+    right.className = p.extra ? 'extra' : '';
+    setText(right, p.extra || r.note);
   }
   function drawWindows(card, p, m) {
     p.windows.forEach(function (w, i) {
       var win = card.lastChild.children[i], mid = win.children[1], text = mid.firstChild;
-      // Nach dem Reset gilt der alte Wert nicht mehr, der neue kommt mit der nächsten Abfrage.
-      var over = w.reset > 0 && w.reset <= data.history.now, share = has(w.used) && !over ? w.used / 100 : null;
-      var color = has(share) ? heat(share) : C.free, full = share >= 1;
+      var share = shareOf(w), color = has(share) ? heat(share) : C.free;
       setText(win.firstChild.firstChild, w.label);
-      lamp(win.firstChild.lastChild, full ? 'Aufgebraucht' : share >= 0.85 ? 'Fast aufgebraucht' : '', color);
-      dots(text.children[1], !has(share) ? '—' : full ? '100%' : share > 0 && share < 0.005 ? '<1%' : Math.min(99, Math.round(share * 100)) + '%',
-        3, card.classList.contains('solo') ? mid.clientWidth : mid.clientWidth - win.cv.offsetWidth - 8);
-      setText(text.lastChild, over ? 'Wert folgt' : has(share) ? 'von 100 %' : w.note || ' ');
+      lamp(win.firstChild.lastChild, share >= 1 ? 'Aufgebraucht' : share >= NEARLY ? 'Fast aufgebraucht' : '', color);
+      dots(text.children[1], shareText(share), 3, card.classList.contains('solo') ? mid.clientWidth : mid.clientWidth - win.cv.offsetWidth - GAP);
+      setText(text.lastChild, isOver(w) ? 'Wert folgt' : has(share) ? 'von 100 %' : w.note || ' ');
       setReset(win.lastChild, 'Reset', w.reset, has(w.used) ? 'nicht gemeldet' : '');
       var on = lit(share, 40);
       paint(win.cv, [on, color].join(), function (pen, wd) {
@@ -3221,13 +3349,106 @@ const scriptJS = `
   function drawCredit(card, p, m) {
     var c = p.credit, sums = card.children[2].children, used = has(c.limit) && has(c.left) && c.limit > 0 ? 1 - c.left / c.limit : null;
     // Der längste Betrag bestimmt die Schriftgröße für alle vier.
-    var texts = [c.day, c.week, c.month, c.total].map(usd), cols = texts.map(function (s) { return columnsOf(matrix(s)); });
-    var room = (sums[0].clientWidth - (m === 'd' ? 48 : 0)) / Math.max.apply(null, cols);
-    texts.forEach(function (s, i) { dots(sums[i].lastChild.firstChild, s, m === 'd' ? 3 : 2, room * cols[i]); });
-    var side = card.firstChild.lastChild;
+    var texts = [c.day, c.week, c.month, c.total].map(usd), longest = texts.slice().sort(function (a, b) { return b.length - a.length; })[0];
+    texts.forEach(function (s, i) { dots(sums[i].lastChild.firstChild, s, m === 'd' ? 3 : 2, sums[0].clientWidth - (m === 'd' ? 48 : 0), 0, longest); });
+    var side = card.lastChild.lastChild;
     lamp(side, p.at === 0 ? '' : !has(c.limit) ? 'kein Limit' : 'noch ' + usd(c.left) + ' von ' + usd(c.limit) + ' USD', has(used) ? heat(used) : '');
     side.firstChild.hidden = !has(used);
-    setReset(card.lastChild, { Tag: 'Tagesreset', Woche: 'Wochenreset', Monat: 'Monatsreset' }[c.period] || 'Reset', c.reset, has(c.limit) ? 'Limit ohne Reset' : '');
+    // Ohne Limit zählt nur, wann der Wochenbetrag neu beginnt.
+    var renew = card.lastChild;
+    if (c.reset && !has(c.limit)) {
+      setText(renew.firstChild.lastChild, 'Wochenbeginn');
+      setText(renew.children[1], moment(c.reset));
+    } else setReset(renew, 'Limit-Reset', c.reset, '');
+  }
+
+  // Kurzform im Dashboard: je Anbieter das kürzeste Fenster mit Wert, es sei
+  // denn, ein anderes ist fast aufgebraucht und voller.
+  var NEARLY = 0.85;
+  function drawBrief(d) {
+    var list = d.usage || [], box = $('brief').querySelector('.cells');
+    $('brief').hidden = !list.length;
+    box.style.setProperty('--n', list.length);
+    if (box.children.length !== list.length) {
+      box.replaceChildren.apply(box, list.map(function (p) {
+        var cell = el('div', 'cell'), head = el('h3'), row = el('p');
+        head.innerHTML = PROVIDERS[p.id][1].replace(/gem-/g, 'mini-'); // eigene Verlaufs-IDs
+        head.append(el('span', '', PROVIDERS[p.id][0]));
+        row.append(el('span'), el('i', 'pips'), el('b'));
+        cell.append(head, row);
+        return cell;
+      }));
+    }
+    list.forEach(function (p, i) {
+      var cell = box.children[i], row = cell.lastChild, pips = row.children[1], best = null, share = null;
+      (p.windows || []).forEach(function (w) {
+        var s = shareOf(w);
+        if (has(s) && (!best || (s >= NEARLY && s > share))) { best = w; share = s; }
+      });
+      var known = best || (p.credit && has(p.credit.day));
+      cell.className = 'cell' + (p.state === 'old' ? ' old' : '');
+      setText(row.firstChild, best ? best.label.replace(/ Stunden?$/, ' h') : known ? 'Heute' :
+        p.note || (p.state === 'pending' ? 'wird abgefragt' : 'nicht gemeldet'));
+      setText(row.lastChild, best ? shareText(share) : known ? usd(p.credit.day) + '\u00a0USD' : '—');
+      row.style.setProperty('--c', best ? heat(share) : C.text);
+      pips.hidden = !best;
+      var n = Math.max(1, Math.round(pips.clientWidth / 7));
+      pips.style.setProperty('--on', 100 * lit(share, n) / n + '%');
+    });
+  }
+
+  // ---- Settings
+
+  // Vorschau der Farbschemata mit festen Beispielwerten. "System" zeigt links
+  // Hell und rechts Dunkel.
+  function drawLooks() {
+    document.querySelectorAll('.looks button').forEach(function (b) {
+      paint(b.firstChild, '', function (pen, w, h) {
+        var look = b.dataset.choice, own = [C, RAMP], ctx = pen.ctx;
+        ['light', 'dark'].forEach(function (theme) {
+          if (look !== theme && look !== 'system') return;
+          var probe = b.appendChild(el('i'));
+          probe.dataset.theme = theme;
+          readColors(probe);
+          probe.remove();
+          if (look === 'system' && theme === 'dark') { ctx.beginPath(); ctx.rect(w / 2, 0, w / 2, h); ctx.clip(); }
+          preview(pen, w, h);
+        });
+        C = own[0];
+        RAMP = own[1];
+      });
+    });
+  }
+  function preview(pen, w, h) {
+    var ctx = pen.ctx, s = w / 392, edge = 15 * s, half = (w - 2 * edge - 10 * s) / 2, tall = 60 * s, top = edge + tall + 10 * s, i, j;
+    ctx.fillStyle = C.bg;
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = C.panel;
+    [[edge, edge, half, tall], [w - edge - half, edge, half, tall], [edge, top, w - 2 * edge, h - top - edge]].forEach(function (r) {
+      ctx.beginPath();
+      ctx.roundRect(r[0], r[1], r[2], r[3], 4 * s);
+      ctx.fill();
+    });
+    [['3%', 0.03, edge], ['42%', 0.42, w - edge - half]].forEach(function (g) {
+      var k = Math.max(1, Math.round(2.4 * s * pen.dpr)) / pen.dpr, x = g[2] + 11 * s, n = 26, on = lit(g[1], n);
+      matrix(g[0]).forEach(function (rows) {
+        rows.forEach(function (row, r) {
+          for (i = 0; i < row.length; i++) if (row[i] === '1') pen.dot(x + i * k, edge + tall / 2 + (r - 3) * k, 0.45 * k, C.text);
+        });
+        x += (rows[0].length + 1) * k;
+      });
+      for (i = 0; i < n; i++) {
+        var a = 2 * Math.PI * i / n;
+        pen.dot(g[2] + half - 47 * s - 31 * s * Math.cos(a), edge + tall / 2 + 13 * s * Math.sin(a), 2.3 * s, i < on ? heat(g[1]) : C.free);
+      }
+    });
+    var row = 11 * s, base = h - edge - 15 * s, n = Math.round((w - 2 * edge - 24 * s) / (6.9 * s)), most = Math.floor((base - top - 12 * s) / row);
+    for (i = 0; i <= n; i++) {
+      var x = edge + 12 * s + i * (w - 2 * edge - 24 * s) / n, up = Math.round(most * (0.42 + 0.22 * Math.sin(i / 3.1) + 0.2 * Math.sin(i / 7.3 + 4)));
+      for (j = 0; j < up; j++) pen.dot(x, base - j * row, 1.7 * s, C.accent, 0.5);
+      pen.dot(x, base - up * row, 2.8 * s, C.accent);
+    }
+    pen.flush();
   }
 
   // ---- Werte beim Überfahren oder per Pfeiltasten
@@ -3310,21 +3531,22 @@ const scriptJS = `
   }
   function draw() {
     pitch();
-    if (line) title();
     var d = data;
-    if (line) switchView();
+    if (line) { title(); switchView(); }
+    if (view === 'settings') { drawLooks(); return; }
     if (!d) return;
     if (view === 'usage') { drawUsage(d); return; }
-    var phone = mode() === 'm', used = 0, total = 0, t = d.temp;
+    var used = 0, total = 0, t = d.temp;
     var or = function (v) { return has(v) ? String(v) : '—'; }, round = function (v) { return has(v) ? Math.round(v) : '—'; };
     (d.fs || []).forEach(function (fs) { used += fs.used; total += fs.total; });
     var mem = has(d.mem.used) && d.mem.total ? d.mem.used / d.mem.total : null, disk = total ? used / total : null;
-    // Speicher und Dienste bestimmen die Kartenhöhen, deshalb zuerst.
+    // Speicher, Dienste und Kurzform bestimmen die Kartenhöhen, deshalb zuerst.
+    drawBrief(d);
     drawServices(d);
     drawStorage(d);
     gauge('cpu', has(d.cpu.pct) ? d.cpu.pct / 100 : null, percent(d.cpu.pct),
-      items(or(d.cpu.cores) + ' Cores', or(d.cpu.threads) + (phone ? ' T.' : ' Threads')),
-      items((has(d.cpu.ghz) ? d.cpu.ghz.toFixed(2) : '—') + ' GHz', 'avg ' + percent(d.cpu.avg, ' ')));
+      items(or(d.cpu.cores) + ' Cores', or(d.cpu.threads) + ' T.'),
+      items((has(d.cpu.ghz) ? d.cpu.ghz.toFixed(2).replace('.', ',') : '—') + ' GHz', 'avg ' + percent(d.cpu.avg, mode() === 'm' ? '' : ' ')));
     gauge('ram', mem, percent(mem === null ? null : mem * 100),
       mem === null ? '—' : items(bytes(d.mem.used).join(' ')), mem === null ? '' : items('von ' + bytes(d.mem.total).join(' ')));
     gauge('disk', disk, percent(disk === null ? null : disk * 100),
@@ -3333,8 +3555,8 @@ const scriptJS = `
     gauge('temp', has(t.now) ? clamp(t.now / 100) : null, has(t.now) ? Math.round(t.now) + '°C' : '—',
       items('Min ' + round(t.min), 'Avg ' + round(t.avg)), items('Max ' + round(t.max) + (has(t.max) ? ' °C' : '')));
     drawHistory(d);
-    rates('network', d.history, d.history.rx, d.history.tx, [d.net.rx, d.net.tx], ['↓', '↑'], ['Download', 'Upload']);
-    rates('diskio', d.history, d.history.r, d.history.w, [d.io.r, d.io.w], ['R', 'W'], ['gelesen', 'geschrieben']);
+    rates('network', d.history, d.history.rx, d.history.tx, [d.net.rx, d.net.tx], ['↓', '↑'], ['Download', 'Upload', 'Network']);
+    rates('diskio', d.history, d.history.r, d.history.w, [d.io.r, d.io.w], ['R', 'W'], ['gelesen', 'geschrieben', 'Disk I/O']);
     drawSystem(d);
   }
   // Angaben einer Zeile, umbrochen wird nur zwischen ihnen.
@@ -3370,36 +3592,26 @@ const scriptJS = `
     });
   }
 
-  // Zwei Ansichten, gewählt über die Adresse: #usage, sonst die Übersicht.
-  var view = '';
+  // Drei Ansichten, gewählt über die Adresse. Ohne oder mit fremdem Anker gilt
+  // das Dashboard, ebenso #usage, wenn alle Anbieter abgeschaltet sind.
+  var VIEWS = { dashboard: 'Dashboard', usage: 'AI Usage', settings: 'Settings' }, view = '';
   function switchView() {
-    var on = !data || !!data.usage, next = on && location.hash === '#usage' ? 'usage' : 'overview';
-    document.querySelector('.tabs').hidden = document.querySelector('nav a[href="#usage"]').hidden = !on;
+    var on = !data || !!data.usage, next = location.hash.slice(1);
+    if (!VIEWS.hasOwnProperty(next) || (next === 'usage' && !on)) next = 'dashboard';
+    document.querySelector('nav a[href="#usage"]').hidden = !on;
     if (next !== view) {
       view = next;
       endHover();
-      $('usage').hidden = view !== 'usage';
-      $('overview').hidden = view === 'usage';
-      setText(document.querySelector('h1'), view === 'usage' ? 'KI-Usage' : 'Overview');
-      markNav();
+      $('main').dataset.view = view;
+      Object.keys(VIEWS).forEach(function (id) { $(id).hidden = id !== view; });
+      document.querySelector('.scale').hidden = view === 'settings';
+      setText(document.querySelector('h1'), VIEWS[view]);
+      document.querySelectorAll('nav a').forEach(function (a) {
+        if (a.hash === '#' + view) a.setAttribute('aria-current', 'page');
+        else a.removeAttribute('aria-current');
+      });
     }
-    setText($('host'), view === 'usage' ? 'Stand ' + usageTime() : data && data.host || '—');
-  }
-  function markNav() {
-    var links = Array.from(document.querySelectorAll('nav a')), hash = location.hash;
-    if (!links.some(function (a) { return a.hash === hash; }) || (hash === '#usage') !== (view === 'usage')) hash = '#' + view;
-    links.concat(Array.from(document.querySelectorAll('.tabs a'))).forEach(function (a) {
-      if (a.hash === hash || (a.parentNode.className === 'tabs' && a.hash === '#' + view)) a.setAttribute('aria-current', 'true');
-      else a.removeAttribute('aria-current');
-    });
-  }
-  // Beim Ansichtswechsel war das Ziel noch ausgeblendet, deshalb hier scrollen.
-  function goTo() {
-    var target = location.hash.length > 1 && $(location.hash.slice(1));
-    draw();
-    markNav();
-    if (!target || target === $(view)) scrollTo({ top: 0, behavior: 'instant' });
-    else target.scrollIntoView();
+    setText($('host'), view === 'settings' ? '' : view === 'usage' ? 'Stand ' + usageTime() : data && data.host || '—');
   }
 
   readChoice();
@@ -3410,7 +3622,7 @@ const scriptJS = `
   document.addEventListener('DOMContentLoaded', function () {
     line = $('cursor');
     applyTheme();
-    document.querySelectorAll('.theme button').forEach(function (b) {
+    document.querySelectorAll('.looks button').forEach(function (b) {
       b.addEventListener('click', function () {
         choice = b.dataset.choice;
         try { localStorage.setItem(KEY, choice); } catch (e) { /* gilt dann nur bis zum Neuladen */ }
@@ -3424,7 +3636,7 @@ const scriptJS = `
     addEventListener('scroll', function () { endHover(); $('tip').hidden = true; }, { passive: true });
     ['pointerover', 'focusin', 'focusout'].forEach(function (type) { document.addEventListener(type, note); });
     root.addEventListener('pointerleave', note);
-    addEventListener('hashchange', goTo);
+    addEventListener('hashchange', function () { draw(); scrollTo(0, 0); });
     document.addEventListener('visibilitychange', poll);
     new ResizeObserver(queueDraw).observe($('main'));
     // Die Zeichenflächen messen ihre Texte, dafür muss die Schrift bereitstehen.

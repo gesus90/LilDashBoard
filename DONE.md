@@ -63,3 +63,19 @@
 - Abnahme: gofmt, go vet, go build ohne Befund; Start mit minimalem PATH und als systemd-User-Dienst, Werte mit den Quellen verglichen; 320 bis 2560 px hell/dunkel ohne Überlauf, Konsole fehlerfrei.
 - Offen: nicht gepusht/deployt; nur in Chrome geprüft. Claude meldet derzeit kein 5-Stunden-Fenster, Codex nur die Woche.
 - Deployment (Mokona): neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet; HTTP 200 auf Port 6067, alle vier Anbieter liefern echte Werte (Claude ohne 5-Stunden-Fenster); weiterhin nicht gepusht.
+
+## 2026-12-30 – Navigation, Kurzform und Abos, Version 1.2.0 (Claude)
+
+- Navigation nur noch Dashboard, AI Usage und Settings (`#dashboard`, `#usage`, `#settings`); Hell/Dunkel/System und Version stehen in Settings.
+- Zahl und Ring überlappen nicht mehr: Die Zahl bekommt den Platz links vom Ring abzüglich 14 px, bei Bedarf in kleinerer Schrift.
+- Dashboard endet mit einer AI-Usage-Kurzform je Anbieter, die zu den Details führt. Dort neu: Abo, manuelle Resets (nur gelesen, nie eingelöst) und Codex-Credits.
+- Abnahme: gofmt, go vet, go build ohne Befund; Start mit minimalem PATH und als systemd-User-Dienst; 320 bis 1440 px hell/dunkel bei 1x und 3x ohne Überlauf, Konsole fehlerfrei, kleinster Abstand Zahl zu Ring 14,5 px.
+- Offen: nicht gepusht/deployt; nur in Chrome geprüft. Anthropic nennt die Claude-Resets nur eigenen Programmen (`ineligible_reason: surface`), agy nennt kein Abo; beides erscheint als "—".
+- Deployment (Mokona): neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet; HTTP 200 auf Port 6067, alle vier Anbieter melden "ok"; weiterhin nicht gepusht.
+
+## 2026-12-30 – Punkt-Tacho als Logo und Favicon, Version 1.2.1 (Claude, Deployment Mokona)
+
+- Logo und Favicon in `main.go` sind der Punkt-Tacho (Variante A, drei Punktringe), Glasring-Code entfernt, Commit `d5be900`. Favicon mit um Faktor 1,4 größeren Punkten.
+- Abnahme: gofmt, go vet, go build ohne Befund; Screenshots Desktop/Handy hell/dunkel, Logo und Favicon geprüft.
+- Deployment: neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet; HTTP 200 auf Port 6067, Screenshot geprüft.
+- Offen: nicht gepusht; Favicon nicht in echtem Browser-Tab und nicht auf echten Geräten geprüft.

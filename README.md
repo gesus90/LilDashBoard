@@ -1,84 +1,123 @@
+![LilDashBoard: your Linux server at a glance](brand/lildashboard-banner.svg)
+
 # LilDashBoard
 
-Kleines Server-Dashboard für Linux: ein Programm, eine Webseite für Desktop, Tablet und Handy. Alles steckt in `main.go`, ohne Abhängigkeiten außer der Go-Standardbibliothek und ohne Dateien aus dem Netz.
+![Version: v1.2.1](https://img.shields.io/badge/Version-v1.2.1-178260?style=flat)
+![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00add8?style=flat)
+![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
+![Dependencies: none](https://img.shields.io/badge/Dependencies-none-2ed573?style=flat)
+![UI: German](https://img.shields.io/badge/UI-German-4b5d86?style=flat)
 
-Angezeigt werden CPU, RAM, Speicher je Dateisystem, Temperatur, Netzwerk, Disk-I/O, Uptime, Load, Prozesse, laufende Container und auf Wunsch eigene Dienste. Eine zweite Ansicht, „KI-Usage“, zeigt Verbrauch und Reset von agy (Gemini), Codex, Claude und OpenRouter. Was das System nicht hergibt, erscheint als „—“.
+LilDashBoard is a small dashboard for your Linux server. It is a single program that serves one web page for desktop, tablet and phone.
 
-Die Oberfläche besteht aus Punkten in mehreren Tiefenschichten. Bei CPU, RAM, Speicher und Temperatur folgt die Farbe stufenlos der Auslastung: grün, gelb, orange, rot. 0 bis 100 °C entsprechen dabei 0 bis 100 %.
+- CPU, RAM, disks, temperature, network and uptime
+- Status of your own services
+- AI usage of Codex, Claude, Gemini and OpenRouter
+- Light and dark theme
 
-## Starten
+## Build
 
-```sh
+You need [Go](https://go.dev/dl/) 1.22 or newer.
+
+```bash
+git clone https://github.com/gesus90/LilDashBoard.git
+cd LilDashBoard
 go build -o lildashboard .
+```
+
+Building for another machine, for example a Raspberry Pi with a 64-bit system:
+
+```bash
+GOOS=linux GOARCH=arm64 go build -o lildashboard .
+```
+
+## Run
+
+```bash
 ./lildashboard
 ```
 
-Danach ist die Seite unter `http://<server>:6067` im ganzen Netz erreichbar.
+Open `http://<your-server>:6067` in the browser. That's it.
 
-| Option | Standard | Bedeutung |
-|---|---|---|
-| `-addr` | `:6067` | Adresse und Port, z. B. `:8080` oder `127.0.0.1:6067` |
-| `-services` | – | JSON-Datei mit Diensten |
-| `-cert`, `-key` | – | TLS-Zertifikat und Schlüssel (PEM), nur zusammen; schaltet auf HTTPS um |
-| `-agy`, `-codex` | `agy`, `codex` | Programme für die KI-Usage, Name oder Pfad |
-| `-claude` | `~/.claude/.credentials.json` | Anmeldung von Claude Code, wird nur gelesen |
-| `-openrouter` | `~/.config/lildashboard/openrouter.key` | Datei mit dem OpenRouter-Key |
-| `-version` | – | Version ausgeben und beenden |
+> [!WARNING]
+> There is no login. Anyone who can reach the page can see your server data. Use it only in your home network or VPN.
 
-## Versioning
+## Run as a service
 
-LilDashBoard folgt [SemVer](https://semver.org/lang/de/); Releases sind Git-Tags im Format `vX.Y.Z`. Die Version steht in `main.go`, erscheint im Dashboard neben „Overview“ und lässt sich beim Bauen überschreiben:
+This starts LilDashBoard automatically with systemd. Run it inside the project folder:
 
-```sh
-go build -ldflags "-X main.version=1.2.3" -o lildashboard .
+```bash
+mkdir -p ~/.local/bin ~/.config/systemd/user
+install lildashboard ~/.local/bin/
+
+cat > ~/.config/systemd/user/lildashboard.service <<'UNIT'
+[Unit]
+Description=LilDashBoard
+
+[Service]
+ExecStart=%h/.local/bin/lildashboard
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+UNIT
+
+systemctl --user daemon-reload
+systemctl --user enable --now lildashboard
+loginctl enable-linger
 ```
 
-## Dienste
+The last line keeps it running after you log out.
 
-```sh
-./lildashboard -services services.json
+To update:
+
+```bash
+git pull
+go build -o lildashboard .
+install lildashboard ~/.local/bin/
+systemctl --user restart lildashboard
 ```
+
+## Add your services
+
+Create a file `services.json`:
 
 ```json
 [
   { "name": "Nextcloud", "url": "https://cloud.example.lan" },
-  {
-    "name": "Pi-hole",
-    "url": "http://pihole.example.lan/admin",
-    "check": "http://192.168.1.2/admin/login"
-  }
+  { "name": "Pi-hole", "url": "http://pihole.example.lan/admin" }
 ]
 ```
 
-- `name`: Beschriftung der Kachel
-- `url`: Ziel beim Anklicken, `http` oder `https`
-- `check` (optional): Adresse für die Prüfung, falls sie von `url` abweicht. Sie wird nicht an den Browser geschickt.
+```bash
+./lildashboard -services services.json
+```
 
-Der Server ruft jede Adresse alle 30 Sekunden per GET ab. Als „Running“ gilt eine Antwort mit Status 2xx, 3xx, 401 oder 403. Weiterleitungen werden nicht verfolgt. Die Punktgrafik zeigt die Antwortzeiten, „58/60 ok“ zählt die erfolgreichen Prüfungen der letzten Stunde. Bei selbstsignierten Zertifikaten erscheint „TLS-Fehler“; dann hilft eine `http`-Adresse in `check`. Änderungen an der Datei gelten nach einem Neustart.
+`url` opens when you click the service. If a different address should be tested, add it as `"check"`. Restart LilDashBoard after changing the file.
 
-## KI-Usage
+When it runs as a service, put the full path into `ExecStart`, for example `ExecStart=%h/.local/bin/lildashboard -services %h/services.json`. Then run `systemctl --user daemon-reload` and restart it.
 
-| Anbieter | Quelle | Angezeigt |
+## AI usage
+
+LilDashBoard uses the logins that already exist on your server. Set up only what you use:
+
+| Provider | What you need |
+|---|---|
+| Codex | `codex` installed and signed in |
+| Claude | Claude Code installed and signed in |
+| Gemini | `agy` (Antigravity CLI) installed and signed in |
+| OpenRouter | your API key in `~/.config/lildashboard/openrouter.key` (`chmod 600`) |
+
+Turn a provider off with `off`, for example `-codex off`. Values a provider does not report show as `—`.
+
+## Options
+
+| Option | Default | Meaning |
 |---|---|---|
-| agy | `agy usage`, nur Gemini | 5 Stunden, Woche |
-| Codex | `codex app-server`, `account/rateLimits/read` | die Fenster, die Codex meldet |
-| Claude | dieselbe Adresse wie `/usage` in Claude Code | 5 Stunden, 7 Tage |
-| OpenRouter | `GET /api/v1/key` | Ausgaben in USD, Limit, falls gesetzt |
-
-- **Abfrage:** alle 5 Minuten im Hintergrund, egal wie oft die Seite offen ist. Es läuft kein Modell, die Abfragen verbrauchen also kein Kontingent. Fällt eine Quelle kurz aus, bleiben die letzten Werte bis zu eine Stunde mit ihrer Uhrzeit stehen.
-- **Einrichten:** Programme sucht LilDashBoard im `PATH`, in `~/.local/bin`, `/usr/local/bin` und bei nvm. Die vier Optionen gibt es auch als Umgebungsvariablen `LILDASHBOARD_AGY`, `LILDASHBOARD_CODEX`, `LILDASHBOARD_CLAUDE` und `LILDASHBOARD_OPENROUTER`. Der Wert `off` schaltet einen Anbieter ab; sind alle aus, verschwindet die Ansicht.
-- **Claude:** LilDashBoard erneuert die Anmeldung nie. Steht dort „Anmeldung abgelaufen“, genügt es, Claude Code einmal zu benutzen.
-- **OpenRouter:** Der Key gehört allein in die Datei, am besten mit `chmod 600`. Tag, Woche und Monat beginnen dort um 0 Uhr UTC.
-
-## Gut zu wissen
-
-- **Verlauf:** Vorn steht die CPU, dahinter der RAM. Der Verlauf liegt nur im Arbeitsspeicher und beginnt beim Start. Der gezeigte Zeitraum wächst von 4 Minuten auf bis zu eine Stunde.
-- **Container:** Gezählt wird über den Docker- oder Podman-Socket. Dafür braucht der Benutzer Zugriff auf den Socket, bei Docker also meist die Gruppe `docker`. Diese Gruppe entspricht praktisch Root-Rechten.
-- **Speicher:** Gezeigt werden Dateisysteme auf lokalen Blockgeräten. Netzlaufwerke und ZFS fehlen.
-- **Netzwerk:** Gezählt werden nur physische Schnittstellen, sonst die der Standardroute.
-- **Netzwerk und Disk-I/O:** Beide Wellen teilen sich eine Skala. Den Messwert zeigen die großen Punkte vorn, die feinen dahinter sind nur Tiefenwirkung. Genaue Werte stehen oben rechts und beim Überfahren.
-- **Schrift:** Die ganze Oberfläche nutzt eine eigene Punktschrift. Zeichen und Icons stehen als Punktraster in `main.go` (`dotChars`, `dotAccents`, `dotIcons`), das Programm baut daraus beim Start eine Webfont. Die Icons haben alle 11 × 11 Punkte, die Anbieterlogos (`dotLogos`) 24 × 24. Enthalten sind lateinische Buchstaben samt Umlauten und Akzenten, Ziffern und Satzzeichen. Andere Schriftsysteme und Emojis in Dienstnamen zeigt der Browser in seiner Systemschrift.
-
-## Sicherheit
-
-Die Seite hat keine Anmeldung. Wer sie erreicht, sieht Hostname, Einhängepunkte, Auslastung, die Dienste samt Adressen und den Verbrauch der KI-Anbieter (nur Prozente, Beträge und Zeiten, keine Konten oder Keys). Sie gehört deshalb nur ins eigene Netz. Es gibt ausschließlich zwei lesende Endpunkte (`/` und `/api/status`), keine Befehle und keine vom Browser wählbaren Prüfziele.
+| `-addr` | `:6067` | Address and port, for example `:8080` |
+| `-services` | none | File with your services |
+| `-cert`, `-key` | none | TLS certificate and key (PEM) for HTTPS, always both |
+| `-agy`, `-codex` | `agy`, `codex` | Name or path of the program |
+| `-claude` | `~/.claude/.credentials.json` | Claude Code login, read only |
+| `-openrouter` | `~/.config/lildashboard/openrouter.key` | File with your OpenRouter key |
+| `-version` | none | Print the version and exit |
