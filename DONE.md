@@ -150,3 +150,11 @@ Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
 - Eigenverbrauch bei 1340 Prozessen: rund 0,5 % eines Threads ohne Betrachter, rund 2 % mit offener Ansicht.
 - Offen: nicht gepusht, nicht deployt; arm64 nur gebaut, nicht gestartet; Firefox, Safari und echte Handys ungeprüft; Übersetzungen nicht von Muttersprachlern gelesen.
 - Abnahme (Mokona): ein Commit auf v1.4.1, gofmt, go vet, go test und go build erneut fehlerfrei; API auf freiem Port geprüft (nur pid, name, user, cpu, rss, state, threads, age, kernel; POST und DELETE 405); Screenshots angesehen. Nicht deployt, nicht gepusht, Demo nicht aktualisiert.
+
+## 2026-12-31 – v1.5.1 Z.AI in der KI-Nutzung (Codex)
+
+- Z.AI (GLM Coding Plan) in KI-Nutzung und Dashboard-Kurzform: Abo, 5-Stunden- und Wochenfenster mit Verbrauch und Reset-Zeit, acht Sprachen.
+- Key aus `~/.config/lildashboard/zai.key`, `-zai` / `LILDASHBOARD_ZAI` (auch `off`). Nur GET auf den inoffiziellen Endpunkt, keine Reset-Cards und keine MCP-Monatswerte.
+- Geprüft: gofmt, go vet, go test (auch `-race`), Build amd64 und arm64 (Tests unter QEMU), Headless-Chromium; mit echtem Konto gelesen.
+- Abnahme und Deployment (Mokona): ein Commit auf v1.5.0, Checks erneut fehlerfrei, Key weder in Repo, Historie, Logs, API noch Demo; Dienst auf Port 6067, Cloudflare-Demo und Tag v1.5.1 ausgerollt.
+- Offen: Penpot-Seite "Live" nicht aktualisiert (keine verbundene Penpot-Instanz); Firefox, Safari und echte Handys ungeprüft.

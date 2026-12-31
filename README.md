@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.5.0](https://img.shields.io/badge/Version-v1.5.0-178260?style=flat)
+![Version: v1.5.1](https://img.shields.io/badge/Version-v1.5.1-178260?style=flat)
 ![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Dependencies: none](https://img.shields.io/badge/Dependencies-none-2ed573?style=flat)
@@ -16,7 +16,7 @@ LilDashBoard is a small dashboard for your Linux server. It is a single program 
 - System view: load, clock and temperature per core, CPU details, RAM breakdown and modules
 - Process view: all processes with CPU, RAM, status, threads and uptime, sortable and searchable
 - Status of your own services
-- AI usage of Codex, Claude, Gemini and OpenRouter
+- AI usage of Codex, Claude, Gemini, Z.AI and OpenRouter
 - Light and dark theme
 - Eight languages
 
@@ -137,7 +137,10 @@ LilDashBoard uses the logins that already exist on your server. Set up only what
 | Codex | `codex` installed and signed in |
 | Claude | Claude Code installed and signed in |
 | Gemini | `agy` (Antigravity CLI) installed and signed in |
+| Z.AI | your GLM Personal Coding Plan key in `~/.config/lildashboard/zai.key` (`chmod 600`) |
 | OpenRouter | your API key in `~/.config/lildashboard/openrouter.key` (`chmod 600`) |
+
+LilDashBoard reads your Z.AI plan, five-hour and weekly usage, and reset times from an unofficial endpoint. Team plans may return no limits.
 
 Turn a provider off with `off`, for example `-codex off`. Values a provider does not report show as `—`.
 
@@ -164,6 +167,7 @@ This writes a static demo to the folder `demo`. It runs on any web host without 
 | `-cert`, `-key` | none | TLS certificate and key (PEM) for HTTPS, always both |
 | `-agy`, `-codex` | `agy`, `codex` | Name or path of the program |
 | `-claude` | `~/.claude/.credentials.json` | Claude Code login, read only |
+| `-zai` | `~/.config/lildashboard/zai.key` | Path to the Z.AI key file or `off`. You can also set `LILDASHBOARD_ZAI` |
 | `-openrouter` | `~/.config/lildashboard/openrouter.key` | File with your OpenRouter key |
 | `-demo` | none | Write the static demo to this folder and exit |
 | `-version` | none | Print the version and exit |

@@ -254,6 +254,8 @@ const demoJS = `
           [quota(now, '5h', 5 * HOUR, 3.1 * HOUR, 48, 97), quota(now, '7d', 7 * DAY, 5.6 * DAY, 15, 82)]),
         provider(now, 'agy', '', '', { count: null, until: 0, note: 'bothunreported' },
           [quota(now, '5h', 5 * HOUR, 0.2 * HOUR, 3, 38), quota(now, '1w', 7 * DAY, 0.8 * DAY, 9, 45)]),
+        provider(now, 'zai', 'Max', '', null,
+          [quota(now, '5h', 5 * HOUR, 2.5 * HOUR, 8, 78), quota(now, '1w', 7 * DAY, 3.2 * DAY, 24, 93)]),
         spent
       ]
     };

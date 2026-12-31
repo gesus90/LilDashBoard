@@ -53,7 +53,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.5.0"
+var version = "1.5.1"
 
 // ---------------------------------------------------------------- Werte
 
@@ -744,7 +744,7 @@ type provider struct {
 }
 
 // usageProviders legt die Anbieter in der Reihenfolge der Seite an.
-func usageProviders(agy, codex, claude, router string) (list []*provider) {
+func usageProviders(agy, codex, claude, zai, router string) (list []*provider) {
 	add := func(id, source string, fetch func(context.Context, string) (usageData, error), empty usageData) {
 		if source == "off" {
 			return
@@ -765,6 +765,7 @@ func usageProviders(agy, codex, claude, router string) (list []*provider) {
 	add("codex", codex, codexUsage, windows("")) // welche Fenster es gibt, sagt erst die Antwort
 	add("claude", claude, claudeUsage, windows("5h", "7d"))
 	add("agy", agy, agyUsage, windows("5h", "1w"))
+	add("zai", zai, zaiUsage, zaiWindows(""))
 	add("openrouter", router, openRouterUsage, usageData{Credit: &usageCredit{
 		Day: none, Week: none, Month: none, Total: none, Limit: none, Left: none}})
 	return list
@@ -1050,15 +1051,19 @@ var usageClient = &http.Client{
 }
 
 // usageGet liest JSON von einer festen Adresse. denied gilt bei Status 401.
-func usageGet(ctx context.Context, url, token string, denied reason, out any) error {
+func usageGet(ctx context.Context, url, authorization string, denied reason, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return errAnswer
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Authorization", authorization)
 	req.Header.Set("User-Agent", "LilDashBoard/"+version)
-	if req.URL.Host == "api.anthropic.com" {
+	switch req.URL.Host {
+	case "api.anthropic.com":
 		req.Header.Set("Anthropic-Beta", "oauth-2025-04-20") // sonst gilt das OAuth-Token nicht
+	case "api.z.ai":
+		req.Header.Set("Accept-Language", "en-US,en")
+		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := usageClient.Do(req)
 	if err != nil {
@@ -1119,7 +1124,7 @@ func claudeUsage(ctx context.Context, file string) (usageData, error) {
 		SevenDay *window         `json:"seven_day"`
 		Resets   json.RawMessage `json:"cedar_ember"`
 	}
-	if err := usageGet(ctx, "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1", login.OAuth.AccessToken, errExpired, &res); err != nil {
+	if err := usageGet(ctx, "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1", "Bearer "+login.OAuth.AccessToken, errExpired, &res); err != nil {
 		return d, err
 	}
 	read := func(label string, w *window) usageWindow {
@@ -1179,6 +1184,89 @@ func (c *claudeResets) count(now time.Time) *usageResets {
 	return out
 }
 
+// zaiUsage liest das Kontingent wie das GLM-Coding-Plan-Plugin. Der inoffizielle
+// Endpunkt erwartet den Key direkt im Authorization-Header, ohne "Bearer ".
+func zaiUsage(ctx context.Context, file string) (usageData, error) {
+	key := readString(file)
+	if key == "" {
+		return usageData{}, reason{code: "nokey"}
+	}
+	var res zaiLimits
+	if err := usageGet(ctx, "https://api.z.ai/api/monitor/usage/quota/limit", key, reason{code: "badkey"}, &res); err != nil {
+		return usageData{}, err
+	}
+	return res.data()
+}
+
+type zaiLimits struct {
+	Code    int  `json:"code"`
+	Success bool `json:"success"`
+	Data    struct {
+		Level  string `json:"level"`
+		Limits []struct {
+			Type       string          `json:"type"`
+			Unit       int             `json:"unit"`
+			Number     int             `json:"number"`
+			Percentage *num            `json:"percentage"`
+			NextReset  json.RawMessage `json:"nextResetTime"`
+		} `json:"limits"`
+	} `json:"data"`
+}
+
+func zaiWindows(note string) usageData {
+	return usageData{Windows: []usageWindow{missing("5h", note), missing("1w", note)}}
+}
+
+func (res zaiLimits) data() (usageData, error) {
+	// Auch HTTP 200 kann einen Fehler enthalten. Freitext bleibt beim Anbieter.
+	switch res.Code {
+	case 401, 403:
+		return usageData{}, reason{code: "badkey"}
+	case 429:
+		return usageData{}, reason{"busy", true}
+	case 0:
+		return usageData{}, errAnswer
+	}
+	if !res.Success || res.Code != 200 {
+		return usageData{}, reason{"error:Z.AI", true}
+	}
+	if res.Data.Limits == nil {
+		return usageData{}, errAnswer
+	}
+	d := zaiWindows(notReported)
+	switch level := strings.ToLower(res.Data.Level); level {
+	case "lite", "pro", "max":
+		d.Plan = planName(level)
+	}
+	for _, l := range res.Data.Limits {
+		if l.Type != "CREDIT_LIMIT" && l.Type != "TOKENS_LIMIT" {
+			continue // insbesondere kein monatliches MCP-Kontingent
+		}
+		var w *usageWindow
+		switch {
+		case l.Unit == 3 && l.Number == 5:
+			w = &d.Windows[0]
+		case l.Unit == 6 && (l.Number == 1 || l.Number == 7):
+			w = &d.Windows[1]
+		default:
+			continue
+		}
+		if l.Percentage == nil || *l.Percentage < 0 || *l.Percentage > 100 {
+			continue
+		}
+		w.Used, w.Note = *l.Percentage, ""
+		// Millisekunden seit 1970, vor dem ersten Verbrauch teils leer.
+		var ms int64
+		if json.Unmarshal(l.NextReset, &ms) == nil && ms > 0 {
+			w.Reset = ms
+		}
+	}
+	if !d.Windows[0].Used.ok() && !d.Windows[1].Used.ok() {
+		return d, reason{code: "nolimits"} // u. a. bei leerer Liste im Team-Plan
+	}
+	return d, nil
+}
+
 // openRouterUsage liest Ausgaben und Limit des Keys, alle Beträge in USD.
 func openRouterUsage(ctx context.Context, file string) (usageData, error) {
 	key := readString(file)
@@ -1196,7 +1284,7 @@ func openRouterUsage(ctx context.Context, file string) (usageData, error) {
 			Reset   string `json:"limit_reset"`
 		} `json:"data"`
 	}
-	if err := usageGet(ctx, "https://openrouter.ai/api/v1/key", key, reason{code: "badkey"}, &res); err != nil {
+	if err := usageGet(ctx, "https://openrouter.ai/api/v1/key", "Bearer "+key, reason{code: "badkey"}, &res); err != nil {
 		return usageData{}, err
 	}
 	d := res.Data
@@ -1493,6 +1581,7 @@ func run() error {
 	agy := flag.String("agy", env("AGY", "agy"), "agy `program` for the AI usage, name or path; \"off\" disables it")
 	codex := flag.String("codex", env("CODEX", "codex"), "codex `program` for the AI usage, name or path; \"off\" disables it")
 	claude := flag.String("claude", env("CLAUDE", home+"/.claude/.credentials.json"), "login `file` of Claude Code, read only; \"off\" disables it")
+	zai := flag.String("zai", env("ZAI", home+"/.config/lildashboard/zai.key"), "`file` with the Z.AI Coding Plan key; \"off\" disables it")
 	router := flag.String("openrouter", env("OPENROUTER", home+"/.config/lildashboard/openrouter.key"), "`file` with the OpenRouter key; \"off\" disables it")
 	demo := flag.String("demo", "", "write a static demo with made-up values to this `directory` and exit")
 	showVersion := flag.Bool("version", false, "print the version and exit")
@@ -1525,7 +1614,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	usage := usageProviders(*agy, *codex, *claude, *router)
+	usage := usageProviders(*agy, *codex, *claude, *zai, *router)
 	c := newCollector(services, usage)
 	go c.runSlow(ctx)
 	go c.run(ctx)
@@ -1872,17 +1961,19 @@ const dotLogos = `
 agy ........................ ...........##........... ...........##........... ...........##........... ..........####.......... ..........####.......... .........######......... ........########........ .......##########....... ......############...... ....################.... .######################. .######################. ....################.... ......############...... .......##########....... ........########........ .........######......... ..........####.......... ..........####.......... ...........##........... ...........##........... ...........##........... ........................
 codex ........#####........... ......############...... .....##.....########.... .....#.....###....###... ....##...###........##.. ...###..##....###...##.. .#####..#....#####...#.. .##.##..#..###...#####.. ##..##..#######....###.. ##..##..###..###....###. ##..##..#......###...##. ##..##..#......#####..## ##...####......#..##..## .##...####....##..##..## .###....###..###..##..## ..####....######..##..## ..#.###..####..#..##.##. ..#...#####....#..####.. ..##....#....###..###... ...##......####...##.... ...###....###....##..... ....########....###..... ..........########...... ............####........
 claude ......##................ .....####....##......... ......###....##......... ......####...##...###... .......###...##..####... ..###..####.###.####.... ..####..###.##.####..... ...#####.#####.####..... .....#############...... ......###########.....#. ........################ ########.#############.. .#################...... .........##############. .......#########..###### .....####.#######.....#. ....###..##.#######..... ...###..##.##.######.... ...#...###.##..##.###... .......##..##..###..#... ......##...##...###..... .....##....##....##..... ..........###........... ...........#............
+zai ........................ ........................ .....############..####. ....############..#####. ...############..#####.. ..############..#####... ...............#####.... ..............#####..... .............#####...... ............#####....... ...........#####........ ..........#####......... .........#####.......... ........#####........... .......#####............ ......#####............. .....#####.............. ....#####............... ...#####..############.. ..#####..############... .#####..############.... .####..############..... ........................ ........................
 openrouter ........................ ........................ ........................ .......#############.... ....##################.. ...####################. ..#####################. .#####.....############# .####.......############ ####.........########### ####.........##########. ####.........##########. ####.........#########.. ####.........#######.... ####.........#######.... .####.......#########... .#####.....###########.. ..#####################. ...##################### ....#################### .......################. ........................ ........................ ........................
 `
 
 // logoSVGs liefert Paare aus Platzhalter und SVG. Jeder Punkt ist ein Strich der
-// Länge null mit runden Enden. Codex übernimmt die Textfarbe, die Verläufe von
+// Länge null mit runden Enden. Codex und Z.AI nutzen die Textfarbe, die Verläufe von
 // Gemini stammen aus dem Originallogo mit demselben 24er-Raster.
 func logoSVGs() (pairs []string) {
 	paints := map[string][]string{
 		"agy":        {"#3186ff", "url(#gem-g)", "url(#gem-r)", "url(#gem-y)"},
 		"codex":      {"currentColor"},
 		"claude":     {"#d97757"},
+		"zai":        {"currentColor"},
 		"openrouter": {"#7624f4"},
 	}
 	fade := func(id, at, color, end string) string {
@@ -2350,11 +2441,11 @@ dd{margin-top:3px;white-space:nowrap}
 .brief{flex:none;color:inherit;text-decoration:none}
 .brief:hover{box-shadow:inset 0 0 0 1px var(--accent),var(--shadow)}
 .brief .ic{color:var(--accent)}
-.cells{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));padding:10px 16px 14px;column-gap:32px}
+.cells{--gap:32px;display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));padding:10px 16px 14px;gap:24px var(--gap)}
 .cell{position:relative;min-width:0}
 .cell h3{display:flex;align-items:center;gap:10px;color:var(--text)}
 .cell svg{flex:none;width:34px;height:34px}
-.cell p{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;min-height:calc(11*var(--big));margin-top:2px;color:var(--muted)}
+.cell p{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;min-height:calc(11*var(--big));margin-top:2px;color:var(--muted);overflow-wrap:anywhere}
 .cell b{margin-left:auto;color:var(--c,var(--text));font-size:calc(10*var(--big));line-height:1.1;white-space:nowrap}
 .cell.old b{opacity:.5}
 .pips{flex:1 1 56px;max-width:154px;height:8px;background:linear-gradient(90deg,var(--c) var(--on),var(--free) 0);-webkit-mask:radial-gradient(circle,#000 2.5px,transparent 3.1px) 0 0/7px 8px round;mask:radial-gradient(circle,#000 2.5px,transparent 3.1px) 0 0/7px 8px round}
@@ -2571,6 +2662,8 @@ footer a{color:inherit;text-underline-offset:calc(3*var(--p))}
 }
 @media (min-width:1100px) and (max-width:1279px){
 .usage{--pad:14px}
+.prov:not(.wide) h2{font-size:inherit}
+.cell:nth-child(5) b{font-size:inherit}
 }
 @media (max-width:1279px){
 .machine{max-height:none;grid-template-columns:minmax(0,1fr)}
@@ -2591,8 +2684,8 @@ main{min-height:0;padding:0 12px 12px}
 .none dl,.broad dl{grid-template-columns:1fr 1fr}
 .broad dl{row-gap:8px;padding-bottom:12px}
 .bottom .services{grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr))}
-.cells{padding:10px 14px 14px;column-gap:28px}
-.cell+.cell::before{inset:0 auto 0 -15px}
+.cells{--gap:28px;padding:10px 14px 14px}
+.cell+.cell::before{inset:0 auto 0 calc(-1px - var(--gap)/2)}
 .cell svg{width:28px;height:28px}
 .cell h3{gap:8px}
 .cell b{font-size:inherit}
@@ -2611,6 +2704,15 @@ main{min-height:0;padding:0 12px 12px}
 .note{padding-top:14px}
 .sum .unit{display:none}
 .sum h3 span{display:inline}
+}
+@media (max-width:999px){
+/* Auf schmalen Tablets steht OpenRouter unter den vier Anbietern mit Zeitfenstern. */
+.cells{grid-template-columns:repeat(min(4,var(--n)),minmax(0,1fr))}
+.cell:nth-child(5){grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.cell:nth-child(5) p{justify-content:flex-end}
+.cell:nth-child(5)::before{display:none}
+.cell::after{position:absolute;inset:-14px 0 auto;height:3px;background:radial-gradient(circle,var(--free) 1px,transparent 1.4px) -2px 0/6px 3px}
+.cell:nth-child(5)::after{content:""}
 }
 @media (max-width:859px){
 .spec dl{grid-template-columns:repeat(3,auto)}
@@ -2656,12 +2758,12 @@ main{gap:10px}
 .lines .fs{grid-template-columns:minmax(0,calc(80*var(--p))) minmax(56px,1fr) 58px}
 dl{grid-template-columns:1fr 1fr;row-gap:8px;padding-bottom:12px}
 .svc .foot{padding:12px 14px}
-.cells{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:24px}
+.cells{grid-template-columns:repeat(2,minmax(0,1fr))}
 .cell svg{width:24px;height:24px}
 .cell b{font-size:calc(10*var(--big))}
 .cell:nth-child(odd)::before{display:none}
-.cell:nth-child(n+3)::after{content:"";position:absolute;inset:-14px 0 auto;height:3px;background:radial-gradient(circle,var(--free) 1px,transparent 1.4px) -2px 0/6px 3px}
-.cell:nth-child(odd)::after{right:-28px}
+.cell:nth-child(n+3)::after{content:""}
+.cell:nth-child(odd):not(:last-child)::after{right:calc(-1*var(--gap))}
 .usage{grid-template-columns:minmax(0,1fr)}
 .phead{min-height:53px;padding:6px var(--pad)}
 .wide .wins{grid-auto-flow:row}
@@ -2691,6 +2793,11 @@ dl{grid-template-columns:1fr 1fr;row-gap:8px;padding-bottom:12px}
 .looks canvas{aspect-ratio:3/2}
 footer{margin-top:30px}
 }
+@media (min-width:700px) and (max-width:779px),(max-width:359px){
+.cells{--gap:20px;padding-left:10px;padding-right:10px}
+.cell svg{width:20px;height:20px}
+.cell h3{gap:5px}
+}
 @media (max-width:359px){
 .gauge{padding-left:10px}
 .gauge h2,.gauge .value{left:10px}
@@ -2706,7 +2813,6 @@ footer{margin-top:30px}
 header{padding-left:40px}
 .conn{right:8px}
 .usage{--pad:10px}
-.cell h3{gap:5px}
 .reset .ic{display:none}
 }
 `
@@ -4209,7 +4315,8 @@ const scriptJS = `
 
   var PROVIDERS = {
     agy: ['Gemini · agy', '/*logo-agy*/'], codex: ['Codex', '/*logo-codex*/'],
-    claude: ['Claude', '/*logo-claude*/'], openrouter: ['OpenRouter', '/*logo-openrouter*/']
+    claude: ['Claude', '/*logo-claude*/'], zai: ['Z.AI', '/*logo-zai*/'],
+    openrouter: ['OpenRouter', '/*logo-openrouter*/']
   };
   // Zeitpunkt mit Wochentag, ab sechs Tagen Abstand eindeutig mit Datum.
   function moment(ms) {
@@ -4267,6 +4374,8 @@ const scriptJS = `
         var facts = card.appendChild(el('div', 'facts')), left = facts.appendChild(el('p', '', t('resets') + ' '));
         left.append(el('b'), el('span'));
         facts.append(el('p'));
+      } else if (p.id === 'zai') {
+        card.append(el('div', 'facts', 'GLM Coding Plan'));
       }
       if (p.credit) {
         var sums = el('div', 'sums');
