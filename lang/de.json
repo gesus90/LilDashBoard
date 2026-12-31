@@ -9,6 +9,11 @@
   "settings": "Ein\u00adstellungen",
   "connecting": "Verbinde",
   "online": "Online",
+  "delayed": "Verzögert",
+  "ago.s": "vor {n} s",
+  "ago.m": "vor {n} min",
+  "ago.h": "vor {n} h",
+  "ago.d": "vor 1 Tag|vor {n} Tagen",
   "scale": "Farbskala der Auslastung von 0 bis 100 %: grün, gelb, orange, rot",
   "noscript": "Das Dashboard braucht JavaScript.",
 

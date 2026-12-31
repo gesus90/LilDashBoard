@@ -9,6 +9,11 @@
   "settings": "Réglages",
   "connecting": "Connexion",
   "online": "En ligne",
+  "delayed": "En retard",
+  "ago.s": "il y a {n} s",
+  "ago.m": "il y a {n} min",
+  "ago.h": "il y a {n} h",
+  "ago.d": "il y a {n} j",
   "scale": "Échelle de couleurs de la charge de 0 à 100 % : vert, jaune, orange, rouge",
   "noscript": "Ce tableau de bord nécessite JavaScript.",
 

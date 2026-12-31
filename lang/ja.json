@@ -9,6 +9,11 @@
   "settings": "設定",
   "connecting": "接続中",
   "online": "オンライン",
+  "delayed": "遅延中",
+  "ago.s": "{n}\u202f秒前",
+  "ago.m": "{n}\u202f分前",
+  "ago.h": "{n}\u202f時間前",
+  "ago.d": "{n}\u202f日前",
   "scale": "負荷の色分け、0 から 100%：緑、黄、オレンジ、赤",
   "noscript": "表示には JavaScript が必要です。",
 

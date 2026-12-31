@@ -9,6 +9,11 @@
   "settings": "Ajustes",
   "connecting": "Conectando",
   "online": "Online",
+  "delayed": "Com atraso",
+  "ago.s": "há {n} s",
+  "ago.m": "há {n} min",
+  "ago.h": "há {n} h",
+  "ago.d": "há 1 dia|há {n} dias",
   "scale": "Escala de cores da carga de 0 a 100%: verde, amarelo, laranja, vermelho",
   "noscript": "O painel precisa de JavaScript.",
 

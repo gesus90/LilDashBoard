@@ -9,6 +9,11 @@
   "settings": "Impostazioni",
   "connecting": "Connessione",
   "online": "Online",
+  "delayed": "In ritardo",
+  "ago.s": "{n} s fa",
+  "ago.m": "{n} min fa",
+  "ago.h": "{n} h fa",
+  "ago.d": "1 giorno fa|{n} giorni fa",
   "scale": "Scala di colori del carico da 0 a 100%: verde, giallo, arancione, rosso",
   "noscript": "La dashboard richiede JavaScript.",
 

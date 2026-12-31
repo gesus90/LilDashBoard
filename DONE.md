@@ -158,3 +158,13 @@ Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
 - Geprüft: gofmt, go vet, go test (auch `-race`), Build amd64 und arm64 (Tests unter QEMU), Headless-Chromium; mit echtem Konto gelesen.
 - Abnahme und Deployment (Mokona): ein Commit auf v1.5.0, Checks erneut fehlerfrei, Key weder in Repo, Historie, Logs, API noch Demo; Dienst auf Port 6067, Cloudflare-Demo und Tag v1.5.1 ausgerollt.
 - Offen: Penpot-Seite "Live" nicht aktualisiert (keine verbundene Penpot-Instanz); Firefox, Safari und echte Handys ungeprüft.
+
+## 2026-12-31 – v1.5.2 Ruhigere Verbindungsanzeige (Codex)
+
+- Bei einem Fehler oder nach 3 Sekunden Wartezeit zeigt ein gelber Punkt „Verzögert“. Der Abruf hat 10 Sekunden Zeit. Nach einem Fehler folgt der nächste Versuch nach 1 Sekunde.
+- Nach 15 Sekunden ohne Erfolg werden die Werte grau. Neben „Offline“ steht das Alter des letzten Stands, sofern bereits Daten vorliegen.
+- Bei Rückkehr zum Tab oder ins Netz startet sofort ein neuer Abruf. Die Zeit im Hintergrund zählt nicht als Ausfall.
+- Acht Sprachen, chinesische und japanische Punktzeichen ergänzt. Die statische Demo zeigt weiter „Demo“.
+- gofmt, go vet, go test einschließlich Race-Check, Linux-Builds für amd64 und arm64, arm64 unter QEMU getestet. Headless-Chromium mit Verzögerung, Ausfällen, Serverneustart und Tabwechsel bei 320, 390 und 1440 px, hell und dunkel.
+- Lokal geprüft. Echte Handys, Firefox und Safari blieben ungeprüft.
+- Abnahme und Deployment (Mokona): ein Commit auf v1.5.1, gofmt, go vet, go test, go build erneut fehlerfrei, Diff und Screenshots geprüft; Dienst auf Port 6067, Cloudflare-Demo und Tag v1.5.2 ausgerollt.

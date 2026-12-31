@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.5.1](https://img.shields.io/badge/Version-v1.5.1-178260?style=flat)
+![Version: v1.5.2](https://img.shields.io/badge/Version-v1.5.2-178260?style=flat)
 ![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Dependencies: none](https://img.shields.io/badge/Dependencies-none-2ed573?style=flat)
@@ -49,6 +49,8 @@ GOOS=linux GOARCH=arm64 go build -o lildashboard .
 ```
 
 Open `http://<your-server>:6067` in the browser. That's it.
+
+If an update is slow or fails, a yellow dot marks the delay. After 15 seconds without a successful update, the dashboard dims the readings and shows their age. It checks again as soon as you return to the tab or reconnect.
 
 > [!WARNING]
 > There is no login. Anyone who can reach the page can see your server data, including the names and users of all running processes. Use it only in your home network or VPN.

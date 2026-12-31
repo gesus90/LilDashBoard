@@ -53,7 +53,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.5.1"
+var version = "1.5.2"
 
 // ---------------------------------------------------------------- Werte
 
@@ -2237,7 +2237,7 @@ const pageHTML = `<!doctype html>
 <img class="logo light" src="/*LOGO-LIGHT*/" alt="">
 <img class="logo dark" src="/*LOGO-DARK*/" alt="">
 <strong class="brand">LilDashBoard</strong>
-<span class="conn" id="conn" role="status"><i class="led wait"></i><span></span></span>
+<span class="conn" id="conn"><span role="status"><i class="led wait"></i><span></span></span> <span id="age"></span></span>
 </header>
 <nav data-t-label="views">
 <a href="#dashboard" data-t-tip="dashboard"><i class="ic" aria-hidden="true">/*gauge*/</i><span data-t="dashboard"></span></a>
@@ -2348,9 +2348,13 @@ h1,h2,b,strong{font-size:inherit;font-weight:400}
 header{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:24px;height:56px;padding-left:54px;margin-left:-64px;background:var(--bg)}
 .logo{position:absolute;left:14px;top:12px;width:32px;height:32px}
 :root[data-theme=dark] .logo.light,:root:not([data-theme=dark]) .logo.dark{display:none}
-.conn{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.conn,.conn [role=status]{display:flex;align-items:center;gap:6px;white-space:nowrap}
+#age{color:var(--muted)}
+#age:empty{display:none}
+@media (min-width:700px){#age::before{content:"· "}}
 .led{flex:none;width:8px;height:8px;border-radius:50%;background:var(--led)}
 .led.wait{background:none;box-shadow:inset 0 0 0 2px var(--muted)}
+.led.delayed{background:var(--g3)}
 .led.off{background:var(--g5)}
 .demo .conn{padding:calc(3*var(--p)) calc(6*var(--p));border-radius:9px;background:var(--accent);color:var(--on-accent)}
 .demo .conn .led{display:none}
@@ -2724,7 +2728,7 @@ main{min-height:0;padding:0 12px 12px}
 body{padding-left:0}
 header{position:relative;padding-left:48px;margin-left:0}
 .logo{left:12px;top:14px;width:28px;height:28px}
-.conn{position:absolute;right:12px;top:0;height:56px}
+.conn{position:absolute;right:12px;top:0;height:56px;flex-direction:column;justify-content:center;align-items:flex-end;gap:0}
 .demo .conn{top:14px;height:28px}
 nav{position:static;width:auto;min-height:62px;margin:0 12px;padding:3px;display:grid;grid-auto-flow:column;align-items:stretch;gap:0;border-radius:12px;box-shadow:var(--shadow)}
 nav a{width:auto;height:auto;min-height:56px;padding:0 4px;text-align:center;align-content:center;gap:calc(2*var(--p));border-radius:9px}
@@ -4123,8 +4127,8 @@ const scriptJS = `
     setText($('task-hits'), !tasks || !query ? '' : shown.length + (m === 'm' ? '' : ' / ' + list.length));
     // Der Hinweis auf verborgene Prozesse steht über der Liste, sonst sähe ihn niemand.
     var note = $('task-note'), partly = !!tasks && tasks.hidden && shown.length > 0, table = $('task-table');
-    setText(note, !tasks ? (online === false ? '' : t('query.first')) : partly ? t('task.hidden') : shown.length ? '' : t('task.none'));
-    note.hidden = !note.textContent;
+    setText(note, !tasks ? t('query.first') : partly ? t('task.hidden') : shown.length ? '' : t('task.none'));
+    note.hidden = !note.textContent || !tasks && linkState === 'offline';
     if (partly !== (note.nextElementSibling === table)) table[partly ? 'before' : 'after'](note);
     planTable();
     placeTasks(true);
@@ -4674,44 +4678,96 @@ const scriptJS = `
   }
   // Angaben einer Zeile, umbrochen wird nur zwischen ihnen.
   function items() { return Array.from(arguments, joined).join('\u00a0· '); }
-  // In der Demo steht dort statt der Verbindung dauerhaft "Demo".
-  var online = null; // null = noch keine Antwort
+
+  // Das Alter zählt ab dem letzten Empfang, die Ausfallfrist nur im sichtbaren Tab.
+  var demo = window.lilDemo, linkState = 'connecting', lastReply = 0, expiry = 0;
+  function sinceReply() {
+    var s = Math.max(0, Math.floor((Date.now() - lastReply) / 1000));
+    if (s < 60) return t('ago.s', { n: s });
+    if (s < 3600) return t('ago.m', { n: Math.floor(s / 60) });
+    if (s < 86400) return t('ago.h', { n: Math.floor(s / 3600) });
+    return t('ago.d', { n: Math.floor(s / 86400) });
+  }
   function connection() {
-    var c = $('conn');
-    c.firstChild.className = online ? 'led' : online === null ? 'led wait' : 'led off';
-    setText(c.lastChild, demo ? 'Demo' : online ? t('online') : online === null ? t('connecting') : say('offline'));
+    var c = $('conn').firstChild, offline = linkState === 'offline';
+    c.firstChild.className = 'led' + { connecting: ' wait', online: '', delayed: ' delayed', offline: ' off' }[linkState];
+    setText(c.lastChild, demo ? 'Demo' : offline ? say('offline') : t(linkState));
+    setText($('age'), offline && lastReply ? sinceReply() : '');
     root.classList.toggle('demo', !!demo);
-    $('main').classList.toggle('stale', online === false);
+    $('main').classList.toggle('stale', offline);
+    if (view === 'processes' && !tasks) $('task-note').hidden = offline;
     title();
   }
+  function delayed() {
+    if (linkState === 'offline' || linkState === 'delayed') return;
+    linkState = 'delayed';
+    connection();
+  }
+  // Unabhängig vom Abruf, damit auch während eines zweiten Timeouts die Frist greift.
+  function watchConnection() {
+    clearTimeout(expiry);
+    if (demo) return;
+    expiry = setTimeout(function offline() {
+      linkState = 'offline';
+      connection();
+      if (lastReply) expiry = setTimeout(offline, 1000);
+    }, 15000);
+  }
 
-  var timer = 0, busy = false, demo = window.lilDemo; // siehe demo.go, sonst undefined
-  function poll() {
+  var timer = 0, request = null;
+  async function poll() {
     clearTimeout(timer);
-    if (busy || document.hidden) return;
-    busy = true;
-    var abort = new AbortController(), limit = setTimeout(function () { abort.abort(); }, 5000), listed = view === 'processes';
-    function get(name) {
-      return demo ? Promise.resolve().then(demo[name]) : fetch('api/' + name, { signal: abort.signal, cache: 'no-store' }).then(function (r) {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        return r.json();
-      });
+    if (request || document.hidden) return;
+    var abort = new AbortController(), listed = view === 'processes';
+    request = abort;
+    var slow = setTimeout(delayed, 3000), limit = setTimeout(function () { abort.abort(); }, 10000);
+    async function get(name) {
+      if (demo) return demo[name]();
+      var r = await fetch('api/' + name, { signal: abort.signal, cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
     }
-    Promise.all([get('status'), listed ? get('processes') : null]).then(function (d) {
-      data = d[0];
-      if (view === 'processes') tasks = d[1] || tasks;
-      online = true;
-      connection();
-      draw();
-    }).catch(function (e) {
-      online = false;
-      connection();
-      console.warn(e);
-    }).then(function () {
+    var d;
+    try {
+      d = await Promise.all([get('status'), listed ? get('processes') : null]);
+    } catch (e) {
+      abort.abort(); // auch den zweiten Abruf beenden
+    } finally {
+      clearTimeout(slow);
       clearTimeout(limit);
-      busy = false;
-      timer = setTimeout(poll, view === 'processes' && !listed ? 0 : 2000); // gerade erst geöffnet
-    });
+    }
+    if (request !== abort) return; // durch refresh ersetzt, keinen weiteren Poll planen
+    request = null;
+    if (!d) {
+      delayed();
+      timer = setTimeout(poll, 1000);
+      return;
+    }
+    data = d[0];
+    if (view === 'processes') tasks = d[1] || tasks;
+    lastReply = Date.now();
+    linkState = 'online';
+    watchConnection();
+    connection();
+    draw();
+    timer = setTimeout(poll, view === 'processes' && !listed ? 0 : 2000); // gerade erst geöffnet
+  }
+  function refresh(e) {
+    clearTimeout(timer);
+    if (request) { request.abort(); request = null; }
+    if (document.hidden || e.type === 'pagehide') {
+      clearTimeout(expiry);
+      expiry = 0;
+      return;
+    }
+    if (!expiry) {
+      if (linkState === 'offline') {
+        linkState = lastReply ? 'delayed' : 'connecting';
+        connection();
+      }
+      watchConnection();
+    }
+    poll();
   }
 
   // Fünf Ansichten, gewählt über die Adresse. Ohne oder mit fremdem Anker gilt
@@ -4788,9 +4844,12 @@ const scriptJS = `
       scrollTo(0, 0);
       if (view === 'processes') poll();
     });
-    document.addEventListener('visibilitychange', poll);
+    document.addEventListener('visibilitychange', refresh);
+    addEventListener('online', refresh);
+    addEventListener('pagehide', refresh);
+    addEventListener('pageshow', refresh); // auch der erste Abruf
     new ResizeObserver(queueDraw).observe($('main'));
-    applyLang().then(poll, poll);
+    applyLang();
   });
 })();
 `

@@ -9,6 +9,11 @@
   "settings": "设置",
   "connecting": "连接中",
   "online": "在线",
+  "delayed": "延迟",
+  "ago.s": "{n}\u202f秒前",
+  "ago.m": "{n}\u202f分钟前",
+  "ago.h": "{n}\u202f小时前",
+  "ago.d": "{n}\u202f天前",
   "scale": "负载色阶，从 0 到 100%：绿、黄、橙、红",
   "noscript": "此仪表盘需要 JavaScript。",
 
