@@ -137,3 +137,16 @@ Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
 - Geprüft: gofmt, go vet, go test, go build; acht Sprachen von 320 bis 2560 px im Headless-Browser ohne Überlauf, Konsole fehlerfrei.
 - Deployment (Mokona): Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst neu gestartet, HTTP 200 auf Port 6067; Demo auf Cloudflare Pages aktualisiert (HTTP 200, identisch mit dem Export, ohne echte Serverdaten). Commit mit Tag v1.4.1 für origin/main.
 - Offen: Übersetzungen nicht von Muttersprachlern gelesen; nur in Chromium geprüft.
+
+## 2026-12-31 – v1.5.0 Ansicht "Prozesse" (Claude)
+
+- Neue Ansicht "Prozesse" (`#processes`): PID, Name, User, CPU, RAM (RSS und Anteil), Status, Threads, Uptime; je Spalte sortierbar, Suche nach Name, PID und User, Kernel-Threads ausblendbar, Zusammenfassung oben. Sortierung und Kernel-Auswahl merkt sich der Browser.
+- Nur lesend. `/api/processes` liefert den kurzen Namen (comm) und den User, keine Befehlszeilen, Umgebungen, Pfade oder offenen Dateien; ein Test sichert die Felder ab.
+- CPU-Anteil bezogen auf alle CPU-Threads zusammen, passend zur Gesamtlast im Dashboard. RSS aus `statm`, weil der Wert in `stat` ungenau ist.
+- Gemessen wird nur auf Anfrage, für alle Betrachter zusammen höchstens alle 1,5 Sekunden. Im Browser stehen nur die Zeilen nahe am Bildschirm.
+- Navigation mit fünf Einträgen: Auf schmalen Handys wird die Schrift der Namen feiner, bei 1x bleibt nur der aktuelle Name.
+- Demo mit erfundenen Prozessen passend zur 3-Minuten-Schleife, acht Sprachen, Glyphen für Chinesisch und Japanisch ergänzt.
+- Geprüft: gofmt, go vet, go test (auch mit `-race`), Build amd64 und arm64; Werte gegen `ps` und `top` (1346 Prozesse, auch unter Last); hidepid=1 und 2 in Testcontainern; acht Sprachen von 320 bis 2560 px im Headless-Chrome, Konsole fehlerfrei; übrige Ansichten unverändert gegenüber v1.4.1.
+- Eigenverbrauch bei 1340 Prozessen: rund 0,5 % eines Threads ohne Betrachter, rund 2 % mit offener Ansicht.
+- Offen: nicht gepusht, nicht deployt; arm64 nur gebaut, nicht gestartet; Firefox, Safari und echte Handys ungeprüft; Übersetzungen nicht von Muttersprachlern gelesen.
+- Abnahme (Mokona): ein Commit auf v1.4.1, gofmt, go vet, go test und go build erneut fehlerfrei; API auf freiem Port geprüft (nur pid, name, user, cpu, rss, state, threads, age, kernel; POST und DELETE 405); Screenshots angesehen. Nicht deployt, nicht gepusht, Demo nicht aktualisiert.

@@ -23,8 +23,8 @@ func writeDemo(dir string) error {
 	return nil
 }
 
-// demoJS ersetzt /api/status durch eine erfundene Aufnahme von drei Minuten im selben
-// Format wie snapshot: ruhig, ein Download, ein Rechenjob mit voller CPU und viel RAM,
+// demoJS ersetzt /api/status und /api/processes durch eine erfundene Aufnahme von drei
+// Minuten im selben Format wie snapshot und processList: ruhig, ein Download, ein Rechenjob mit voller CPU und viel RAM,
 // Ergebnis schreiben und hochladen, wieder ruhig. Alle Kurven sind über die Länge der
 // Schleife periodisch, deshalb gibt es an ihrem Ende keinen Sprung. Welches Bild
 // gerade läuft, hängt nur von der Uhrzeit ab, darum passen Verlauf und aktuelle Werte
@@ -118,6 +118,63 @@ const demoJS = `
     return m;
   }
 
+  // Erfundene Prozesse: Name, Benutzer, Anzahl, Threads, RAM in MiB und Anteile an der
+  // CPU-Last in Ruhe, beim Download, im Rechenjob und beim Upload.
+  var CREW = [
+    ['systemd', 'root', 1, 1, 14, 0.2, 0, 0, 0], ['systemd-journal', 'root', 1, 1, 96, 0.5, 0.2, 0, 0.2], ['systemd-udevd', 'root', 1, 1, 11, 0, 0, 0, 0],
+    ['systemd-logind', 'root', 1, 1, 9, 0, 0, 0, 0], ['systemd-resolve', 'systemd-resolve', 1, 1, 14, 0.1, 0.2, 0, 0], ['systemd-timesyn', 'systemd-timesync', 1, 2, 8, 0, 0, 0, 0],
+    ['dbus-daemon', 'messagebus', 1, 1, 6, 0.1, 0, 0, 0], ['cron', 'root', 1, 1, 3, 0, 0, 0, 0], ['rsyslogd', 'syslog', 1, 4, 7, 0.1, 0, 0, 0],
+    ['sshd', 'root', 3, 1, 9, 0, 0, 0, 0], ['bash', 'demo', 4, 1, 6, 0, 0, 0, 0], ['tmux: server', 'demo', 1, 1, 8, 0.1, 0, 0, 0], ['htop', 'demo', 1, 1, 7, 0.8, 0, 0, 0],
+    ['dockerd', 'root', 1, 46, 148, 1.1, 0.6, 0.3, 0.4], ['containerd', 'root', 1, 38, 82, 0.7, 0.3, 0.2, 0.2], ['containerd-shim', 'root', 23, 12, 13, 0.05, 0, 0, 0],
+    ['nginx', 'www-data', 16, 1, 22, 0.12, 0.1, 0, 0.35], ['php-fpm', 'www-data', 24, 1, 74, 0.16, 0, 0, 0.05], ['postgres', 'postgres', 32, 1, 118, 0.14, 0.05, 0.05, 0.05],
+    ['mariadbd', 'mysql', 1, 41, 2150, 1.6, 0.2, 0.2, 0.2], ['redis-server', 'redis', 3, 6, 64, 0.4, 0.1, 0, 0.1], ['node', 'demo', 6, 11, 210, 0.5, 0.1, 0, 0.1],
+    ['python3', 'demo', 9, 4, 96, 0.2, 0.1, 0.1, 0], ['java', 'wiki', 1, 118, 4820, 2.4, 0.2, 0.3, 0.1], ['jellyfin', 'media', 1, 64, 1240, 2.2, 0.2, 0.2, 0.2],
+    ['prometheus', 'monitor', 1, 26, 890, 0.9, 0.2, 0.2, 0.1], ['grafana', 'monitor', 1, 31, 240, 0.4, 0, 0, 0], ['smbd', 'root', 5, 1, 26, 0.15, 0.2, 0, 0.1],
+    ['qemu-system-x86', 'libvirt', 2, 9, 8240, 2.6, 0.4, 0.5, 0.4], ['aria2c', 'media', 1, 8, 310, 0, 9, 0, 0], ['unpack', 'media', 4, 1, 180, 0, 2.2, 0, 0],
+    ['rclone', 'backup', 1, 34, 420, 0, 0, 0, 7], ['restic', 'backup', 1, 28, 1650, 0.1, 0, 0, 5]
+  ];
+  var STARTED = 60; // Sekunde der Schleife, in der die 96 Prozesse des Rechenjobs starten
+  function processes(now, i, mem) {
+    var t = i * STEP, up = uptime(now), want = tape.procs[i], list = [];
+    var jobs = Math.round(96 * job(t)), round = Math.floor(now / 1000 / LOOP);
+    var parts = [1 + 0.6 * noise(t, 12, 300), download(t), job(t), upload(t)];
+    function add(pid, name, user, load, rss, threads, state, age, kernel) {
+      list.push({ pid: pid, name: name, user: user, cpu: load, rss: rss * MIB, state: state, threads: threads, age: age, kernel: !!kernel });
+    }
+    var pid = 1;
+    CREW.forEach(function (c, k) {
+      for (var n = 0; n < c[2]; n++) {
+        var load = (c[5] * parts[0] + c[6] * parts[1] + c[7] * parts[2] + c[8] * parts[3]) * (0.4 + 1.2 * noise(t, 4, 310 + 7 * k + n)) * (n ? 0.3 + 0.9 * dice(n, k) : 1);
+        add(pid, c[0], c[1], load, c[4] * (0.9 + 0.2 * dice(n, k + 40)), c[3], load > 1 ? 'R' : 'S', up - (k ? 4 + k * 0.7 + n * 37 * dice(k, 41) : 0));
+        pid += k ? 3 + Math.round(90 * dice(pid, 42)) : 1400;
+      }
+    });
+    add(28411, 'unpack', 'media', 0, 0, 1, 'Z', 5400 + now / 1000 % 3600);
+    // Der Rechenjob: 96 Prozesse rechnen, einer sammelt die Ergebnisse im RAM.
+    var merging = t >= STARTED && t < 150, first = 41000 + round % 200 * 100;
+    if (merging) add(first - 1, 'assemble', 'demo', 0.3 + 1.4 * job(t), 40, 8, 'S', t - STARTED);
+    for (var j = 0; j < jobs; j++) add(first + j, 'render', 'demo', 2.5 * (0.7 + 0.6 * noise(t, 4, 600 + j)), 20 + (340 + 160 * dice(j, 43)) * smooth((t - 60) / 46), 1, dice(j, 44) < 0.06 ? 'D' : 'R', Math.max(0, t - STARTED));
+    [['kthreadd', 0], ['rcu_preempt', 0.05], ['kswapd0', 0], ['kcompactd0', 0], ['khugepaged', 0], ['nvme-wq', 0], ['md127_raid6', 0.3]].forEach(function (k, n) {
+      add(n ? 14 + 3 * n : 2, k[0], 'root', k[1] * parts[0], 0, 1, k[1] ? 'S' : 'I', up, true);
+    });
+    ['ksoftirqd/', 'migration/', 'cpuhp/', 'idle_inject/'].forEach(function (name, k) {
+      for (var n = 0; n < THREADS; n++) add(40 + 6 * n + k, name + n, 'root', k ? 0 : 0.01 * dice(n, 45), 0, 1, 'S', up, true);
+    });
+    // Untätige Kernel-Threads füllen auf die gemeldete Zahl auf.
+    for (var n = 0; list.length < want; n++) add(400 + n, 'kworker/' + n % THREADS + ':' + Math.floor(n / THREADS) + (n % 3 ? '' : 'H-kblockd'), 'root', 0, 0, 1, 'I', up - 300 * dice(n, 46), true);
+    // Zusammen passen alle zur gemeldeten CPU-Last und zum gemeldeten RAM. Was dort noch
+    // fehlt, belegen die Datenbank und der Prozess, der die Ergebnisse sammelt.
+    var load = 0, rest = 0.97 * mem.apps;
+    list.forEach(function (p) { load += p.cpu; rest -= p.rss; });
+    list.forEach(function (p) {
+      p.cpu *= 0.96 * tape.cpu[i] / load;
+      if (p.name === 'mariadbd') p.rss += merging ? Math.min(rest, 6 * GIB) : rest;
+      if (p.name === 'assemble') p.rss += Math.max(0, rest - 6 * GIB);
+    });
+    return { threads: THREADS, hidden: false, list: list };
+  }
+
+  function uptime(now) { return 12 * 86400 + now / 1000 % (30 * 86400); }
   function loop(i) { return (i % FRAMES + FRAMES) % FRAMES; }
   function mean(list) { return list.reduce(function (a, b) { return a + b; }, 0) / list.length; }
 
@@ -145,7 +202,11 @@ const demoJS = `
     return { label: label, kind: kind, mount: label ? '/mnt/' + label : '/', used: share * total, total: total };
   }
 
-  window.lilDemo = function () {
+  window.lilDemo = { status: status, processes: function () {
+    var now = Date.now(), i = loop(Math.floor(now / 1000 / STEP));
+    return processes(now, i, memory(tape.ram[i] / 100));
+  } };
+  function status() {
     var now = Date.now(), frame = Math.floor(now / 1000 / STEP), i = loop(frame), count = 121;
     var history = { now: now, start: (frame - count + 1) * STEP * 1000, step: STEP * 1000, window: 4 * MINUTE };
     function past(list) { return Array.from({ length: count }, function (_, k) { return list[loop(frame - count + 1 + k)]; }); }
@@ -179,7 +240,7 @@ const demoJS = `
         drive('projects', 'SSD', 0.7, 1.79 * TIB),
         drive('cache', 'SSD', 0.12 + 0.06 * tape.cache[i], 457.4 * GIB)
       ],
-      uptime: 12 * 86400 + now / 1000 % (30 * 86400),
+      uptime: uptime(now),
       load: tape.load.map(function (list) { return list[i]; }),
       procs: tape.procs[i],
       containers: tape.containers[i],
@@ -196,6 +257,6 @@ const demoJS = `
         spent
       ]
     };
-  };
+  }
 })();
 `

@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.4.1](https://img.shields.io/badge/Version-v1.4.1-178260?style=flat)
+![Version: v1.5.0](https://img.shields.io/badge/Version-v1.5.0-178260?style=flat)
 ![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Dependencies: none](https://img.shields.io/badge/Dependencies-none-2ed573?style=flat)
@@ -14,6 +14,7 @@ LilDashBoard is a small dashboard for your Linux server. It is a single program 
 
 - CPU, RAM, disks, temperature, network and uptime
 - System view: load, clock and temperature per core, CPU details, RAM breakdown and modules
+- Process view: all processes with CPU, RAM, status, threads and uptime, sortable and searchable
 - Status of your own services
 - AI usage of Codex, Claude, Gemini and OpenRouter
 - Light and dark theme
@@ -50,7 +51,7 @@ GOOS=linux GOARCH=arm64 go build -o lildashboard .
 Open `http://<your-server>:6067` in the browser. That's it.
 
 > [!WARNING]
-> There is no login. Anyone who can reach the page can see your server data. Use it only in your home network or VPN.
+> There is no login. Anyone who can reach the page can see your server data, including the names and users of all running processes. Use it only in your home network or VPN.
 
 ## Run as a service
 
@@ -115,6 +116,17 @@ Everything is read without root from `/proc`, `/sys` and the udev database. What
 - RAM modules come from the firmware tables that udev reads at boot. They are often missing in virtual machines and containers.
 
 Serial numbers are never sent to the browser.
+
+## Process view
+
+Like a task manager, but read only: LilDashBoard cannot stop or change a process.
+
+- CPU is the share of the whole CPU: 100% means all CPU threads are busy, one busy thread out of 16 shows as 6.3%. `top` counts per thread and would show 100% there.
+- RAM is the resident memory (RSS). It includes shared memory, so the sum can be higher than the RAM in use.
+- Only the short process name (up to 15 characters, longer for kernel threads) and the user are sent to the browser. Command lines, environment, paths and open files are never read.
+- Processes are only measured while someone has the view open.
+
+If your system hides the processes of other users (`hidepid`), they are missing or show as `—`.
 
 ## AI usage
 

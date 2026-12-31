@@ -1,6 +1,7 @@
 // LilDashBoard ist ein kleines, nur lesendes Server-Dashboard für Linux.
 // Hier stehen Messung, HTTP-Server und Weboberfläche, in hardware.go die Werte der
-// Ansicht "System", in lang.go die Sprachen und in demo.go der Export der statischen Demo.
+// Ansicht "System", in processes.go die der Ansicht "Prozesse", in lang.go die Sprachen
+// und in demo.go der Export der statischen Demo.
 package main
 
 import (
@@ -52,7 +53,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.4.1"
+var version = "1.5.0"
 
 // ---------------------------------------------------------------- Werte
 
@@ -1234,7 +1235,8 @@ func openRouterUsage(ctx context.Context, file string) (usageData, error) {
 // ---------------------------------------------------------------- Sammler
 
 // collector misst im Hintergrund und legt fertiges JSON bereit. Anfragen
-// lösen dadurch nie selbst eine Messung aus.
+// lösen dadurch nie selbst eine Messung aus. Nur die Prozessliste entsteht auf Anfrage,
+// siehe processReader.
 type collector struct {
 	host     string
 	services []*service
@@ -1451,6 +1453,7 @@ func newHandler(c *collector) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(*b)
 	})
+	mux.Handle("GET /api/processes", &processReader{})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -1842,6 +1845,8 @@ const dotTails = `
 const dotIcons = `
 chip ...#.#.#... ...#.#.#... ..#######.. ###.....### ..#.###.#.. ###.###.### ..#.###.#.. ###.....### ..#######.. ...#.#.#... ...#.#.#...
 cores ..#..#..#.. .#########. .#.......#. ##.....#.## .#...#.#.#. .#...#.#.#. ##.#.#.#.## .#.#.#.#.#. .#.......#. .#########. ..#..#..#..
+list ###........ #.#.####### ###........ ........... ###........ #.#.#####.. ###........ ........... ###........ #.#.###.... ###........
+search ..#####.... .##...##... ##.....##.. #.......#.. #.......#.. #.......#.. ##.....##.. .##...##... ..#######.. ........##. .........##
 stack .....#..... ...##.##... .##.....##. #.........# .##.....##. #..##.##..# .##..#..##. #..##.##..# .##..#..##. ...##.##... .....#.....
 ram ........... ########### #.........# #.###.###.# #.###.###.# #.###.###.# #.........# #####.##### #.#.#.#.#.# #.#.#.#.#.# ...........
 disk ........... ..#######.. .#.......#. .#.......#. #.........# ########### #.........# #.#.#.....# #.........# ########### ...........
@@ -2146,6 +2151,7 @@ const pageHTML = `<!doctype html>
 <nav data-t-label="views">
 <a href="#dashboard" data-t-tip="dashboard"><i class="ic" aria-hidden="true">/*gauge*/</i><span data-t="dashboard"></span></a>
 <a href="#system" data-t-tip="system"><i class="ic" aria-hidden="true">/*cores*/</i><span data-t="system"></span></a>
+<a href="#processes" data-t-tip="processes"><i class="ic" aria-hidden="true">/*list*/</i><span data-t="processes"></span></a>
 <a href="#usage" data-t-tip="usage"><i class="ic" aria-hidden="true">/*usage*/</i><span data-t="usage"></span></a>
 <a href="#settings" data-t-tip="settings"><i class="ic" aria-hidden="true">/*gear*/</i><span data-t="settings"></span></a>
 </nav>
@@ -2164,6 +2170,15 @@ const pageHTML = `<!doctype html>
 <section class="card" id="sys-modules"><div class="bar"><h2><i class="ic" aria-hidden="true">/*ram*/</i><span data-t="modules"></span></h2><p class="meta"></p></div><div class="mods"></div><p></p><p class="more"></p></section>
 <section class="card trend" id="sys-ramtrend"><div class="bar"><h2><i class="ic" aria-hidden="true">/*chart*/</i><span data-t="trend.ram"></span></h2></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
 </div>
+</div>
+<div class="row tasks" id="processes" hidden>
+<section class="card sums" id="task-sums"><div class="sum"><h3 data-t="processes"></h3><p class="big"></p><p></p></div><div class="sum"><h3 data-t="task.threads"></h3><p class="big"></p><p></p></div><div class="sum"><h3 data-t="cpu"></h3><p class="big"></p><p></p></div><div class="sum"><h3 data-t="ram"></h3><p class="big"></p><p></p></div></section>
+<section class="card">
+<div class="tools"><div class="find"><i class="ic" aria-hidden="true">/*search*/</i><input id="task-find" type="search" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" data-t-label="search"><span id="task-hits" role="status"></span><button type="button" id="task-clear" data-t-label="search.clear" hidden>×</button></div>
+<button type="button" id="task-kernel" data-t-tip="task.kernel"><i class="led"></i><span></span></button><p class="hint"></p></div>
+<div id="task-table" role="table" data-t-label="processes"><div class="cols" role="row"></div><div class="pool" role="rowgroup"></div></div>
+<p id="task-note" hidden></p>
+</section>
 </div>
 <div class="row usage" id="usage" hidden></div>
 <div id="settings" hidden>
@@ -2192,7 +2207,7 @@ const pageHTML = `<!doctype html>
 <div class="row bottom" id="bottom">
 <section class="card" id="storage"><h2><i class="ic" aria-hidden="true">/*storage*/</i><span data-t="storage"></span></h2><div class="fslist"></div></section>
 <section class="card" id="server"><h2><i class="ic" aria-hidden="true">/*server*/</i><span data-t="server"></span></h2>
-<dl><div><dt data-t="uptime"></dt><dd id="uptime">—</dd></div><div><dt data-t="load"></dt><dd id="load">—</dd></div><div><dt data-t="procs"></dt><dd id="procs">—</dd></div><div><dt data-t="containers"></dt><dd id="containers">—</dd></div></dl></section>
+<dl><div><dt data-t="uptime"></dt><dd id="uptime">—</dd></div><div><dt data-t="load"></dt><dd id="load">—</dd></div><div><dt data-t="processes"></dt><dd id="procs">—</dd></div><div><dt data-t="containers"></dt><dd id="containers">—</dd></div></dl></section>
 <div class="services" id="services"></div>
 </div>
 <a class="card brief" id="brief" href="#usage" hidden><div class="bar"><h2><i class="ic" aria-hidden="true">/*usage*/</i><span data-t="usage"></span></h2><p class="meta"><span><span data-t="details"></span> <i class="ic" aria-hidden="true">→</i></span></p></div><div class="cells"></div></a>
@@ -2443,6 +2458,87 @@ h3{font-size:inherit;font-weight:400;color:var(--accent)}
 .mod{min-width:0}
 .mod p{white-space:nowrap}
 
+/* Prozesse: Anordnung (.full bis .four), Spaltenbreiten (--cols) und Zeilenhöhe (--line-h)
+   setzt JavaScript passend zu Schrift, Sprache und Breite. */
+.tasks{--head:56px;--stick:var(--tools);flex:1 0 auto;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}
+.tasks .sums{padding-left:16px;padding-right:16px;border:0}
+.tasks .big{margin-top:8px;color:var(--c,var(--text))}
+.tasks .sum p:last-child{margin-top:calc(4*var(--p));color:var(--muted)}
+.tasks.deep .sum p:last-child{min-height:2lh}
+.tasks button{border:0;background:none;color:var(--muted);font:inherit;cursor:pointer;white-space:nowrap}
+.tasks button:hover{color:var(--text)}
+/* Klebt unter der Kopfzeile, --stick ist die Höhe des Teils, der dabei sichtbar bleibt. */
+.tools{position:sticky;top:calc(var(--head) + var(--stick) - var(--tools));z-index:1;display:flex;align-items:center;gap:10px;margin:0 1px;padding:12px 13px 11px;border-radius:12px 12px 0 0;background:var(--panel)}
+.find{flex:0 1 340px;min-width:0;display:flex;align-items:center;gap:calc(4*var(--p));height:38px;padding-left:11px;border:1px solid var(--line);border-radius:9px}
+.find:focus-within{border-color:var(--accent)}
+.find .ic,#task-hits{color:var(--muted)}
+.find input{flex:1;min-width:0;height:100%;border:0;outline:0;background:none;color:var(--text);font:inherit;font-family:LilDots,var(--han,LilDots),system-ui,sans-serif;text-overflow:ellipsis;-webkit-appearance:none;appearance:none}
+.find input::placeholder{color:var(--muted);font-size:calc(10*var(--p));opacity:1}
+.find input::-webkit-search-cancel-button{display:none}
+#task-hits{white-space:nowrap}
+#task-clear{flex:none;width:32px;height:100%}
+#task-kernel{flex:none;display:flex;align-items:center;gap:calc(4*var(--p));height:38px;padding:0 12px;border:1px solid var(--line);border-radius:9px}
+#task-kernel:hover{border-color:var(--accent)}
+#task-kernel[aria-pressed=true]{border-color:var(--nav);background:var(--nav);color:var(--accent)}
+#task-kernel[aria-pressed=true] .led{background:var(--accent)}
+.tools .hint{margin-left:auto;line-height:inherit}
+#task-note{padding:6px 14px 12px;color:var(--muted)}
+#task-table+#task-note{padding-top:14px}
+#task-table{margin:0 1px}
+.cols{background:var(--panel)}
+.cols button{display:block;height:100%}
+.cols [aria-sort] button{color:var(--accent)}
+.cols [aria-sort=ascending] button::after{content:" ↑"}
+.cols [aria-sort=descending] button::after{content:" ↓"}
+.pool{overflow-anchor:none;overflow:hidden}
+.task{display:grid;grid-template-columns:var(--cols);column-gap:calc(6*var(--p));height:var(--line-h);padding:calc(2*var(--p)) 13px;align-items:center;border-top:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.task:hover{background:var(--bg)}
+.task>div{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.task .t-name{color:var(--text)}
+.t-cpu,.t-ram,.t-age{text-align:right}
+.t-cpu b{color:var(--c)}
+.t-ram{display:flex;justify-content:flex-end;gap:calc(5*var(--p))}
+.t-ram b{width:var(--share);color:var(--c)}
+.t-ram :first-child{color:var(--text)}
+.t-state{color:var(--c)}
+#task-table .pips{display:none}
+.full .cols,.full .task{column-gap:calc(8*var(--p))}
+.full .cols{position:sticky;top:calc(var(--head) + var(--stick) - 1px);z-index:1;display:grid;grid-template-columns:var(--cols);height:calc(17*var(--p));padding:0 13px}
+.full .cols button{width:100%;text-align:left}
+.full .t-pid,.full .t-threads,.full .cols .r button{text-align:right}
+.full .cols .r[aria-sort] button::after{content:none}
+.full .cols .r[aria-sort=ascending] button::before{content:"↑ "}
+.full .cols .r[aria-sort=descending] button::before{content:"↓ "}
+.full .t-cpu span{display:none}
+.bars .t-cpu{display:flex;align-items:center}
+.bars .t-cpu b{margin-left:auto}
+.bars .t-ram{align-items:center;justify-content:space-between}
+.bars .t-ram :first-child{width:var(--size)}
+#task-table.bars .pips{display:block;flex:none;width:var(--bar)}
+/* Ohne Platz für die Tabelle stehen die Angaben eines Prozesses in zwei bis vier Zeilen
+   und die Spaltentitel als Knöpfe zum Sortieren darüber. */
+#task-table:not(.full) .cols{display:flex;flex-wrap:wrap;gap:8px;padding:2px 13px 12px}
+#task-table:not(.full) .cols button{height:36px;padding:0 10px;border:1px solid var(--line);border-radius:9px}
+#task-table:not(.full) .cols [aria-sort] button{border-color:var(--nav);background:var(--nav)}
+#task-table:not(.full) .task{align-content:space-evenly}
+.two .t-pid{order:1}.two .t-name{order:2}.two .t-cpu{order:3}.two .t-ram{order:4}
+.two .t-state{order:5}.two .t-user{order:6}.two .t-threads{order:7;text-align:right}.two .t-age{order:8}
+.three .t-name{grid-area:1/1/auto/3}
+.three .t-cpu{grid-area:1/3}
+.three .t-pid,.four .t-pid{grid-area:2/1}
+.three .t-user,.four .t-user{grid-area:2/2}
+.three .t-ram{grid-area:2/3}
+.three .t-state{grid-area:3/1}
+.three .t-threads{grid-area:3/2/auto/4}
+.three .t-age{grid-area:3/3}
+/* Hier darf links stehen, was rechts Platz lässt: --load und --old sind die Breiten dort. */
+.four .t-name{grid-area:1/1/auto/4;margin-right:calc(var(--load) + 6*var(--p))}
+.four .t-cpu{grid-area:1/2/auto/4}
+.four .t-ram{grid-area:2/3/4;flex-direction:column;gap:calc(2*var(--p));align-items:flex-end}
+.four .t-state{grid-area:3/1/auto/3}
+.four .t-threads{grid-area:4/1/auto/4;margin-right:calc(var(--old) + 4*var(--p))}
+.four .t-age{grid-area:4/2/auto/4}
+
 /* Settings */
 #settings .card{flex:none;padding:19px 20px}
 #settings h2{position:static;float:left;font-size:calc(10*var(--big))}
@@ -2503,6 +2599,10 @@ main{min-height:0;padding:0 12px 12px}
 .pips{display:none}
 .usage{--pad:14px;flex:none;max-height:none;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none}
 .wins,.sums{column-gap:28px}
+.tasks{--stick:58px}
+.tools{flex-wrap:wrap;gap:12px 10px;padding-bottom:10px}
+.tools .hint{order:-1;flex:1 1 100%;margin:0;text-align:left}
+.find{flex-grow:1}
 .machine{flex:none}
 .col>.trend{flex-basis:230px;min-height:230px}
 .col>#sys-ramtrend{min-height:180px}
@@ -2524,9 +2624,10 @@ header{position:relative;padding-left:48px;margin-left:0}
 .logo{left:12px;top:14px;width:28px;height:28px}
 .conn{position:absolute;right:12px;top:0;height:56px}
 .demo .conn{top:14px;height:28px}
-nav{position:static;width:auto;min-height:62px;margin:0 12px;padding:3px;display:grid;grid-template-columns:repeat(4,auto);align-items:stretch;gap:0;border-radius:12px;box-shadow:var(--shadow)}
+nav{position:static;width:auto;min-height:62px;margin:0 12px;padding:3px;display:grid;grid-auto-flow:column;align-items:stretch;gap:0;border-radius:12px;box-shadow:var(--shadow)}
 nav a{width:auto;height:auto;min-height:56px;padding:0 4px;text-align:center;align-content:center;gap:calc(2*var(--p));border-radius:9px}
-nav:not(.tight) span,nav [aria-current] span{position:static;width:auto;height:auto;clip-path:none}
+nav.tight a{padding:0 2px}
+nav:not(.tight) span,nav [aria-current] span{position:static;width:auto;height:auto;clip-path:none;font-size:calc(10*var(--name,var(--p)));overflow-wrap:normal}
 h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 main{gap:10px}
 .head{min-height:34px;margin-bottom:-10px}
@@ -2572,6 +2673,13 @@ dl{grid-template-columns:1fr 1fr;row-gap:8px;padding-bottom:12px}
 .sum{padding:14px 0 0}
 .sum+.sum::before{inset:14px auto 0 -15px}
 .sum:nth-child(odd)::before{display:none}
+.tasks{--head:0px;--stick:56px}
+.tools{gap:10px 8px;padding:10px 9px 8px}
+.find{flex-basis:0}
+.find input{font-size:calc(10*var(--big))}
+#task-table:not(.full) .cols{padding:2px 9px 12px}
+.task{padding-left:9px;padding-right:9px}
+#task-note{padding-left:10px;padding-right:10px}
 #settings .card{display:flex;flex-direction:column;padding:0;background:none;box-shadow:none}
 .hint{order:1;margin-top:20px;text-align:left;line-height:1.4}
 #settings .card>div{grid-template-columns:minmax(0,1fr);gap:12px;padding-top:14px}
@@ -2866,14 +2974,25 @@ const scriptJS = `
     var brand = document.querySelector('.brand'), conn = $('conn'), phone = mode() === 'm';
     var max = (phone ? conn.offsetLeft - 6 : innerWidth - conn.offsetWidth - 40) - brand.offsetLeft;
     dots(brand, 'LilDashBoard', phone ? 1.5 : 3, max, 1);
-    // Passen auf dem Handy nicht alle vier Namen in die Leiste, bleibt nur der aktuelle.
-    var nav = document.querySelector('nav'), key = [phone, innerWidth, P, lang, fontsReady, data && !!data.usage].join();
+    // Passen auf dem Handy nicht alle Namen in höchstens zwei Zeilen in die Leiste, wird
+    // ihre Schrift feiner, bis hinab zu einem Punktabstand von 1px. Reicht auch das nicht,
+    // bleibt nur der aktuelle Name.
+    var nav = document.querySelector('nav'), key = [phone, innerWidth, P, lang, fontsReady, nav.querySelectorAll('[hidden]').length].join();
     if (nav.fitKey === key) return;
     nav.fitKey = key;
+    var dpr = devicePixelRatio || 1, step = Math.round(P * dpr);
+    function name(p) { if (p) nav.style.setProperty('--name', p + 'px'); else nav.style.removeProperty('--name'); }
+    function tight() {
+      return nav.scrollWidth > nav.clientWidth || Array.from(nav.children).some(function (a) {
+        var name = a.lastChild;
+        return !a.hidden && (name.offsetWidth > a.clientWidth - 2 * P || name.offsetHeight > 2.7 * parseFloat(getComputedStyle(name).fontSize));
+      });
+    }
     nav.classList.remove('tight');
-    nav.classList.toggle('tight', phone && Array.from(nav.children).some(function (a) {
-      return a.lastChild.offsetWidth > a.clientWidth - P;
-    }));
+    name();
+    if (!phone) return;
+    while (tight() && step - 1 >= Math.max(2, dpr)) name(--step / dpr);
+    if (tight()) { name(); nav.classList.add('tight'); }
   }
 
   // ---- Zeichenfläche
@@ -3783,6 +3902,232 @@ const scriptJS = `
     }
   }
 
+  // ---- Prozesse
+
+  // Eigene Abfrage, nur solange die Ansicht offen ist. Im Dokument stehen immer nur die
+  // Zeilen in der Nähe des Bildschirms, so bleibt die Liste auch mit tausenden flüssig.
+  var tasks = null; // Antwort von /api/processes
+  var TASK_KEY = 'lildashboard-processes';
+  var STATES = { R: 'running', D: 'blocked', Z: 'zombie', T: 'stopped', t: 'stopped', S: 'sleeping', I: 'idle', P: 'idle' };
+  var RANKS = ['running', 'blocked', 'zombie', 'stopped', 'sleeping', 'idle'];
+  // Spalten mit der Richtung beim ersten Klick: 1 = aufsteigend, -1 = absteigend.
+  var COLUMNS = { pid: 1, name: 1, user: 1, cpu: -1, ram: -1, state: 1, threads: -1, age: -1 };
+  var sorting = { by: 'cpu', dir: -1 }, kernel = true, query = '';
+  var shown = [], firstLine = -1, lineHeight = 0, barDots = 1, tableKey = '';
+  function readSorting() {
+    var v = (stored(TASK_KEY) || '').split(' ');
+    if (COLUMNS.hasOwnProperty(v[0])) sorting = { by: v[0], dir: v[1] === '1' ? 1 : -1 };
+    kernel = v[2] !== '0';
+  }
+  function keepSorting() { store(TASK_KEY, [sorting.by, sorting.dir, +kernel].join(' ')); }
+  function columnName(id) { return id === 'pid' ? 'PID' : t(id === 'cpu' || id === 'ram' ? id : 'task.' + id); }
+  function stateName(p) { return STATES[p.state] ? t('state.' + STATES[p.state]) : '—'; }
+  // Unter 0,05 % steht "<0,1 %", nur ohne jede Last eine glatte Null.
+  function fine(v) { return !has(v) ? '—' : v > 0 && v < 0.05 ? '<' + pct1(0.1) : v ? pct1(v) : pct(0); }
+  function pct1(v) { return (v / 100).toLocaleString(LOCALE, { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }); }
+  // Die beiden größten Einheiten einer Laufzeit in Sekunden.
+  function age(s) {
+    if (!has(s)) return '—';
+    var m = Math.floor(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24), part = WORDS.span.split('|');
+    function put(i, k, v) { return part[i].replace('{' + k + '}', v); }
+    return joined(m < 1 ? '<' + put(2, 'm', 1) : d ? put(0, 'd', d) + put(1, 'h', h % 24).trim() : h ? put(1, 'h', h) + put(2, 'm', m % 60) : put(2, 'm', m));
+  }
+
+  function buildTasks() {
+    readSorting();
+    $('task-table').firstChild.append.apply($('task-table').firstChild, Object.keys(COLUMNS).map(function (id) {
+      var head = el('div', /pid|cpu|ram|threads|age/.test(id) ? 'r' : ''), button = head.appendChild(el('button'));
+      head.setAttribute('role', 'columnheader');
+      head.dataset.by = id;
+      button.type = 'button';
+      button.addEventListener('click', function () {
+        sorting = { by: id, dir: sorting.by === id ? -sorting.dir : COLUMNS[id] };
+        keepSorting();
+        restart();
+      });
+      return head;
+    }));
+    // Neue Reihenfolge oder Auswahl: von vorn zeigen, aber nur, wenn der Anfang der Liste
+    // schon nach oben hinausgelaufen ist.
+    function restart() {
+      drawTasks(data);
+      var tools = document.querySelector('.tools'), edge = parseFloat(getComputedStyle(tools).top), past = edge - tools.parentNode.getBoundingClientRect().top;
+      if (past > 0) scrollBy(0, -past);
+    }
+    var find = $('task-find');
+    find.addEventListener('input', function () { query = find.value; restart(); });
+    find.addEventListener('keydown', function (e) { if (e.key === 'Escape') clear(); });
+    $('task-clear').addEventListener('click', function () { clear(); find.focus(); });
+    function clear() { find.value = query = ''; restart(); }
+    $('task-kernel').addEventListener('click', function () { kernel = !kernel; keepSorting(); restart(); });
+    var waiting = 0;
+    addEventListener('scroll', function () {
+      if (view === 'processes' && !waiting) waiting = requestAnimationFrame(function () { waiting = 0; placeTasks(false); });
+    }, { passive: true });
+  }
+
+  function drawTasks(d) {
+    var list = tasks ? tasks.list : [], m = mode(), inside = 0, threads = 0, count = {};
+    list.forEach(function (p) {
+      inside += p.kernel;
+      threads += p.threads || 0;
+      count[STATES[p.state]] = (count[STATES[p.state]] || 0) + 1;
+    });
+    var ram = d && has(d.mem.used) && d.mem.total ? d.mem.used / d.mem.total : null, cpu = d && has(d.cpu.pct) ? d.cpu.pct / 100 : null;
+    var odd = count.zombie ? 'zombie' : count.blocked ? 'blocked' : '', states = [t('state.running') + ' ' + (count.running || 0)];
+    if (odd) states.push(t('state.' + odd) + ' ' + count[odd]);
+    [[tasks ? String(list.length) : '—', tasks ? items.apply(null, states) : ''], [tasks ? String(threads) : '—', tasks ? t('task.kernel') + ' ' + inside : ''],
+      [percent(cpu === null ? null : cpu * 100), t('load.total'), cpu], [percent(ram === null ? null : ram * 100), d ? t('mem.used', { size: size(d.mem.used) }) : '', ram]
+    ].forEach(function (s, i) {
+      var sum = $('task-sums').children[i];
+      sum.style.setProperty('--c', has(s[2]) ? heat(s[2]) : C.text);
+      dots(sum.children[1], s[0], m === 'd' ? 3 : 2, sum.clientWidth, 0, '0000');
+      setText(sum.lastChild, s[1]);
+    });
+
+    // Ob dort zwei Zeilen nötig sind, entscheidet der längste mögliche Text, sonst rückte
+    // die Liste mit jeder neuen Zahl.
+    function long(id) { return t('state.running') + ' 99 · ' + t('state.' + id) + ' 999'; }
+    $('processes').classList.toggle('deep', need(long('zombie'), long('blocked'), t('task.kernel') + ' 9999', t('mem.used', { size: joined('999 ' + unit(3)) })) > $('task-sums').children[1].clientWidth);
+    var find = $('task-find'), names = [columnName('name'), 'PID', columnName('user')].join(', ');
+    find.placeholder = need(names) > find.clientWidth ? t('search') : names;
+    $('task-clear').hidden = !query;
+    setText($('task-kernel').lastChild, t('kernel') + (tasks ? ' ' + inside : ''));
+    $('task-kernel').firstChild.className = kernel ? 'led' : 'led wait';
+    $('task-kernel').setAttribute('aria-pressed', String(kernel));
+    setText(document.querySelector('.tools .hint'), t('task.scale', { all: pct(100), n: tasks ? tasks.threads : '—' }) + ' · ' + t('task.rss'));
+
+    var words = query.toLowerCase().split(/\s+/).filter(Boolean), total = d && d.mem.total;
+    shown = list.filter(function (p) {
+      var text = (p.name + '\n' + p.user).toLowerCase(), pid = String(p.pid);
+      return (kernel || !p.kernel) && words.every(function (w) { return text.indexOf(w) >= 0 || pid.indexOf(w) === 0; });
+    });
+    var by = sorting.by, dir = sorting.dir, collator = new Intl.Collator(LOCALE, { numeric: true });
+    function value(p) {
+      return by === 'ram' ? p.rss : by === 'state' ? (STATES[p.state] ? RANKS.indexOf(STATES[p.state]) : null) : p[by] === '' ? null : p[by];
+    }
+    // Unbekanntes steht immer am Ende. Bei gleicher CPU-Last zählt das RAM, sonst die PID,
+    // damit gleiche Werte nicht bei jeder Messung die Plätze tauschen.
+    shown.sort(function (a, b) {
+      var x = value(a), y = value(b);
+      if (x === null || y === null) return (x === null) - (y === null) || a.pid - b.pid;
+      return dir * (typeof x === 'string' ? collator.compare(x, y) : x - y) || (by === 'cpu' ? b.rss - a.rss : 0) || a.pid - b.pid;
+    });
+    shown.forEach(function (p) { p.share = has(p.rss) && total ? 100 * p.rss / total : null; });
+    setText($('task-hits'), !tasks || !query ? '' : shown.length + (m === 'm' ? '' : ' / ' + list.length));
+    // Der Hinweis auf verborgene Prozesse steht über der Liste, sonst sähe ihn niemand.
+    var note = $('task-note'), partly = !!tasks && tasks.hidden && shown.length > 0, table = $('task-table');
+    setText(note, !tasks ? (online === false ? '' : t('query.first')) : partly ? t('task.hidden') : shown.length ? '' : t('task.none'));
+    note.hidden = !note.textContent;
+    if (partly !== (note.nextElementSibling === table)) table[partly ? 'before' : 'after'](note);
+    planTable();
+    placeTasks(true);
+  }
+
+  // Breite des längsten der Texte.
+  function need() {
+    ruler.font = 10 * P + 'px ' + FONT;
+    return Math.ceil(Math.max.apply(null, Array.from(arguments, function (s) { return ruler.measureText(s).width; })));
+  }
+  // Breite der Spalten nach dem breitesten möglichen Inhalt, nicht nach dem gerade
+  // sichtbaren: Beim Scrollen und mit neuen Werten verschiebt sich dadurch nichts.
+  function planTable() {
+    var table = $('task-table'), heads = table.firstChild.children, m = mode();
+    Array.from(heads).forEach(function (h) {
+      setText(h.firstChild, columnName(h.dataset.by));
+      if (h.dataset.by === sorting.by) h.setAttribute('aria-sort', sorting.dir > 0 ? 'ascending' : 'descending');
+      else h.removeAttribute('aria-sort');
+    });
+    $('processes').style.setProperty('--tools', document.querySelector('.tools').offsetHeight + 'px');
+    var key = [table.clientWidth, P, m, lang, fontsReady].join();
+    if (key === tableKey) return;
+    tableKey = key;
+    function head(id) { return columnName(id) + ' ↓'; }
+    var states = RANKS.map(function (s) { return t('state.' + s); }), share = need(pct1(100)), room = need(joined(dec(0.99, 2) + ' ' + unit(3)), joined('999 ' + unit(2)));
+    var pid = need('4194304'), old = need(age(86399), age(86400 * 999 - 1)), state = need.apply(null, states), w = table.clientWidth - 2 * (m === 'm' ? 9 : 13);
+    var ram = Math.max(room + 5 * P + share, need(head('ram'))), cpu = Math.max(share, need(head('cpu')));
+    var firm = [Math.max(pid, need(head('pid'))), cpu, ram, Math.max(state, need(head('state'))), need('99999', head('threads')), Math.max(old, need(head('age')))];
+    var name = need('systemd-journal'), user = need('systemd-timesync', head('user'));
+    var spare = w - sum(firm) - name - user - 7 * 8 * P, look, cols, lines = 1;
+    if (spare >= 0) {
+      // Übriger Platz: erst Punktbalken bei CPU und RAM, der Rest für Name und Benutzer.
+      var bar = Math.min(14, Math.floor((spare - 40 * P) / 2 / 7)) * 7, extra = bar >= 56 ? bar : 0;
+      look = 'full' + (extra ? ' bars' : '');
+      if (extra) { firm[1] = share + 6 * P + extra; firm[2] = room + share + 10 * P + extra; }
+      cols = [firm[0] + 'px', 'minmax(' + name + 'px,3fr)', 'minmax(' + user + 'px,2fr)'].concat(firm.slice(1).map(function (v) { return v + 'px'; }));
+      barDots = extra / 7 || 1;
+      table.style.setProperty('--bar', extra + 'px');
+      table.style.setProperty('--size', room + 'px');
+    } else {
+      var first = Math.max(pid, state), both = Math.max(room + 5 * P + share, old), load = need(t('cpu') + ' ' + pct1(100)), many = need(t('threads', { n: 9999 }));
+      lines = m !== 'm' ? 2 : w - first - 12 * P >= Math.max(40 * P + Math.max(both, load), many + old) ? 3 : 4;
+      look = ['two', 'three', 'four'][lines - 2];
+      cols = [first + 'px', 'minmax(0,1fr)'].concat(lines === 2 ? [Math.max(load, many) + 'px', both + 'px'] : lines === 3 ? Math.max(both, load) + 'px' : Math.max(room, share) + 'px');
+      table.style.setProperty('--load', load + 'px');
+      table.style.setProperty('--old', need(age(86400 * 100 - 1)) + 'px');
+    }
+    lineHeight = (lines === 1 ? 16 : 13 * lines + 6) * P;
+    table.className = look;
+    table.style.setProperty('--cols', cols.join(' '));
+    table.style.setProperty('--share', lines < 4 ? share + 'px' : 'auto');
+    table.style.setProperty('--line-h', lineHeight + 'px');
+  }
+
+  // Füllt die Zeilen von einem Bildschirm über dem sichtbaren Teil bis einen darunter.
+  function placeTasks(fresh) {
+    var box = $('task-table').lastChild, room = Math.ceil(innerHeight / lineHeight), step = 8;
+    var from = Math.floor(-box.getBoundingClientRect().top / lineHeight) - room, count = 3 * room + step;
+    from = Math.max(0, Math.min(shown.length - count, from));
+    from -= from % step; // in Stufen, damit nicht jede Bewegung alles neu füllt
+    if (!fresh && from === firstLine) return;
+    firstLine = from;
+    count = Math.min(count + step, shown.length - from);
+    box.style.height = shown.length * lineHeight + 'px';
+    box.style.paddingTop = from * lineHeight + 'px';
+    while (box.children.length > count) box.lastChild.remove();
+    while (box.children.length < count) box.append(taskRow());
+    $('task-table').setAttribute('aria-rowcount', shown.length + 1);
+    for (var i = 0; i < count; i++) fillTask(box.children[i], shown[from + i], from + i);
+  }
+  function taskRow() {
+    var row = el('div', 'task');
+    row.setAttribute('role', 'row');
+    Object.keys(COLUMNS).forEach(function (id) {
+      var cell = row.appendChild(el('div', 't-' + id + (id === 'name' || id === 'user' ? ' own' : '')));
+      cell.setAttribute('role', 'cell');
+      if (id === 'cpu' || id === 'ram') cell.append(el('span'), el('i', 'pips'), el('b'));
+    });
+    return row;
+  }
+  function fillTask(row, p, i) {
+    var c = row.children, table = lineHeight < 20 * P, state = STATES[p.state];
+    function level(cell, v) { // Farbe und Punktbalken eines Anteils in Prozent
+      var some = has(v) && v >= 0.05, color = some ? heat(v / 100) : 'var(--muted)', on = 100 * lit(some ? v / 100 : 0, barDots) / barDots + '%';
+      if (cell.color !== color) cell.style.setProperty('--c', cell.color = color);
+      if (cell.on !== on) cell.style.setProperty('--on', cell.on = on);
+      setText(cell.lastChild, fine(v));
+    }
+    row.setAttribute('aria-rowindex', i + 2);
+    setText(c[0], String(p.pid));
+    setText(c[1], p.name || '—');
+    setText(c[2], p.user || '—');
+    setText(c[3].firstChild, t('cpu') + ' ');
+    level(c[3], p.cpu);
+    setText(c[4].firstChild, size(p.rss));
+    level(c[4], p.share);
+    setText(c[5], stateName(p));
+    var tone = state === 'running' ? 'var(--accent)' : state === 'zombie' || state === 'blocked' ? 'var(--g4)' : 'var(--muted)';
+    if (c[5].tone !== tone) c[5].style.setProperty('--c', c[5].tone = tone);
+    setText(c[6], !has(p.threads) ? '—' : table ? String(p.threads) : t('threads', { n: p.threads }));
+    setText(c[7], age(p.age));
+    // Längere Namen haben nur Kernel-Threads, sie stehen vollständig im Hinweis.
+    var tip = p.name.length > 15 ? p.name : undefined;
+    if (c[1].dataset.tip === tip) return;
+    if (tip) c[1].dataset.tip = tip;
+    else delete c[1].dataset.tip;
+    if (c[1].matches(':hover')) $('tip').hidden = true; // gehörte zur vorigen Zeile
+  }
+
   // ---- Dienste
 
   var serviceKey = null;
@@ -4187,8 +4532,9 @@ const scriptJS = `
   function draw() {
     pitch();
     var d = data;
-    if (line) { title(); switchView(); }
+    if (line) { switchView(); title(); }
     if (view === 'settings') { drawLooks(); return; }
+    if (view === 'processes') { drawTasks(d); return; } // zeigt auch das Warten auf die erste Antwort
     if (!d) return;
     if (view === 'usage') { drawUsage(d); return; }
     if (view === 'system') { drawMachine(d); return; }
@@ -4235,12 +4581,16 @@ const scriptJS = `
     clearTimeout(timer);
     if (busy || document.hidden) return;
     busy = true;
-    var abort = new AbortController(), limit = setTimeout(function () { abort.abort(); }, 5000);
-    (demo ? Promise.resolve().then(demo) : fetch('api/status', { signal: abort.signal, cache: 'no-store' }).then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.json();
-    })).then(function (d) {
-      data = d;
+    var abort = new AbortController(), limit = setTimeout(function () { abort.abort(); }, 5000), listed = view === 'processes';
+    function get(name) {
+      return demo ? Promise.resolve().then(demo[name]) : fetch('api/' + name, { signal: abort.signal, cache: 'no-store' }).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      });
+    }
+    Promise.all([get('status'), listed ? get('processes') : null]).then(function (d) {
+      data = d[0];
+      if (view === 'processes') tasks = d[1] || tasks;
       online = true;
       connection();
       draw();
@@ -4251,19 +4601,20 @@ const scriptJS = `
     }).then(function () {
       clearTimeout(limit);
       busy = false;
-      timer = setTimeout(poll, 2000);
+      timer = setTimeout(poll, view === 'processes' && !listed ? 0 : 2000); // gerade erst geöffnet
     });
   }
 
-  // Vier Ansichten, gewählt über die Adresse. Ohne oder mit fremdem Anker gilt
+  // Fünf Ansichten, gewählt über die Adresse. Ohne oder mit fremdem Anker gilt
   // das Dashboard, ebenso #usage, wenn alle Anbieter abgeschaltet sind.
-  var VIEWS = ['dashboard', 'system', 'usage', 'settings'], view = '';
+  var VIEWS = ['dashboard', 'system', 'processes', 'usage', 'settings'], view = '';
   function switchView() {
     var on = !data || !!data.usage, next = location.hash.slice(1);
     if (VIEWS.indexOf(next) < 0 || (next === 'usage' && !on)) next = 'dashboard';
     document.querySelector('nav a[href="#usage"]').hidden = !on;
     if (next !== view) {
       view = next;
+      tasks = null; // beim nächsten Öffnen wäre die Liste veraltet
       endHover();
       $('main').dataset.view = view;
       VIEWS.forEach(function (id) { $(id).hidden = id !== view; });
@@ -4275,9 +4626,9 @@ const scriptJS = `
     }
     setText(document.querySelector('h1'), t(view));
     // Der Name des Servers steht in einem eigenen Feld, er folgt nicht der Sprache.
-    var own = !demo && (view === 'dashboard' || view === 'system'), rest = '';
+    var live = view === 'system' || view === 'processes', own = !demo && (view === 'dashboard' || live), rest = '';
     if (demo) rest = t('demo');
-    else if (view === 'system' && data) rest = '\u00a0· ' + t('asof', { time: moment(data.history.now) });
+    else if (live && data) rest = '\u00a0· ' + t('asof', { time: moment(data.history.now) });
     else if (view === 'usage') rest = t('asof', { time: usageTime() });
     $('host').classList.toggle('full', own || !!rest);
     $('host').firstChild.className = 'own';
@@ -4294,6 +4645,7 @@ const scriptJS = `
 
   document.addEventListener('DOMContentLoaded', function () {
     line = $('cursor');
+    buildTasks();
     applyTheme();
     Object.keys(LANGS).forEach(function (code) {
       var b = el('button', '', LANGS[code].name);
@@ -4322,7 +4674,11 @@ const scriptJS = `
     addEventListener('scroll', function () { endHover(); $('tip').hidden = true; }, { passive: true });
     ['pointerover', 'focusin', 'focusout'].forEach(function (type) { document.addEventListener(type, note); });
     root.addEventListener('pointerleave', note);
-    addEventListener('hashchange', function () { draw(); scrollTo(0, 0); });
+    addEventListener('hashchange', function () {
+      draw();
+      scrollTo(0, 0);
+      if (view === 'processes') poll();
+    });
     document.addEventListener('visibilitychange', poll);
     new ResizeObserver(queueDraw).observe($('main'));
     applyLang().then(poll, poll);
