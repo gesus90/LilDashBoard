@@ -112,3 +112,19 @@ Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
 - Behoben: Einzeldatei-Bind-Mounts wie `/etc/hosts` erschienen als Laufwerk; Regressionstest und README ergänzt, Commit `112757d`.
 - Abnahme: gofmt, go vet, go test ohne Befund; keine Testcontainer übrig.
 - Offen: nicht gepusht, nicht deployt, nicht in v1.3.0 zusammengeführt.
+
+## 2026-12-31 – v1.4-Konzept "System" in Penpot (Claude, Abschluss Mokona)
+
+- Neue Penpot-Seite "v1.4 Konzept" (16 Boards): CPU, Kerne/Threads mit Last und Temperatur, RAM; Desktop und Handy, hell und dunkel.
+- Nur Konzept, nichts in die App eingebaut. Exporte und Bericht: `~/.openclaw/workspace-mokona/tasks/lildashboard-v14-concept/`.
+- Offen: Abnahme durch Igor.
+
+## 2026-12-31 – v1.4.0 Ansicht "System" (Claude)
+
+- Neue Ansicht "System" nach dem Penpot-Konzept v1.4: CPU-Angaben, Last und Takt je Thread, Temperatur je physischem Kern, RAM-Aufteilung, Swap, Module, zwei Verläufe. Navigation: Dashboard, System, AI Usage, Settings. Die Dashboard-Karte "System" heißt jetzt "Server".
+- Messung ohne root in `hardware.go`, Tests mit nachgebauten `/proc`- und `/sys`-Bäumen (Hybrid, zwei Sockel, AMD, ohne HT, VM, ARM). Keine Serien- oder Inventarnummern in der API.
+- Temperaturachse im CPU-Verlauf steht rechts statt links, damit die Lastkurve sie nicht überdeckt.
+- Acht Sprachen, Glyphen für Chinesisch und Japanisch ergänzt, statische Demo mit erfundenen Werten für 24 Kerne.
+- Geprüft: gofmt, go vet, go test, Build amd64 und arm64, Headless-Chrome, Werte gegen lscpu, coretemp und /proc.
+- Deployment (Mokona): Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst neu gestartet, HTTP 200 auf Port 6067; Demo auf Cloudflare Pages aktualisiert (HTTP 200, identisch mit dem Export, ohne echte Serverdaten). Commit mit Tag v1.4.0 nach origin/main gepusht.
+- Offen: ARM, AMD und VM nur mit nachgebauten Daten getestet; Firefox, Safari und echte Handys ungeprüft.

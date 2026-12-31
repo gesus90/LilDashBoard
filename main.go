@@ -1,6 +1,6 @@
 // LilDashBoard ist ein kleines, nur lesendes Server-Dashboard für Linux.
-// Hier stehen Messung, HTTP-Server und Weboberfläche, in lang.go die Sprachen und
-// in demo.go der Export der statischen Demo.
+// Hier stehen Messung, HTTP-Server und Weboberfläche, in hardware.go die Werte der
+// Ansicht "System", in lang.go die Sprachen und in demo.go der Export der statischen Demo.
 package main
 
 import (
@@ -52,7 +52,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.3.0"
+var version = "1.4.0"
 
 // ---------------------------------------------------------------- Werte
 
@@ -86,17 +86,18 @@ type filesystem struct {
 type snapshot struct {
 	Host string `json:"host"`
 	CPU  struct {
-		Pct     num `json:"pct"`
-		Avg     num `json:"avg"`
-		Cores   num `json:"cores"`
-		Threads num `json:"threads"`
-		GHz     num `json:"ghz"`
+		Pct     num   `json:"pct"`
+		Avg     num   `json:"avg"`
+		Peak    num   `json:"peak"`
+		Since   int64 `json:"since"` // Beginn von avg und peak in ms
+		Cores   num   `json:"cores"`
+		Threads num   `json:"threads"`
+		GHz     num   `json:"ghz"`
 	} `json:"cpu"`
-	Mem struct {
-		Used  num `json:"used"`
-		Total num `json:"total"`
-	} `json:"mem"`
-	Temp struct {
+	HW      cpuInfo     `json:"hw"`
+	Mem     memInfo     `json:"mem"`
+	Modules []memModule `json:"modules"` // null = keine Angaben vom System
+	Temp    struct {
 		Now num `json:"now"`
 		Min num `json:"min"`
 		Avg num `json:"avg"`
@@ -128,6 +129,7 @@ type history struct {
 	Window int64 `json:"window"` // dargestellter Zeitraum in ms
 	CPU    []num `json:"cpu"`
 	RAM    []num `json:"ram"`
+	Temp   []num `json:"temp"`
 	Rx     []num `json:"rx"`
 	Tx     []num `json:"tx"`
 	R      []num `json:"r"`
@@ -175,12 +177,13 @@ func buildHistory(samples []sample, now time.Time) history {
 	pick := []func(sample) num{
 		func(s sample) num { return s.cpu },
 		func(s sample) num { return s.ram },
+		func(s sample) num { return s.temp },
 		func(s sample) num { return s.rx },
 		func(s sample) num { return s.tx },
 		func(s sample) num { return s.rd },
 		func(s sample) num { return s.wr },
 	}
-	for i, dst := range []*[]num{&h.CPU, &h.RAM, &h.Rx, &h.Tx, &h.R, &h.W} {
+	for i, dst := range []*[]num{&h.CPU, &h.RAM, &h.Temp, &h.Rx, &h.Tx, &h.R, &h.W} {
 		buckets := make([]mean, n)
 		for _, s := range samples {
 			ms := s.t.UnixMilli()
@@ -191,7 +194,7 @@ func buildHistory(samples []sample, now time.Time) history {
 		out := make([]num, n)
 		for k, b := range buckets {
 			out[k] = b.value()
-			if i > 1 && out[k].ok() { // Byte-Raten brauchen keine Nachkommastellen
+			if i > 2 && out[k].ok() { // Byte-Raten brauchen keine Nachkommastellen
 				out[k] = num(math.Round(float64(out[k])))
 			}
 		}
@@ -216,73 +219,6 @@ func parseNum(s string) num {
 		return none
 	}
 	return num(f)
-}
-
-// cpuTimes liefert beschäftigte und gesamte CPU-Zeit seit dem Systemstart.
-func cpuTimes() (busy, total uint64, ok bool) {
-	line, _, _ := strings.Cut(readString("/proc/stat"), "\n")
-	f := strings.Fields(line)
-	if len(f) < 6 || f[0] != "cpu" {
-		return 0, 0, false
-	}
-	// guest und guest_nice stecken bereits in user und nice.
-	for i, s := range f[1:min(len(f), 9)] {
-		v, err := strconv.ParseUint(s, 10, 64)
-		if err != nil {
-			return 0, 0, false
-		}
-		total += v
-		if i != 3 && i != 4 { // idle, iowait
-			busy += v
-		}
-	}
-	return busy, total, true
-}
-
-func cpuTopology() (cores, threads num) {
-	dirs, _ := filepath.Glob("/sys/devices/system/cpu/cpu[0-9]*/topology")
-	if len(dirs) == 0 {
-		return none, none
-	}
-	seen := map[string]bool{}
-	for _, d := range dirs {
-		seen[readString(d+"/physical_package_id")+"/"+readString(d+"/core_id")] = true
-	}
-	return num(len(seen)), num(len(dirs))
-}
-
-// cpuGHz ist der aktuelle Takt, gemittelt über alle Threads.
-func cpuGHz() num {
-	var m mean
-	files, _ := filepath.Glob("/sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq")
-	for _, f := range files {
-		m.add(parseNum(readString(f)) / 1e6)
-	}
-	if m.n == 0 {
-		for _, line := range strings.Split(readString("/proc/cpuinfo"), "\n") {
-			if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == "cpu MHz" {
-				m.add(parseNum(v) / 1e3)
-			}
-		}
-	}
-	return m.value()
-}
-
-func memory() (used, total num) {
-	total, avail := none, none
-	for _, line := range strings.Split(readString("/proc/meminfo"), "\n") {
-		f := strings.Fields(line)
-		if len(f) < 2 {
-			continue
-		}
-		switch f[0] {
-		case "MemTotal:":
-			total = parseNum(f[1]) * 1024
-		case "MemAvailable:":
-			avail = parseNum(f[1]) * 1024
-		}
-	}
-	return total - avail, total
 }
 
 // tempSensors sucht den CPU-Sensor, ersatzweise einen Sensor des Mainboards.
@@ -1303,8 +1239,6 @@ type collector struct {
 	host     string
 	services []*service
 	usage    []*provider
-	cores    num
-	threads  num
 
 	json atomic.Pointer[[]byte]
 
@@ -1312,21 +1246,26 @@ type collector struct {
 	fs         []filesystem
 	procs      num
 	containers num
+	modules    []memModule
 }
 
 func newCollector(services []*service, usage []*provider) *collector {
 	c := &collector{services: services, usage: usage, procs: none, containers: none}
 	c.host, _ = os.Hostname()
-	c.cores, c.threads = cpuTopology()
 	return c
 }
 
 func (c *collector) runSlow(ctx context.Context) {
 	tick := time.NewTicker(slowEvery)
 	defer tick.Stop()
+	var modules []memModule
 	for {
 		fs, procs, containers := filesystems(), processCount(), containerCount()
+		if modules == nil { // beim Systemstart ist udev vielleicht noch nicht fertig
+			modules = parseModules(readString(udevDMI))
+		}
 		c.mu.Lock()
+		c.modules = modules
 		c.fs, c.procs, c.containers = fs, procs, containers
 		c.mu.Unlock()
 		select {
@@ -1341,7 +1280,8 @@ func (c *collector) run(ctx context.Context) {
 	var samples []sample
 	sensors := tempSensors()
 	last := time.Now()
-	busy, total, cpuOK := cpuTimes()
+	stat := parseStat(readString("/proc/stat"))
+	cpu := readTopology("")
 	netPrev, diskPrev := netCounters(), diskCounters()
 
 	// Raten brauchen zwei Messungen, die erste folgt deshalb sofort.
@@ -1356,18 +1296,27 @@ func (c *collector) run(ctx context.Context) {
 		}
 		now := time.Now()
 		s := sample{t: now, cpu: none, ram: none, temp: temperature(sensors)}
-		memUsed, memTotal := memory()
-		if memTotal > 0 {
-			s.ram = 100 * memUsed / memTotal
+		mem := parseMeminfo(readString("/proc/meminfo"))
+		if mem.Total > 0 {
+			s.ram = 100 * mem.Used / mem.Total
 		}
 		if !s.temp.ok() {
 			sensors = tempSensors()
 		}
-		b, t, ok := cpuTimes()
-		if ok && cpuOK && t > total && b >= busy {
-			s.cpu = num(100 * float64(b-busy) / float64(t-total))
+		statNow := parseStat(readString("/proc/stat"))
+		if !sameThreads(stat, statNow) { // Threads zu- oder abgeschaltet
+			cpu = readTopology("")
 		}
-		busy, total, cpuOK = b, t, ok
+		s.cpu = load(stat, statNow, allCPUs)
+		out := snapshot{Mem: mem}
+		ghz := clocks("")
+		out.HW = cpu.measure(stat, statNow, ghz)
+		var clock mean
+		for _, v := range ghz {
+			clock.add(v)
+		}
+		out.CPU.Cores, out.CPU.Threads, out.CPU.GHz = cpu.cores, cpu.threads, clock.value()
+		stat = statNow
 
 		seconds := now.Sub(last).Seconds()
 		netNow, diskNow := netCounters(), diskCounters()
@@ -1383,19 +1332,22 @@ func (c *collector) run(ctx context.Context) {
 			}
 		}
 		samples = append(kept, s)
-		c.publish(samples, now, memUsed, memTotal)
+		c.publish(out, samples, now)
 	}
 }
 
-func (c *collector) publish(samples []sample, now time.Time, memUsed, memTotal num) {
-	var out snapshot
+// publish ergänzt out um alles Übrige und legt es als JSON bereit.
+func (c *collector) publish(out snapshot, samples []sample, now time.Time) {
 	cur := samples[len(samples)-1]
 	out.Host = c.host
 
 	var cpu, temp mean
-	lo, hi := none, none
+	lo, hi, peak := none, none, none
 	for _, s := range samples {
 		cpu.add(s.cpu)
+		if s.cpu.ok() && (!peak.ok() || s.cpu > peak) {
+			peak = s.cpu
+		}
 		temp.add(s.temp)
 		if s.temp.ok() {
 			if !lo.ok() || s.temp < lo {
@@ -1406,9 +1358,7 @@ func (c *collector) publish(samples []sample, now time.Time, memUsed, memTotal n
 			}
 		}
 	}
-	out.CPU.Pct, out.CPU.Avg = cur.cpu, cpu.value()
-	out.CPU.Cores, out.CPU.Threads, out.CPU.GHz = c.cores, c.threads, cpuGHz()
-	out.Mem.Used, out.Mem.Total = memUsed, memTotal
+	out.CPU.Pct, out.CPU.Avg, out.CPU.Peak, out.CPU.Since = cur.cpu, cpu.value(), peak, samples[0].t.UnixMilli()
 	out.Temp.Now, out.Temp.Min, out.Temp.Avg, out.Temp.Max = cur.temp, lo, temp.value(), hi
 	out.Net.Rx, out.Net.Tx = cur.rx, cur.tx
 	out.IO.R, out.IO.W = cur.rd, cur.wr
@@ -1419,7 +1369,7 @@ func (c *collector) publish(samples []sample, now time.Time, memUsed, memTotal n
 		out.Load = []num{parseNum(f[0]), parseNum(f[1]), parseNum(f[2])}
 	}
 	c.mu.Lock()
-	out.FS, out.Procs, out.Containers = c.fs, c.procs, c.containers
+	out.FS, out.Procs, out.Containers, out.Modules = c.fs, c.procs, c.containers, c.modules
 	c.mu.Unlock()
 
 	out.History = buildHistory(samples, now)
@@ -1891,6 +1841,8 @@ const dotTails = `
 // In Seite, CSS und JavaScript steht dafür der Name als Platzhalter, etwa /*chip*/.
 const dotIcons = `
 chip ...#.#.#... ...#.#.#... ..#######.. ###.....### ..#.###.#.. ###.###.### ..#.###.#.. ###.....### ..#######.. ...#.#.#... ...#.#.#...
+cores ..#..#..#.. .#########. .#.......#. ##.....#.## .#...#.#.#. .#...#.#.#. ##.#.#.#.## .#.#.#.#.#. .#.......#. .#########. ..#..#..#..
+stack .....#..... ...##.##... .##.....##. #.........# .##.....##. #..##.##..# .##..#..##. #..##.##..# .##..#..##. ...##.##... .....#.....
 ram ........... ########### #.........# #.###.###.# #.###.###.# #.###.###.# #.........# #####.##### #.#.#.#.#.# #.#.#.#.#.# ...........
 disk ........... ..#######.. .#.......#. .#.......#. #.........# ########### #.........# #.#.#.....# #.........# ########### ...........
 temp ...###..... ...#.#.###. ...#.#..... ...#.#.##.. ...#.#..... ...###.###. ...###..... ..#####.... ..#####.... ..#####.... ...###.....
@@ -2193,12 +2145,26 @@ const pageHTML = `<!doctype html>
 </header>
 <nav data-t-label="views">
 <a href="#dashboard" data-t-tip="dashboard"><i class="ic" aria-hidden="true">/*gauge*/</i><span data-t="dashboard"></span></a>
+<a href="#system" data-t-tip="system"><i class="ic" aria-hidden="true">/*cores*/</i><span data-t="system"></span></a>
 <a href="#usage" data-t-tip="usage"><i class="ic" aria-hidden="true">/*usage*/</i><span data-t="usage"></span></a>
 <a href="#settings" data-t-tip="settings"><i class="ic" aria-hidden="true">/*gear*/</i><span data-t="settings"></span></a>
 </nav>
 <main id="main">
-<div class="head"><h1></h1><span id="host"></span><div class="scale" role="img" data-t-label="scale"><span></span><i></i><span></span></div></div>
+<div class="head"><h1></h1><span id="host"><span></span><span></span></span><div class="scale" role="img" data-t-label="scale"><span></span><i></i><span></span></div></div>
 <noscript>/*NOSCRIPT*/</noscript>
+<div class="row machine" id="system" hidden>
+<div class="col">
+<section class="card duo"><div class="gauge hero" id="sys-cpu"><canvas class="plot" aria-hidden="true"></canvas><h2><i class="ic" aria-hidden="true">/*chip*/</i><span data-t="cpu"></span></h2><p class="value">—</p><p class="sub"></p><p class="more"></p><p class="more last"></p></div><div class="spec" id="sys-spec"><p class="model own"></p><dl></dl></div></section>
+<section class="card" id="sys-cores"><div class="bar"><h2><i class="ic" aria-hidden="true">/*cores*/</i><span data-t="cores.title"></span></h2><p class="meta"></p></div><div class="groups"></div></section>
+<section class="card trend" id="sys-cputrend"><div class="bar"><h2><i class="ic" aria-hidden="true">/*chart*/</i><span data-t="trend.cpu"></span></h2><p class="meta"></p></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
+</div>
+<div class="col">
+<section class="card gauge hero" id="sys-ram"><canvas class="plot" aria-hidden="true"></canvas><h2><i class="ic" aria-hidden="true">/*ram*/</i><span data-t="ram"></span></h2><p class="value">—</p><p class="sub"></p><p class="more"></p><p class="more last"></p></section>
+<section class="card" id="sys-split"><div class="bar"><h2><i class="ic" aria-hidden="true">/*stack*/</i><span data-t="split"></span></h2><p class="meta"></p></div><div class="tube"><canvas class="plot" aria-hidden="true"></canvas></div><dl></dl><p class="swap"><span data-t="swap"></span><i class="pips"></i><span></span></p></section>
+<section class="card" id="sys-modules"><div class="bar"><h2><i class="ic" aria-hidden="true">/*ram*/</i><span data-t="modules"></span></h2><p class="meta"></p></div><div class="mods"></div><p></p><p class="more"></p></section>
+<section class="card trend" id="sys-ramtrend"><div class="bar"><h2><i class="ic" aria-hidden="true">/*chart*/</i><span data-t="trend.ram"></span></h2></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
+</div>
+</div>
 <div class="row usage" id="usage" hidden></div>
 <div id="settings" hidden>
 <section class="card looks"><h2 data-t="look"></h2><p class="hint" data-t="look.hint"></p>
@@ -2225,7 +2191,7 @@ const pageHTML = `<!doctype html>
 </div>
 <div class="row bottom" id="bottom">
 <section class="card" id="storage"><h2><i class="ic" aria-hidden="true">/*storage*/</i><span data-t="storage"></span></h2><div class="fslist"></div></section>
-<section class="card" id="system"><h2><i class="ic" aria-hidden="true">/*server*/</i><span data-t="system"></span></h2>
+<section class="card" id="server"><h2><i class="ic" aria-hidden="true">/*server*/</i><span data-t="server"></span></h2>
 <dl><div><dt data-t="uptime"></dt><dd id="uptime">—</dd></div><div><dt data-t="load"></dt><dd id="load">—</dd></div><div><dt data-t="procs"></dt><dd id="procs">—</dd></div><div><dt data-t="containers"></dt><dd id="containers">—</dd></div></dl></section>
 <div class="services" id="services"></div>
 </div>
@@ -2318,7 +2284,7 @@ h2{position:absolute;left:14px;top:12px;display:flex;gap:calc(3*var(--p))}
 .bar{display:flex;flex-wrap:wrap;justify-content:space-between;gap:calc(2*var(--p)) 14px;padding:12px 14px 0}
 .bar h2{position:static}
 :lang(zh) .gauge h2,:lang(ja) .gauge h2{top:9px}
-#network{--c:var(--s0)}#diskio{--c:var(--s2)}#system{--c:var(--system)}
+#network{--c:var(--s0)}#diskio{--c:var(--s2)}#server{--c:var(--system)}
 .meta{display:flex;gap:calc(8*var(--p));color:var(--muted);white-space:nowrap}
 .meta>span:empty{display:none}
 /* Netzwerk und Disk-I/O: Der Abstand unter der Kopfzeile ist die Höhe der Kurven. Sie
@@ -2423,6 +2389,59 @@ h3{font-size:inherit;font-weight:400;color:var(--accent)}
 .renew .when{margin-left:0}
 .renew .led{background:var(--c)}
 
+/* System: links die CPU, rechts das RAM. Bei sehr vielen Kernen (.lots) und unter
+   1280 px stehen beide untereinander. */
+.machine{flex:1 0 auto;max-height:max(1000px,min-content);grid-template-columns:minmax(0,888fr) minmax(444px,444fr)}
+.col{display:flex;flex-direction:column;gap:12px;min-width:0}
+.col>.card{flex:none}
+.col>.trend{flex:1 0 199px}
+.col>#sys-split,.col>#sys-modules{flex:.3 0 auto}
+.col>#sys-ramtrend{flex-basis:161px}
+.lots{max-height:none;grid-template-columns:minmax(0,1fr)}
+.lots .col+.col{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.machine .card{--c:var(--accent)}
+.gauge.hero{position:relative;padding-top:102px;padding-bottom:4px}
+.gauge.hero .more{margin-top:0}
+.duo{display:grid;grid-template-columns:minmax(0,328fr) minmax(0,560fr)}
+.spec{position:relative;min-width:0;padding:12px 14px 8px 18px}
+.spec::before{content:"";position:absolute;left:0;top:16px;bottom:14px;width:3px;background:radial-gradient(circle,var(--free) 1px,transparent 1.4px) 0 -2px/3px 6px}
+.spec .model{font-size:calc(10*var(--big));white-space:nowrap}
+.spec .model.long{font-size:inherit;line-height:1.1;white-space:normal;overflow-wrap:anywhere}
+.machine dl{height:auto;padding:0}
+.spec dl{margin-top:14px;grid-template-columns:repeat(auto-fit,minmax(max(calc(52*var(--p)),22%),1fr));gap:10px 8px}
+.spec dd{margin-top:0;white-space:normal}
+#sys-cores .meta{display:block;white-space:normal}
+.groups{padding:6px 6px 8px}
+.group+.group{margin-top:8px}
+.group>p{padding:0 8px calc(2*var(--p));color:var(--muted)}
+.group b{margin-right:calc(5*var(--p));color:var(--accent)}
+.grid{display:grid;row-gap:6px}
+.core{position:relative;min-width:0;color:var(--muted);text-align:center;white-space:nowrap}
+.core:not(.first)::before{content:"";position:absolute;left:-1.5px;top:0;bottom:4px;width:3px;background:radial-gradient(circle,var(--free) 1px,transparent 1.4px) 0 0/3px 6px}
+.core{--in:8px}
+.core .top{display:flex;justify-content:space-between;padding:0 var(--in)}
+.core .top :first-child,.core .loads{color:var(--text)}
+.pit{position:relative}
+.loads{display:flex;justify-content:center}
+#sys-split{display:flex;flex-direction:column;justify-content:space-between}
+.tube{flex:none;position:relative;height:32px;margin:12px 14px 0}
+#sys-split dl{padding:calc(6*var(--p)) 14px calc(5*var(--p));grid-template-columns:repeat(2,minmax(0,1fr));gap:calc(1*var(--p)) 24px}
+#sys-split.single dl{grid-template-columns:minmax(0,1fr)}
+#sys-split dl>div{display:flex;align-items:center;gap:6px;white-space:nowrap}
+#sys-split dd{margin:0 0 0 auto}
+#sys-split .led{background:var(--c)}
+.swap{position:relative;display:flex;align-items:center;gap:14px;margin:0 14px;padding:12px 0;white-space:nowrap}
+.swap::before{content:"";position:absolute;inset:0 0 auto;height:3px;background:radial-gradient(circle,var(--free) 1px,transparent 1.4px) -2px 0/6px 3px}
+.swap .pips{display:block}
+.swap :first-child{color:var(--muted)}
+.swap :last-child{margin-left:auto}
+#sys-modules{display:flex;flex-direction:column;padding-bottom:10px}
+#sys-modules>p{padding:0 14px}
+#sys-modules .more{color:var(--muted)}
+.mods{flex:1;align-content:center;display:grid;gap:8px 0;padding:12px 8px 8px 14px;color:var(--muted);text-align:center}
+.mod{min-width:0}
+.mod p{white-space:nowrap}
+
 /* Settings */
 #settings .card{flex:none;padding:19px 20px}
 #settings h2{position:static;float:left;font-size:calc(10*var(--big))}
@@ -2456,6 +2475,10 @@ footer a{color:inherit;text-underline-offset:calc(3*var(--p))}
 @media (min-width:1100px) and (max-width:1279px){
 .usage{--pad:14px}
 }
+@media (max-width:1279px){
+.machine{max-height:none;grid-template-columns:minmax(0,1fr)}
+.col+.col{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 @media (max-width:1099px){
 body{padding-left:56px}
 header{margin-left:-56px}
@@ -2479,6 +2502,9 @@ main{min-height:0;padding:0 12px 12px}
 .pips{display:none}
 .usage{--pad:14px;flex:none;max-height:none;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none}
 .wins,.sums{column-gap:28px}
+.machine{flex:none}
+.col>.trend{flex-basis:230px;min-height:230px}
+.col>#sys-ramtrend{min-height:180px}
 .wide .win+.win::before,.sum+.sum::before{left:-15px}
 .win{padding:14px 0}
 .note{padding-top:14px}
@@ -2494,13 +2520,13 @@ header{position:relative;padding-left:48px;margin-left:0}
 .logo{left:12px;top:14px;width:28px;height:28px}
 .conn{position:absolute;right:12px;top:0;height:56px}
 .demo .conn{top:14px;height:28px}
-nav{position:static;width:auto;min-height:62px;margin:0 12px;padding:3px;display:grid;grid-template-columns:repeat(3,auto);align-items:stretch;gap:0;border-radius:12px;box-shadow:var(--shadow)}
+nav{position:static;width:auto;min-height:62px;margin:0 12px;padding:3px;display:grid;grid-template-columns:repeat(4,auto);align-items:stretch;gap:0;border-radius:12px;box-shadow:var(--shadow)}
 nav a{width:auto;height:auto;min-height:56px;padding:0 4px;text-align:center;align-content:center;gap:calc(2*var(--p));border-radius:9px}
-nav span{position:static;width:auto;height:auto;clip-path:none}
+nav:not(.tight) span,nav [aria-current] span{position:static;width:auto;height:auto;clip-path:none}
 h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 main{gap:10px}
 .head{min-height:34px;margin-bottom:-10px}
-#host:not(:empty){padding:6px 0}
+#host.full{padding:6px 0}
 [data-view=settings] .head{min-height:12px}
 .demo [data-view=settings] .head{margin-bottom:0}
 .scale{display:none}
@@ -2511,6 +2537,16 @@ main{gap:10px}
 .bottom,.bottom.many,.bottom.none,.bottom.broad{grid-template-columns:minmax(0,1fr);grid-template-rows:auto}
 .bottom .services{grid-template-columns:minmax(0,1fr);grid-auto-rows:minmax(78px,auto)}
 .gauge{padding-top:100px;padding-right:8px}
+.col,.col+.col{display:flex;gap:10px}
+.duo{grid-template-columns:minmax(0,1fr)}
+.gauge.hero{padding-top:101px;padding-bottom:10px}
+.spec{padding:14px 14px 12px}
+.spec::before{inset:0 14px auto;width:auto;height:3px;background-position:-2px 0;background-size:6px 3px}
+.spec dl{margin-top:10px;grid-template-columns:repeat(2,minmax(0,1fr));gap:calc(5*var(--p)) 14px}
+.groups{padding:8px 6px}
+.grid{row-gap:10px}
+.core{--in:6px}
+#sys-split dl{column-gap:14px}
 .fslist{grid-template-rows:auto 96px auto}
 .lines .fs{grid-template-columns:minmax(0,calc(80*var(--p))) minmax(56px,1fr) 58px}
 dl{grid-template-columns:1fr 1fr;row-gap:8px;padding-bottom:12px}
@@ -2546,6 +2582,14 @@ footer{margin-top:30px}
 @media (max-width:359px){
 .gauge{padding-left:10px}
 .gauge h2,.gauge .value{left:10px}
+.machine .bar{padding:12px 10px 0}
+.spec{padding-left:10px;padding-right:10px}
+.core{--in:4px}
+.groups{padding:8px 3px}
+.tube,.swap{margin-left:10px;margin-right:10px}
+#sys-split dl{padding-left:10px;padding-right:10px}
+#sys-modules>p{padding:0 10px}
+.mods{padding-left:10px;padding-right:4px}
 .logo{left:8px}
 header{padding-left:40px}
 .conn{right:8px}
@@ -2818,6 +2862,14 @@ const scriptJS = `
     var brand = document.querySelector('.brand'), conn = $('conn'), phone = mode() === 'm';
     var max = (phone ? conn.offsetLeft - 6 : innerWidth - conn.offsetWidth - 40) - brand.offsetLeft;
     dots(brand, 'LilDashBoard', phone ? 1.5 : 3, max, 1);
+    // Passen auf dem Handy nicht alle vier Namen in die Leiste, bleibt nur der aktuelle.
+    var nav = document.querySelector('nav'), key = [phone, innerWidth, P, lang, fontsReady, data && !!data.usage].join();
+    if (nav.fitKey === key) return;
+    nav.fitKey = key;
+    nav.classList.remove('tight');
+    nav.classList.toggle('tight', phone && Array.from(nav.children).some(function (a) {
+      return a.lastChild.offsetWidth > a.clientWidth - P;
+    }));
   }
 
   // ---- Zeichenfläche
@@ -2916,18 +2968,21 @@ const scriptJS = `
   // Die Zahl bekommt den Platz links vom Ring abzüglich GAP. Alle vier richten
   // sich nach "48°C", nur eine breitere wie "100%" wird für sich allein kleiner.
   var GAP = 14, MIDDLE = 61; // MIDDLE ist die gemeinsame Mittelachse von Zahl und Ring
-  function gauge(id, share, value, sub, more) {
+  // Mit last ist es die große Fassung der Ansicht "System" mit drei Zeilen darunter.
+  function gauge(id, share, value, sub, more, last) {
     var card = $(id), color = has(share) ? heat(share) : C.free, tiny = innerWidth < 360, dpr = devicePixelRatio || 1;
     card.style.setProperty('--c', color);
-    var place = ringPlace(card.clientWidth), node = card.querySelector('.value');
-    dots(node, value, mode() !== 'm' ? 3 : tiny ? 1.5 : 2, place.left - GAP - node.offsetLeft, tiny ? 2 : 0, '48°C');
-    node.style.top = Math.round((MIDDLE - node.offsetHeight / 2) * dpr) / dpr + 'px';
+    var hero = last !== undefined, middle = !hero ? MIDDLE : mode() === 'm' ? 68 : 66, drop = hero && mode() !== 'm' ? 20 : 0;
+    var place = ringPlace(card.clientWidth, hero), node = card.querySelector('.value');
+    dots(node, value, mode() !== 'm' ? 3 : tiny ? 1.5 : 2, place.left - GAP - node.offsetLeft, tiny ? 2 : 0, hero ? '100%' : '48°C');
+    node.style.top = Math.round((middle - node.offsetHeight / 2) * dpr) / dpr + 'px';
     setText(card.querySelector('.sub'), sub);
     setText(card.querySelector('.more'), more);
+    if (hero) setText(card.querySelector('.last'), last);
     var n = 34, on = lit(share, n);
     paint(card.querySelector('.plot'), [on, color].join(), function (pen, w) {
-      var at = ringPlace(w);
-      ring(pen, at.cx, MIDDLE - 5.5 * at.s, at.s, n, on, color, 1);
+      var at = ringPlace(w, hero);
+      ring(pen, at.cx, middle + drop - 5.5 * at.s, at.s, n, on, color, 1);
     });
   }
   // Zahl der farbigen von n Punkten: mindestens einer, voll erst bei 100 %.
@@ -2936,7 +2991,9 @@ const scriptJS = `
     return share >= 1 ? n : Math.max(1, Math.min(n - 1, Math.round(share * n)));
   }
   // Größe und Lage des Rings in einer Karte der Breite w, left ist seine linke Kante.
-  function ringPlace(w) {
+  function ringPlace(w, hero) {
+    var big = Math.min(mode() === 'm' ? 1 : 1.2, w / 270);
+    if (hero) return { s: big, cx: w - 14 - 57 * big, left: w - 15 - 114 * big };
     var s = Math.min(1, w / (w < 260 ? 345 : 300)), cx = w - 9 - 57 * s;
     return { s: s, cx: cx, left: cx - 57 * s - 1 };
   }
@@ -3033,6 +3090,27 @@ const scriptJS = `
     pen.flush();
   }
 
+  // Kapseln mit dem aktuellen Wert über dem Ende der Kurven. Jede ist [Spalten, Lage,
+  // Name, Wert, Abstand, Punktgröße, Text], die hintere zuerst.
+  function flags(pen, head, list) {
+    var ends = [], r = 5.5 * P + 2;
+    list.forEach(function (p) {
+      var end = p[0][p[0].length - 1];
+      if (end === null || !has(p[3])) return;
+      var x = p[1].x + (p[0].length - 1) * p[1].pitch, y = p[1].base - clamp(end / 100) * p[1].tall, up = Math.max(head + r + 2, y - p[4]);
+      // Liegen beide Kapseln auf einer Höhe, rückt die vordere nach unten.
+      if (ends.length && Math.abs(up - ends[0]) < 2 * r + 3) up = ends[0] + 2 * r + 4;
+      ends.push(up);
+      for (var q = Math.min(y, up); q < Math.max(y, up); q += 4) pen.dot(x, q, 0.9, heat(p[3] / 100));
+      pen.dot(x, y, p[5] + 0.4, heat(end / 100));
+      pen.dot(x, up, 10, heat(p[3] / 100), 0.35);
+      pen.flush();
+      pen.dot(x, up, 6, heat(p[3] / 100));
+      pen.flush();
+      pen.pill(x - 14, up, p[2] + ' ' + p[6], heat(p[3] / 100), r);
+    });
+  }
+
   function drawHistory(d) {
     var h = d.history, card = $('history'), cv = card.querySelector('.plot'), m = mode();
     card.style.setProperty('--c', has(d.cpu.pct) ? heat(d.cpu.pct / 100) : C.free);
@@ -3099,21 +3177,7 @@ const scriptJS = `
       timeAxis(pen, h, f.x - 13, w - f.end + 13, ht - (phone ? 13 : 19), phone ? 3 : 5);
 
       if (!phone) {
-        var ends = [], r = 5.5 * P + 2;
-        [[ram, back, t('ram'), ramNow, 30, 2.8], [cpu, front, t('cpu'), d.cpu.pct, 52, 5]].forEach(function (p) {
-          if (p[0][n - 1] === null || !has(p[3])) return;
-          var x = p[1].x + (n - 1) * p[1].pitch, y = p[1].base - clamp(p[0][n - 1] / 100) * p[1].tall, up = Math.max(head + r + 2, y - p[4]);
-          // Liegen beide Kapseln auf einer Höhe, rückt die der CPU nach unten.
-          if (ends.length && Math.abs(up - ends[0]) < 2 * r + 3) up = ends[0] + 2 * r + 4;
-          ends.push(up);
-          for (var q = Math.min(y, up); q < Math.max(y, up); q += 4) pen.dot(x, q, 0.9, heat(p[3] / 100));
-          pen.dot(x, y, p[5] + 0.4, heat(p[0][n - 1] / 100));
-          pen.dot(x, up, 10, heat(p[3] / 100), 0.35);
-          pen.flush();
-          pen.dot(x, up, 6, heat(p[3] / 100));
-          pen.flush();
-          pen.pill(x - 14, up, p[2] + ' ' + pct(p[3]), heat(p[3] / 100), r);
-        });
+        flags(pen, head, [[ram, back, t('ram'), ramNow, 30, 2.8, pct(ramNow)], [cpu, front, t('cpu'), d.cpu.pct, 52, 5, pct(d.cpu.pct)]]);
       }
       cv.plot = {
         x0: front.x, pitch: front.pitch, n: n, top: front.base - front.tall, base: front.base + 12, time: timeOf(h, n),
@@ -3330,7 +3394,7 @@ const scriptJS = `
     pen.flush();
   }
 
-  function drawSystem(d) {
+  function drawServer(d) {
     var up = d.uptime, two = function (v) { return String(v).padStart(2, '0'); };
     function value(id, text) {
       var node = $(id);
@@ -3345,6 +3409,374 @@ const scriptJS = `
     }
     value('procs', has(d.procs) ? String(d.procs) : '—');
     value('containers', has(d.containers) ? String(d.containers) : '—');
+  }
+
+  // ---- System: CPU, Kerne und RAM genauer
+
+  function sum(list) { return list.reduce(function (a, b) { return a + b; }, 0); }
+  function known(list) { return list.filter(has); }
+  // Werte ohne Wiederholung und ohne leere, verbunden zu einem Text.
+  function distinct(list, glue) {
+    return list.filter(function (v, i) { return v && list.indexOf(v) === i; }).join(glue);
+  }
+  // Höchstens drei Ziffern, aus 1014 MiB wird 0,99 GiB. Darauf ist die Legende ausgelegt.
+  function size(v) {
+    for (var i = 0, n = v; n >= 1000 && i < 5; i++) n /= 1024;
+    return !has(v) ? '—' : joined(i && n < 1 ? dec(n, 2) + ' ' + unit(i) : bytes(v).join(' '));
+  }
+  function ghz(v, digits) { return has(v) ? joined(fixed(v, digits) + ' GHz') : '—'; }
+  function degrees(v, short) { return has(v) ? Math.round(v) + (short ? '°' : '°C') : '—'; }
+  function warmth(v) { return has(v) ? heat(v / 100) : C.free; }
+  // Beschriftung und Wert je Zeile, angelegt nur einmal. rows sind [Name, Wert, Farbe].
+  function facts(dl, rows) {
+    while (dl.children.length < rows.length) {
+      var row = el('div');
+      row.append(el('dt'), el('dd'));
+      dl.append(row);
+    }
+    rows.forEach(function (r, i) {
+      var row = dl.children[i];
+      setText(row.children[0], r[0]);
+      setText(row.children[1], r[1]);
+      row.children[1].style.color = r[2] || '';
+    });
+  }
+
+  function drawMachine(d) {
+    var hw = d.hw, m = d.mem, share = has(m.used) && m.total ? m.used / m.total : null;
+    var groups = hw.groups || [], many = sum(groups.map(function (g) { return g.cores.length; }));
+    $('system').classList.toggle('lots', many > 32 && mode() === 'd');
+
+    gauge('sys-cpu', has(d.cpu.pct) ? d.cpu.pct / 100 : null, percent(d.cpu.pct), t('load.total'),
+      items(t('avg') + ' ' + percent(d.cpu.avg), t('max') + ' ' + percent(d.cpu.peak)), t('since', { time: clock(d.cpu.since) }));
+    var model = $('sys-spec').firstChild;
+    setText(model, (hw.sockets > 1 ? hw.sockets + ' × ' : '') + (hw.model || '—'));
+    model.classList.remove('long');
+    model.classList.toggle('long', model.scrollWidth > model.clientWidth);
+    facts($('sys-spec').lastChild, [
+      [t('cores.title'), items(has(d.cpu.cores) ? String(d.cpu.cores) : '—', t('threads', { n: has(d.cpu.threads) ? d.cpu.threads : '—' }))],
+      [t('layout'), groups.length && groups[0].kind ? groups.map(function (g) {
+        return joined(g.cores.length + ' ' + g.kind.replace(/^(Cortex|Neoverse)-/, ''));
+      }).join(' + ') : hw.uniform ? t('layout.same') : '—'],
+      [t('clock'), ghz(d.cpu.ghz, 2)], [t('clock.max'), ghz(hw.max, 1)],
+      [t('temp'), degrees(d.temp.now), has(d.temp.now) ? warmth(d.temp.now) : ''],
+      ['L1', size(hw.l1)], ['L2', size(hw.l2)], ['L3', size(hw.l3)]
+    ]);
+    drawCores(d, groups, many);
+
+    gauge('sys-ram', share, percent(share === null ? null : share * 100), t('mem.used', { size: size(m.used) }),
+      t('of', { total: size(m.total) }), t('mem.avail', { size: size(m.avail) }));
+    drawSplit(m);
+    drawModules(d.modules || []);
+
+    var h = d.history, warm = has(d.temp.now) || known(h.temp).length > 0;
+    setText($('sys-cputrend').querySelector('.meta'), warm ? t('trend.layers') : items(t('load.now'), t('temp') + ' —'));
+    trend('sys-cputrend', h, { name: t('load.now'), vals: h.cpu, now: d.cpu.pct, text: percent(d.cpu.pct), say: function (v) { return pct(v, 1); } },
+      warm ? { name: t('temp'), vals: h.temp, now: d.temp.now, text: degrees(d.temp.now), say: function (v) { return has(v) ? dec(v, 1) + ' °C' : '—'; } } : null);
+    trend('sys-ramtrend', h, { name: t('ram'), vals: h.ram, now: share === null ? null : share * 100, text: percent(share === null ? null : share * 100), say: function (v) { return pct(v, 1); } }, null);
+  }
+
+  // Jeder Kern ist ein Feld: Säulen sind seine Threads, der Sockel ist seine Temperatur.
+  // Wie viele Felder in einer Zeile stehen, richtet sich nach Kernen und Breite.
+  var coreKey = '';
+  function drawCores(d, groups, many) {
+    var card = $('sys-cores'), box = card.querySelector('.groups'), m = mode(), S = m === 'm' ? 4 : m === 'd' && many > 32 ? 12 : 8;
+    card.style.setProperty('--c', has(d.cpu.pct) ? heat(d.cpu.pct / 100) : C.free);
+    setText(card.querySelector('.meta'), items(t('hint.thread'), t('hint.temp')));
+    var key = JSON.stringify(groups.map(function (g) { return [g.kind].concat(g.cores.map(function (c) { return c.threads.length; })); }));
+    if (key !== coreKey) {
+      coreKey = key;
+      endHover();
+      box.replaceChildren.apply(box, groups.map(function (g) {
+        var group = el('div', 'group'), head = el('p'), grid = el('div', 'grid');
+        head.append(el('b'), el('span'));
+        g.cores.forEach(function (c) {
+          var cell = el('div', 'core'), top = el('p', 'top'), pit = el('div', 'pit'), loads = el('p', 'loads');
+          top.append(el('span'), el('span'));
+          c.threads.forEach(function () { loads.append(el('span')); });
+          cell.cv = el('canvas', 'plot');
+          cell.cv.setAttribute('aria-hidden', 'true');
+          bindHover(cell.cv);
+          watcher.observe(cell.cv);
+          pit.append(cell.cv);
+          cell.append(top, pit, loads, el('p'));
+          grid.append(cell);
+        });
+        group.append(head, grid);
+        return group;
+      }));
+    }
+    var plans = groups.map(function (g) {
+      var n = g.cores.length, most = Math.max.apply(null, g.cores.map(function (c) { return c.threads.length; }));
+      // Bei Hybrid-CPUs und wenigen Kernen bekommt jeder Thread ein Feld, sonst jeder Kern.
+      var span = n <= 4 && !g.kind ? S / 4 : (n <= 8 && m !== 'm') || g.kind ? Math.min(most, S / 2) : 1;
+      var rows = Math.ceil(n / Math.floor(S / span));
+      return { most: most, rows: rows, per: Math.ceil(n / rows) };
+    });
+    var single = sum(plans.map(function (p) { return p.rows; })) === 1, tall = m === 'm' ? (single ? 66 : 46) : single ? 118 : 50, count = 0;
+    groups.forEach(function (g, i) {
+      var p = plans[i], group = box.children[i], grid = group.lastChild, letters = /^(P|E|LP)$/.test(g.kind);
+      var threads = sum(g.cores.map(function (c) { return c.threads.length; }));
+      group.firstChild.firstChild.hidden = !g.kind;
+      setText(group.firstChild.firstChild, letters ? t('kind', { kind: g.kind }) : g.kind);
+      setText(group.firstChild.lastChild, items(has(d.cpu.cores) ? t('cores', { n: g.cores.length }) : t('cores', { n: '—' }),
+        t(m === 'm' ? 'threads' : 'threads.long', { n: threads }), has(g.max) ? t('clock.upto', { ghz: ghz(g.max, 1) }) : t('clock') + ' —'));
+      grid.style.gridTemplateColumns = 'repeat(' + p.per + ',minmax(0,1fr))';
+      var w = grid.clientWidth / p.per, names = g.cores.map(function (c, k) {
+        count++;
+        return has(d.cpu.cores) ? (letters ? g.kind + (k + 1) : 'C' + count) : 'T' + c.threads[0].id;
+      });
+      var short = w < 24 + (5 * names[names.length - 1].length + 27) * P;
+      g.cores.forEach(function (c, k) { drawCore(grid.children[k], c, names[k], w, tall, short, k % p.per === 0); });
+    });
+  }
+  function drawCore(cell, c, name, w, tall, short, first) {
+    var T = c.threads.length, single = tall > 100, slot = Math.min(single ? 124 : 92, 0.94 * w / T), rx = T > 1 ? Math.min(single ? 34 : 20, slot * 0.31) : Math.min(single ? 34 : 20, w * 0.2);
+    var loads = c.threads.map(function (th) { return th.load; }), top = cell.children[0], pit = cell.children[1], row = cell.children[2];
+    cell.classList.toggle('first', first);
+    cell.now = c;
+    setText(top.children[0], name);
+    setText(top.children[1], degrees(c.temp, short));
+    top.children[1].style.color = has(c.temp) ? warmth(c.temp) : '';
+    // Haben nicht alle Threads Platz für "100%", steht dort das Mittel des Kerns.
+    var each = T === 1 || slot >= 21 * P, mean = known(loads).length ? sum(known(loads)) / known(loads).length : null;
+    loads.forEach(function (v, i) {
+      row.children[i].hidden = !each && i > 0;
+      row.children[i].style.width = each && T > 1 ? slot + 'px' : '';
+      setText(row.children[i], percent(each ? v : mean));
+    });
+    setText(cell.lastChild, ghz(known(c.threads.map(function (th) { return th.ghz; })).reduce(function (a, b) { return a === null || b > a ? b : a; }, null), 1));
+    pit.style.height = tall + 26 + 'px';
+    paint(cell.cv, [loads.map(function (v) { return has(v) ? Math.round(v) : '-'; }), has(c.temp) ? Math.round(c.temp) : '-', tall].join(), function (pen, w) {
+      var mid = w / 2, base = tall + 7, x0 = mid - (T - 1) / 2 * slot;
+      plate(pen, mid, base, Math.min(w / 2 - (w < 84 ? 5 : 8), T > 1 ? (T - 1) / 2 * slot + rx + 10 : rx + 15), c.temp);
+      loads.forEach(function (v, i) { pillar(pen, x0 + i * slot, base, rx, tall, v); });
+      cell.cv.plot = {
+        x0: x0, pitch: slot, n: T, top: 2, base: base,
+        time: function () { return items(name, t('temp') + ' ' + degrees(cell.now.temp)); },
+        rows: function (k) {
+          var th = cell.now.threads[k];
+          return [[has(th.load) ? heat(th.load / 100) : C.free, pct(th.load, 1), t('thread', { n: th.id })], ['transparent', ghz(th.ghz, 2), t('clock')]];
+        }
+      };
+    });
+  }
+  function around(n, cx, cy, rx, ry, fn) {
+    for (var i = 0; i < n; i++) {
+      var a = 2 * Math.PI * i / n;
+      fn(cx + rx * Math.cos(a), cy + ry * Math.sin(a), (1 + Math.sin(a)) / 2);
+    }
+  }
+  function plate(pen, cx, cy, rx, temp) {
+    var color = warmth(temp), ry = Math.max(8, Math.min(14, rx * 0.2)), n = Math.round(rx * 0.62);
+    [2, 1, 0].forEach(function (layer) {
+      around(n, cx, cy, rx, ry, function (x, y, d) { pen.dot(x, y + layer * 3.6, 0.7 + 1.5 * d, color, [1, 0.6, 0.3][layer] * (0.45 + 0.55 * d)); });
+      pen.flush();
+    });
+    around(Math.round(n * 0.8), cx, cy, rx * 0.8, ry * 0.72, function (x, y) { pen.dot(x, y, 0.65, color, 0.7); });
+    pen.flush();
+  }
+  function pillar(pen, cx, bottom, rx, tall, load) {
+    var ry = Math.max(3, rx * 0.27), n = rx < 13 ? 14 : rx > 24 ? 28 : 18, z = rx > 24 ? 1.3 : 1, rows = Math.round(tall / 5.2), step = tall / rows;
+    var share = has(load) ? clamp(load / 100) : 0, color = heat(share), level = bottom - share * tall;
+    function wall(front) {
+      for (var j = 0; j <= rows; j++) {
+        var full = share > 0 && j <= share * rows + 0.001;
+        around(n, cx, bottom - j * step, rx, ry, function (x, y, d) {
+          if ((d >= 0.499) !== front) return;
+          if (full) pen.dot(x, y, z * (0.7 + 1.1 * d), color, front ? Math.min(1, 0.55 + 0.5 * d) : 0.4);
+          else pen.dot(x, y, 0.55 + 0.5 * d, C.free, front ? 0.5 + 0.5 * d : 0.6);
+        });
+      }
+      pen.flush();
+    }
+    wall(false);
+    if (share > 0) {
+      [[n + 4, 0.84], [Math.round(n * 0.7), 0.5]].forEach(function (r) {
+        around(r[0], cx, level, rx * r[1], ry * r[1], function (x, y) { pen.dot(x, y, 1.05, color); });
+      });
+      pen.dot(cx, level, 1.1, color);
+      pen.flush();
+    }
+    wall(true);
+  }
+
+  // Verlauf einer Größe als Punktgelände, dahinter wahlweise eine zweite. Deren Achse
+  // steht rechts außerhalb beider Kurven, damit keine Kurve sie überdecken kann.
+  // front und back sind {name, vals, now, text, say}.
+  function trend(id, h, front, back) {
+    var card = $(id), cv = card.querySelector('.plot'), head = headOf(card), phone = mode() === 'm';
+    card.style.setProperty('--c', has(front.now) ? heat(front.now / 100) : C.free);
+    cv.setAttribute('aria-label', [card.querySelector('h2 span').textContent, front.name + ' ' + front.text].concat(back ? back.name + ' ' + back.text : []).join(', '));
+    paint(cv, [h.now, head, !!back], function (pen, w, ht) {
+      var slim = phone || w < 500, shift = back ? (slim ? 21 : 56) : slim ? 14 : 40, i, j, x;
+      var x0 = slim ? pen.width('100%') + 26 : 79, end = slim ? 25 : back ? 70 : 55, base = ht - (slim ? 45 : 52), top = head + (slim ? 22 : 26);
+      var n = Math.round((w - x0 - end) / (slim ? 7 : 9.5)) + 1, gap = back ? Math.min(74, (base - top) * 0.36) : 0;
+      var a = columns(h, front.vals, n), b = back && columns(h, back.vals, n);
+      var f = { x: x0, pitch: (w - x0 - end) / (n - 1), base: base, tall: base - top - gap, row: slim ? 6 : 7, min: 0.6, max: slim ? 2 : 2.5, crest: slim ? 2.6 : 3.1, glow: [] };
+      if (back) {
+        var g = { x: x0 + shift, pitch: (w - x0 - end - 2 * shift) / (n - 1), base: base - Math.min(gap, 60), row: slim ? 4.2 : 4.9, min: 0.4, max: 1.35, crest: slim ? 1.6 : 1.8, glow: [] };
+        g.tall = g.base - top;
+        if (!slim) {
+          for (i = 0; i <= 16; i++) pen.dot(w - end + 16, g.base - g.tall * i / 16, 0.75, heat(i / 16), 0.9);
+          [0, 0.5, 1].forEach(function (s) {
+            for (x = g.x; x < w - end + 10; x += 8) pen.dot(x, g.base - g.tall * s, 0.6, C.free, 0.7);
+            if (s !== 0.5 || g.tall > 22 * P) pen.text(w - end + 23, g.base - g.tall * s, s * 100 + '°', 'left');
+          });
+          pen.flush();
+        }
+        terrain(pen, b, g);
+        pen.flush();
+        halo(pen, g.glow, 3.6);
+      }
+      var rows = slim ? 7 : 9, count = Math.round((w - x0 - end + 26) / (slim ? 7.5 : 17));
+      for (i = rows - 1; i >= 0; i--) {
+        var inset = i * shift / 8, left = x0 - 13 + inset, right = w - end + 13 - inset;
+        for (j = 0; j <= count; j++) pen.dot(left + (right - left) * j / count, base + (slim ? 13 : 17) - i * (slim ? 7 : 8.5), (slim ? 2 : 2.4) - i * 0.17, C.free, 1 - i * 0.07);
+      }
+      pen.flush();
+      terrain(pen, a, f);
+      pen.flush();
+      halo(pen, f.glow, 2 * f.crest);
+      for (x = x0, i = 0; x <= w - end + 1; x += 11, i++) {
+        var v = a[Math.min(n - 1, Math.round((x - x0) / f.pitch))];
+        if (v === null) continue;
+        v = clamp(v / 100);
+        if (i % 2) pen.dot(x, base + 10 - 20 * v, slim ? 4.4 : 5, heat(v * 0.4), 0.2);
+        else pen.dot(x, base + 7 - 0.4 * f.tall * v, slim ? 2.8 : 3.5, heat(v * 0.6), 0.4);
+      }
+      pen.flush();
+      for (i = 0; i <= 16; i++) pen.dot(x0 - 9, base - f.tall * i / 16, slim ? 1 : 1.3, heat(i / 16));
+      [0, 0.5, 1].forEach(function (s) {
+        if (s !== 0.5 || f.tall > 22 * P) pen.text(x0 - 15, base - f.tall * s, s * 100 + '%', 'right');
+      });
+      timeAxis(pen, h, x0 - 13, w - end + 13, ht - (slim ? 12 : 16), slim ? 3 : 5);
+      var ends = [[a, f, front.name, front.now, 26, 4.6, front.text]];
+      if (back) ends.unshift([b, g, back.name, back.now, 24, 2.4, back.text]);
+      if (!phone) flags(pen, head, ends);
+      else {
+        ends.forEach(function (e) {
+          var v = e[0][n - 1], at = e[1];
+          if (v === null) return;
+          pen.dot(at.x + (n - 1) * at.pitch, at.base - clamp(v / 100) * at.tall, 7, heat(v / 100), 0.35);
+          pen.flush();
+          pen.dot(at.x + (n - 1) * at.pitch, at.base - clamp(v / 100) * at.tall, 4, heat(v / 100));
+          pen.flush();
+        });
+      }
+      cv.plot = {
+        x0: x0, pitch: f.pitch, n: n, top: base - f.tall, base: base + 12, time: timeOf(h, n),
+        rows: function (k) {
+          var list = [[a, front]].concat(back ? [[b, back]] : []);
+          return list.every(function (r) { return r[0][k] === null; }) ? null : list.map(function (r) {
+            return [warmth(r[0][k]), r[1].say(r[0][k]), r[1].name];
+          });
+        }
+      };
+    });
+  }
+
+  // Aufteilung des RAM als liegende Röhre mit Legende. "Belegt" ist gesamt minus
+  // verfügbar und deshalb nicht die Summe der Teile.
+  function drawSplit(m) {
+    var card = $('sys-split'), cv = card.querySelector('.plot'), dl = card.querySelector('dl');
+    var parts = [['apps', m.apps, 's0'], ['shared', m.shared, 's3'], ['cache', m.cache, 's2'], ['buffers', m.buffers, 's1'], ['free', m.free, 'free']];
+    setText(card.querySelector('.meta'), t('of', { total: size(m.total) }));
+    if (!dl.firstChild) {
+      parts.concat([['inuse']]).forEach(function (p) {
+        var row = el('div'), name = el('dt'), led = el('i', 'led');
+        if (p[2]) { led.style.setProperty('--c', 'var(--' + p[2] + ')'); row.append(led); }
+        row.append(name, el('dd'));
+        dl.append(row);
+      });
+    }
+    var widest = 0;
+    ruler.font = 10 * P + 'px ' + FONT;
+    parts.concat([['inuse', m.used]]).forEach(function (p, i) {
+      var name = t('mem.' + p[0]), row = dl.children[i];
+      widest = Math.max(widest, ruler.measureText(name + ' 99,9 ' + unit(2)).width + 14);
+      setText(row.querySelector('dt'), name);
+      setText(row.lastChild, size(p[1]));
+    });
+    card.classList.toggle('single', 2 * widest + (mode() === 'm' ? 14 : 24) > card.clientWidth - 28);
+
+    // Ohne vollständige Angaben bleibt die Röhre leer.
+    var whole = m.total > 0 && parts.every(function (p) { return has(p[1]); }), upto = 0;
+    var ends = parts.map(function (p) { return whole ? (upto += p[1]) / m.total : 0; });
+    paint(cv, ends.map(function (v) { return Math.round(v * 400); }).join(), function (pen, w, h) {
+      var flat = 5, r = 14, n = Math.round((w - 2 * flat - 4) / 6), pitch = (w - 2 * flat - 4) / n;
+      for (var i = 0; i <= n; i++) {
+        for (var k = 0; k < 4 && (i + 0.5) / (n + 1) > ends[k]; k++);
+        for (var j = 0; j <= 5; j++) {
+          var a = (j / 5 - 0.5) * Math.PI, d = Math.cos(a);
+          pen.dot(2 + i * pitch + flat * d, h / 2 + r * Math.sin(a), k === 4 ? 0.7 + 0.8 * d : 0.9 + 1.5 * d, C[parts[k][2]], 0.55 + 0.45 * d);
+        }
+      }
+    });
+
+    var swap = card.querySelector('.swap'), pips = swap.children[1], used = m.swapTotal > 0 && has(m.swapUsed) ? m.swapUsed / m.swapTotal : null;
+    setText(swap.lastChild, used !== null ? usage(m.swapUsed, m.swapTotal) : m.swapTotal === 0 ? t('swap.none') : '—');
+    swap.style.setProperty('--c', used === null ? C.free : heat(used));
+    var n = Math.max(1, Math.round(pips.clientWidth / 7));
+    pips.style.setProperty('--on', 100 * lit(used, n) / n + '%');
+  }
+
+  // Ein Bild je Modul, darunter die gemeinsamen Angaben. Ohne Angaben vom System
+  // stehen dort zwei leere Umrisse.
+  function drawModules(list) {
+    var card = $('sys-modules'), box = card.querySelector('.mods'), lines = card.querySelectorAll(':scope>p'), n = list.length;
+    var total = sum(list.map(function (m) { return m.size; })), sizes = [];
+    list.forEach(function (m) { if (sizes.indexOf(m.size) < 0) sizes.push(m.size); });
+    setText(card.querySelector('.meta'), n ? t('mods.total', { size: size(total) }) : '—');
+    function all(key) { return n && list.every(function (m) { return m[key] === list[0][key]; }) ? list[0][key] : null; }
+    if (n) {
+      setText(lines[0], items.apply(null, [sizes.map(function (s) {
+        return list.filter(function (m) { return m.size === s; }).length + ' × ' + size(s);
+      }).join(' + '), distinct(list.map(function (m) { return m.type; }), ' / ') + (all('ecc') ? ' ECC' : ''), distinct(list.map(function (m) { return m.maker; }), ' / ')].filter(Boolean)));
+      var speeds = distinct(list.map(function (m) { return m.speed; }), ' / '), most = all('rated'), form = all('form');
+      setText(lines[1], items.apply(null, [speeds ? speeds + ' MT/s' : t('clock') + ' —', most ? t('mods.rated', { n: most }) : '', form ? t(form) : ''].filter(Boolean)));
+    } else {
+      setText(lines[0], items(t('mods.size') + ' —', t('mods.type') + ' —', t('clock') + ' —'));
+      setText(lines[1], t('mods.none'));
+    }
+
+    var count = n || 2, per = Math.max(2, Math.ceil(count / Math.ceil(count / 8)));
+    if (box.children.length !== count) {
+      box.replaceChildren.apply(box, Array.from({ length: count }, function () {
+        var cell = el('div', 'mod'), pit = el('div', 'pit');
+        cell.cv = el('canvas', 'plot');
+        cell.cv.setAttribute('aria-hidden', 'true');
+        watcher.observe(cell.cv);
+        pit.append(cell.cv);
+        pit.style.height = '56px';
+        cell.append(pit, el('p'));
+        return cell;
+      }));
+    }
+    box.style.gridTemplateColumns = 'repeat(' + per + ',minmax(0,1fr))';
+    Array.from(box.children).forEach(function (cell, i) {
+      var m = list[i], wide = Math.min(box.clientWidth / per - 12, 190), cols = Math.floor((wide - 5) / 5);
+      setText(cell.lastChild, m ? m.slot : '—');
+      cell.lastChild.style.width = 5 * cols + 4 + 'px';
+      paint(cell.cv, [!!m, cols].join(), function (pen) { chip(pen, cols, !!m); });
+    });
+  }
+  function chip(pen, cols, real) {
+    var rows = 8, color = real ? C.accent : C.free, c, q;
+    [[5, -5, 0.6, 0.35], [2.5, -2.5, 0.9, 0.55]].forEach(function (s) {
+      for (c = 0; c <= cols; c++) {
+        for (q = 0; q <= rows; q++) if (c === cols || !q || !c) pen.dot(2 + 5 * c + s[0], 8 + 5 * q + s[1], s[2], color, s[3]);
+      }
+      pen.flush();
+    });
+    for (c = 0; c <= cols; c++) {
+      for (q = 0; q <= rows; q++) {
+        var x = 2 + 5 * c, y = 8 + 5 * q;
+        if (q === rows) { if (c % 2 === 0 || !real) pen.dot(x, y, 1.9, real ? C.g3 : C.free); }
+        else if (!c || c === cols || !q) pen.dot(x, y, 1.5, color);
+        else if (real && c > 1 && c < cols - 1 && q > 1 && q < rows - 1 && (cols < 12 || c % 5 !== 1)) pen.dot(x, y, 1.9, color, 0.75);
+      }
+    }
   }
 
   // ---- Dienste
@@ -3755,6 +4187,7 @@ const scriptJS = `
     if (view === 'settings') { drawLooks(); return; }
     if (!d) return;
     if (view === 'usage') { drawUsage(d); return; }
+    if (view === 'system') { drawMachine(d); return; }
     var used = 0, total = 0, temp = d.temp;
     var or = function (v) { return has(v) ? v : '—'; }, round = function (v) { return has(v) ? Math.round(v) : '—'; };
     (d.fs || []).forEach(function (fs) { used += fs.used; total += fs.total; });
@@ -3778,7 +4211,7 @@ const scriptJS = `
     stackRates([['↓', '↑', t('network')], marks.concat(t('diskio'))]);
     rates('network', d.history, d.history.rx, d.history.tx, [d.net.rx, d.net.tx], ['↓', '↑'], [t('down'), t('up'), t('network')]);
     rates('diskio', d.history, d.history.r, d.history.w, [d.io.r, d.io.w], marks, [t('read'), t('write'), t('diskio')]);
-    drawSystem(d);
+    drawServer(d);
   }
   // Angaben einer Zeile, umbrochen wird nur zwischen ihnen.
   function items() { return Array.from(arguments, joined).join('\u00a0· '); }
@@ -3818,9 +4251,9 @@ const scriptJS = `
     });
   }
 
-  // Drei Ansichten, gewählt über die Adresse. Ohne oder mit fremdem Anker gilt
+  // Vier Ansichten, gewählt über die Adresse. Ohne oder mit fremdem Anker gilt
   // das Dashboard, ebenso #usage, wenn alle Anbieter abgeschaltet sind.
-  var VIEWS = ['dashboard', 'usage', 'settings'], view = '';
+  var VIEWS = ['dashboard', 'system', 'usage', 'settings'], view = '';
   function switchView() {
     var on = !data || !!data.usage, next = location.hash.slice(1);
     if (VIEWS.indexOf(next) < 0 || (next === 'usage' && !on)) next = 'dashboard';
@@ -3837,9 +4270,15 @@ const scriptJS = `
       });
     }
     setText(document.querySelector('h1'), t(view));
-    var own = !demo && view === 'dashboard';
-    $('host').classList.toggle('own', own);
-    setText($('host'), demo ? t('demo') : own ? data && data.host || '—' : view === 'usage' ? t('asof', { time: usageTime() }) : '');
+    // Der Name des Servers steht in einem eigenen Feld, er folgt nicht der Sprache.
+    var own = !demo && (view === 'dashboard' || view === 'system'), rest = '';
+    if (demo) rest = t('demo');
+    else if (view === 'system' && data) rest = '\u00a0· ' + t('asof', { time: moment(data.history.now) });
+    else if (view === 'usage') rest = t('asof', { time: usageTime() });
+    $('host').classList.toggle('full', own || !!rest);
+    $('host').firstChild.className = 'own';
+    setText($('host').firstChild, own ? data && data.host || '—' : '');
+    setText($('host').lastChild, rest);
   }
 
   chooseLang();

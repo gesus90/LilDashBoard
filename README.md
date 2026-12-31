@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.3.0](https://img.shields.io/badge/Version-v1.3.0-178260?style=flat)
+![Version: v1.4.0](https://img.shields.io/badge/Version-v1.4.0-178260?style=flat)
 ![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Dependencies: none](https://img.shields.io/badge/Dependencies-none-2ed573?style=flat)
@@ -13,6 +13,7 @@
 LilDashBoard is a small dashboard for your Linux server. It is a single program that serves one web page for desktop, tablet and phone.
 
 - CPU, RAM, disks, temperature, network and uptime
+- System view: load, clock and temperature per core, CPU details, RAM breakdown and modules
 - Status of your own services
 - AI usage of Codex, Claude, Gemini and OpenRouter
 - Light and dark theme
@@ -105,6 +106,15 @@ Create a file `services.json`:
 `url` opens when you click the service. If a different address should be tested, add it as `"check"`. Restart LilDashBoard after changing the file.
 
 When it runs as a service, put the full path into `ExecStart`, for example `ExecStart=%h/.local/bin/lildashboard -services %h/services.json`. Then run `systemctl --user daemon-reload` and restart it.
+
+## System view
+
+Everything is read without root from `/proc`, `/sys` and the udev database. What your server does not report shows as `—`:
+
+- Temperature per core needs the Intel `coretemp` sensor. AMD, ARM and most virtual machines report no temperature per core.
+- RAM modules come from the firmware tables that udev reads at boot. They are often missing in virtual machines and containers.
+
+Serial numbers are never sent to the browser.
 
 ## AI usage
 

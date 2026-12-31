@@ -80,6 +80,44 @@ const demoJS = `
   tape.temp = lag(tape.cpu, 9).map(function (v, i) { return 35 + 0.46 * v + 1.5 * noise(i * STEP, 10, 60); });
   tape.load = [60, 300, 900].map(function (s) { return lag(tape.cpu.map(function (v) { return v / 100 * THREADS; }), s); });
 
+  // Last aller Threads im Bild i. Im Mittel ergibt sie genau die Gesamtlast: Was bei 100 %
+  // nicht mehr passt, verteilt sich auf die übrigen. Der zweite Thread eines Kerns hat weniger zu tun.
+  function busy(core, t) { return 0.25 + 1.5 * noise(t, 12, 100 + core) * (0.5 + dice(core, 7)); }
+  function threads(i) {
+    var goal = tape.cpu[i] * THREADS, t = i * STEP, list = Array.from({ length: THREADS }, function (_, k) {
+      var core = k % (THREADS / 2), second = k >= THREADS / 2;
+      return busy(core, t) * (second ? 0.3 + 0.6 * dice(core, 8) : 1) * (0.85 + 0.3 * noise(t, 4, 200 + k));
+    });
+    for (var round = 0; round < 12; round++) {
+      var full = list.filter(function (v) { return v >= 100; }).length, rest = 0;
+      list.forEach(function (v) { if (v < 100) rest += v; });
+      if (!rest) break;
+      list = list.map(function (v) { return v >= 100 ? 100 : Math.min(100, v * (goal - 100 * full) / rest); });
+    }
+    return list;
+  }
+  // Erfundene CPU mit 24 Kernen. Der heißeste Kern hat die Temperatur der CPU.
+  function processor(i) {
+    var load = threads(i), n = THREADS / 2, cores = Array.from({ length: n }, function (_, c) { return busy(c, i * STEP); });
+    var most = Math.max.apply(null, cores);
+    return { model: 'Demo CPU 24C/48T', sockets: 1, uniform: true, max: 5.1, l1: 1.875 * MIB, l2: 24 * MIB, l3: 128 * MIB,
+      groups: [{ kind: '', max: 5.1, cores: cores.map(function (v, c) {
+        return { temp: tape.temp[i] - (most - v) * (4 + 0.09 * tape.cpu[i]), threads: [c, c + n].map(function (id) {
+          return { id: id, load: load[id], ghz: 2.4 + 0.021 * load[id] };
+        }) };
+      }) }] };
+  }
+  // Aufteilung des RAM. Belegt der Job mehr, schrumpft der Zwischenspeicher.
+  function memory(share) {
+    var free = 1 - share, m = { used: share, avail: free, apps: 0.95 * share, shared: 0.03, buffers: 0.02, cache: 0.72 * free };
+    m.free = 1 - m.apps - m.shared - m.buffers - m.cache;
+    Object.keys(m).forEach(function (key) { m[key] *= RAM; });
+    m.total = RAM;
+    m.swapTotal = 16 * GIB;
+    m.swapUsed = 2.1 * GIB;
+    return m;
+  }
+
   function loop(i) { return (i % FRAMES + FRAMES) % FRAMES; }
   function mean(list) { return list.reduce(function (a, b) { return a + b; }, 0) / list.length; }
 
@@ -111,8 +149,8 @@ const demoJS = `
     var now = Date.now(), frame = Math.floor(now / 1000 / STEP), i = loop(frame), count = 121;
     var history = { now: now, start: (frame - count + 1) * STEP * 1000, step: STEP * 1000, window: 4 * MINUTE };
     function past(list) { return Array.from({ length: count }, function (_, k) { return list[loop(frame - count + 1 + k)]; }); }
-    ['cpu', 'ram', 'rx', 'tx', 'r', 'w'].forEach(function (key) { history[key] = past(tape[key]); });
-    var temps = past(tape.temp);
+    ['cpu', 'ram', 'temp', 'rx', 'tx', 'r', 'w'].forEach(function (key) { history[key] = past(tape[key]); });
+    var temps = history.temp;
 
     var today = new Date(now), day = 0.3 + 1.6 * (now % DAY) / DAY, month = day + 13.45;
     var spent = provider(now, 'openrouter', '', '');
@@ -121,8 +159,12 @@ const demoJS = `
 
     return {
       host: 'demo',
-      cpu: { pct: tape.cpu[i], avg: mean(history.cpu), cores: THREADS / 2, threads: THREADS, ghz: 2.4 + 0.021 * tape.cpu[i] },
-      mem: { used: tape.ram[i] / 100 * RAM, total: RAM },
+      cpu: { pct: tape.cpu[i], avg: mean(history.cpu), peak: Math.max.apply(null, history.cpu), since: history.start, cores: THREADS / 2, threads: THREADS, ghz: 2.4 + 0.021 * tape.cpu[i] },
+      hw: processor(i),
+      mem: memory(tape.ram[i] / 100),
+      modules: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map(function (slot) {
+        return { slot: slot, size: RAM / 8, type: 'DDR5', ecc: true, maker: 'Demo', speed: 4800, rated: 5600, form: 'socketed' };
+      }),
       temp: { now: tape.temp[i], min: Math.min.apply(null, temps), avg: mean(temps), max: Math.max.apply(null, temps) },
       net: { rx: tape.rx[i], tx: tape.tx[i] },
       io: { r: tape.r[i], w: tape.w[i] },
