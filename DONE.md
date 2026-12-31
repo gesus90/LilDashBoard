@@ -128,3 +128,12 @@ Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
 - Geprüft: gofmt, go vet, go test, Build amd64 und arm64, Headless-Chrome, Werte gegen lscpu, coretemp und /proc.
 - Deployment (Mokona): Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst neu gestartet, HTTP 200 auf Port 6067; Demo auf Cloudflare Pages aktualisiert (HTTP 200, identisch mit dem Export, ohne echte Serverdaten). Commit mit Tag v1.4.0 nach origin/main gepusht.
 - Offen: ARM, AMD und VM nur mit nachgebauten Daten getestet; Firefox, Safari und echte Handys ungeprüft.
+
+## 2026-12-31 – v1.4.1 Bessere Texte (Claude)
+
+- Texte in allen acht Sprachen überarbeitet: "Load je Thread · Temp je Core" statt "Säule = Thread · Sockel = Temperatur", im Deutschen übliche Fachbegriffe auf Englisch (Cores, Threads, Load, Buffers, Uptime).
+- "free" bei RAM ist weiterhin MemAvailable, MemFree heißt im Deutschen jetzt "Unused".
+- Spalten der CPU-Angaben richten sich nach dem Inhalt, damit "24 · 48 Threads" in eine Zeile passt. Glyphen für Chinesisch und Japanisch neu erzeugt.
+- Geprüft: gofmt, go vet, go test, go build; acht Sprachen von 320 bis 2560 px im Headless-Browser ohne Überlauf, Konsole fehlerfrei.
+- Deployment (Mokona): Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst neu gestartet, HTTP 200 auf Port 6067; Demo auf Cloudflare Pages aktualisiert (HTTP 200, identisch mit dem Export, ohne echte Serverdaten). Commit mit Tag v1.4.1 für origin/main.
+- Offen: Übersetzungen nicht von Muttersprachlern gelesen; nur in Chromium geprüft.

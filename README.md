@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.4.0](https://img.shields.io/badge/Version-v1.4.0-178260?style=flat)
+![Version: v1.4.1](https://img.shields.io/badge/Version-v1.4.1-178260?style=flat)
 ![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Dependencies: none](https://img.shields.io/badge/Dependencies-none-2ed573?style=flat)

@@ -52,7 +52,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.4.0"
+var version = "1.4.1"
 
 // ---------------------------------------------------------------- Werte
 
@@ -2408,7 +2408,8 @@ h3{font-size:inherit;font-weight:400;color:var(--accent)}
 .spec .model{font-size:calc(10*var(--big));white-space:nowrap}
 .spec .model.long{font-size:inherit;line-height:1.1;white-space:normal;overflow-wrap:anywhere}
 .machine dl{height:auto;padding:0}
-.spec dl{margin-top:14px;grid-template-columns:repeat(auto-fit,minmax(max(calc(52*var(--p)),22%),1fr));gap:10px 8px}
+/* Spalten nach Inhalt, damit "24 · 48 Threads" in eine Zeile passt. */
+.spec dl{margin-top:14px;grid-template-columns:repeat(4,auto);gap:10px 8px}
 .spec dd{margin-top:0;white-space:normal}
 #sys-cores .meta{display:block;white-space:normal}
 .groups{padding:6px 6px 8px}
@@ -2510,6 +2511,9 @@ main{min-height:0;padding:0 12px 12px}
 .note{padding-top:14px}
 .sum .unit{display:none}
 .sum h3 span{display:inline}
+}
+@media (max-width:859px){
+.spec dl{grid-template-columns:repeat(3,auto)}
 }
 @media (max-width:799px){
 .scale i{width:144.66px}
@@ -3520,7 +3524,7 @@ const scriptJS = `
       group.firstChild.firstChild.hidden = !g.kind;
       setText(group.firstChild.firstChild, letters ? t('kind', { kind: g.kind }) : g.kind);
       setText(group.firstChild.lastChild, items(has(d.cpu.cores) ? t('cores', { n: g.cores.length }) : t('cores', { n: '—' }),
-        t(m === 'm' ? 'threads' : 'threads.long', { n: threads }), has(g.max) ? t('clock.upto', { ghz: ghz(g.max, 1) }) : t('clock') + ' —'));
+        t('threads', { n: threads }), has(g.max) ? t('clock.upto', { ghz: ghz(g.max, 1) }) : t('clock') + ' —'));
       grid.style.gridTemplateColumns = 'repeat(' + p.per + ',minmax(0,1fr))';
       var w = grid.clientWidth / p.per, names = g.cores.map(function (c, k) {
         count++;
@@ -3676,7 +3680,7 @@ const scriptJS = `
     });
   }
 
-  // Aufteilung des RAM als liegende Röhre mit Legende. "Belegt" ist gesamt minus
+  // Aufteilung des RAM als liegende Röhre mit Legende. "Used" ist gesamt minus
   // verfügbar und deshalb nicht die Summe der Teile.
   function drawSplit(m) {
     var card = $('sys-split'), cv = card.querySelector('.plot'), dl = card.querySelector('dl');
