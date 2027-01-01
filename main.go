@@ -57,7 +57,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.6.6"
+var version = "1.7.0"
 
 // ---------------------------------------------------------------- Werte
 
@@ -1515,10 +1515,15 @@ func (c *collector) publish(out snapshot, samples []sample, now time.Time) {
 
 // ---------------------------------------------------------------- HTTP
 
+func cspHash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+}
+
 // buildPage setzt die Seite zusammen, dazu die Richtlinie, was sie laden darf: nur
 // genau dieses CSS und JavaScript, nichts von außen. In der Demo steht beides in
 // der Datei, und statt des Servers liefert demoJS die Werte.
-func buildPage(demo bool) (page []byte, csp string) {
+func buildPage(demo, withTerminal bool) (page []byte, csp string) {
 	dataURI := func(mime string, data []byte) string {
 		return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
 	}
@@ -1532,30 +1537,56 @@ func buildPage(demo bool) (page []byte, csp string) {
 		"/*LANGS*/", langJS(), "/*NOSCRIPT*/", noscriptHTML(),
 		"/*LOGO-LIGHT*/", svg(logoSVG(logoLight, 1)), "/*LOGO-DARK*/", svg(logoSVG(logoDark, 1)),
 		"/*ICON-LIGHT*/", svg(logoSVG(logoLight, faviconGrow)), "/*ICON-DARK*/", svg(logoSVG(logoDark, faviconGrow)))...)
-	hash := func(s string) string {
-		sum := sha256.Sum256([]byte(s))
-		return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+	base, css, js := pageHTML, styleCSS, scriptJS
+	frame := ""
+	if withTerminal || demo {
+		base = strings.Replace(base, "<!--TERMINAL-NAV-->", terminalNav, 1)
+		base = strings.Replace(base, "<!--TERMINAL-->", terminalHTML(demo), 1)
+		css += terminalCSS
+		js = strings.Replace(js, "/*TERMINAL-CODE*/", terminalScript(demo), 1)
+		if !demo {
+			frame = "; frame-src 'self'"
+		}
 	}
-	css, js := fill.Replace(styleCSS), fill.Replace(scriptJS)
-	head, connect, scripts := "", "'self'", hash(js)
+	css, js = fill.Replace(css), fill.Replace(js)
+	head, connect, scripts, styles := "", "'self'", cspHash(js), cspHash(css)
 	if demo {
-		connect, scripts = "'none'", hash(demoJS)+" "+scripts
+		// Die netzlose Demo bleibt auch direkt vom Dateisystem aus benutzbar.
+		// xterm.js erzeugt beim Zeichnen dynamische Styles für Farbe und Größe.
+		ttyCSS, ttyJS := terminalAssets()
+		css += ttyCSS
+		styles = "'unsafe-inline'"
+		js = ttyJS + "\n" + js
+		connect, scripts = "'none'", cspHash(demoJS)+" "+cspHash(js)
 	}
-	csp = "default-src 'none'; connect-src " + connect + "; img-src data:; font-src data:; style-src " + hash(css) +
-		"; script-src " + scripts + "; base-uri 'none'; form-action 'none'"
+	csp = "default-src 'none'; connect-src " + connect + "; img-src data:; font-src data:; style-src " + styles +
+		"; script-src " + scripts + "; base-uri 'none'; form-action 'none'" + frame
 	if demo {
 		head = `<meta http-equiv="Content-Security-Policy" content="` + csp + "\">\n<script>" + demoJS + "</script>\n"
 	} else {
 		csp += "; frame-ancestors 'none'" // gilt nur als HTTP-Header
 	}
-	page = []byte(strings.NewReplacer("/*HEAD*/", head, "/*CSS*/", css, "/*JS*/", js).Replace(fill.Replace(pageHTML)))
+	page = []byte(strings.NewReplacer("/*HEAD*/", head, "/*CSS*/", css, "/*JS*/", js).Replace(fill.Replace(base)))
 	return page, csp
 }
 
-func newHandler(c *collector, fw *firmwareService, types *typeCounter) http.Handler {
-	page, csp := buildPage(false)
+func newHandler(c *collector, fw *firmwareService, types *typeCounter, terminal *terminalServer) http.Handler {
+	defaultPage, defaultCSP := buildPage(false, false)
 	mux := http.NewServeMux()
+	var ttyPage []byte
+	var ttyCSP string
+	if terminal != nil {
+		ttyPage, ttyCSP = buildPage(false, true)
+		mux.Handle("GET /api/terminal", terminal)
+		mux.Handle("GET /terminal.html", terminal.renderer())
+	}
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		page, csp := defaultPage, defaultCSP
+		if terminal != nil {
+			if _, allowed := terminal.peer(r); allowed {
+				page, csp = ttyPage, ttyCSP
+			}
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", csp)
 		w.Write(page)
@@ -1630,6 +1661,10 @@ func run() error {
 	router := flag.String("openrouter", env("OPENROUTER", home+"/.config/lildashboard/openrouter.key"), "`file` with the OpenRouter key; \"off\" disables it")
 	count := flag.String("filetypes", "ssd", "count space per file type on \"ssd\" drives, on \"all\" local drives (wakes sleeping HDDs) or \"off\"")
 	firmware := flag.String("firmware", "lvfs", "firmware check against the \"lvfs\" catalog, which it downloads when you run or schedule a check, or \"off\"")
+	enableTerminal := flag.Bool("terminal", false, "enable the private web terminal (use HTTPS or Tailscale)")
+	sshPort := flag.Int("terminal-port", 22, "local SSH port for -terminal")
+	hostKey := flag.String("terminal-host-key", "/etc/ssh/ssh_host_ed25519_key.pub", "trusted public SSH host key file for -terminal")
+	terminalHost := flag.String("terminal-host", "", "also allow this exact DNS name for direct terminal access")
 	demo := flag.String("demo", "", "write a static demo with made-up values to this `directory` and exit")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -1651,6 +1686,18 @@ func run() error {
 	}
 	if *firmware != "lvfs" && *firmware != "off" {
 		return errors.New("-firmware must be lvfs or off")
+	}
+	var terminal *terminalServer
+	if *enableTerminal {
+		var err error
+		terminal, err = newTerminal(*sshPort, *hostKey, *terminalHost)
+		if err != nil {
+			return fmt.Errorf("terminal: %w", err)
+		}
+		defer terminal.close()
+		if *cert == "" {
+			log.Print("Warning: HTTP sends terminal input, including passwords, in clear text. Use HTTPS or Tailscale.")
+		}
 	}
 	var services []*service
 	if *file != "" {
@@ -1695,7 +1742,7 @@ func run() error {
 		types = newTypeCounter(ctx, *count == "all")
 	}
 	server := &http.Server{
-		Handler:           newHandler(c, fw, types),
+		Handler:           newHandler(c, fw, types, terminal),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -2001,6 +2048,9 @@ const dotTails = `
 // und elf Reihen hoch, also so hoch wie eine Textzeile und überall gleich groß.
 // In Seite, CSS und JavaScript steht dafür der Name als Platzhalter, etwa /*chip*/.
 const dotIcons = `
+expand #####.##### #.........# #.........# #.........# #.........# ........... #.........# #.........# #.........# #.........# #####.#####
+shrink ....#.#.... ....#.#.... ....#.#.... ....#.#.... #####.##### ........... #####.##### ....#.#.... ....#.#.... ....#.#.... ....#.#....
+prompt ........... ########### #.........# #.#.......# #..#......# #...#.....# #..#......# #.#..####.# #.........# ########### ...........
 warning .....#..... ....#.#.... ....#.#.... ...#...#... ...#.#.#... ..#..#..#.. ..#..#..#.. .#.......#. .#...#...#. #.........# ###########
 chip ...#.#.#... ...#.#.#... ..#######.. ###.....### ..#.###.#.. ###.###.### ..#.###.#.. ###.....### ..#######.. ...#.#.#... ...#.#.#...
 cores ..#..#..#.. .#########. .#.......#. ##.....#.## .#...#.#.#. .#...#.#.#. ##.#.#.#.## .#.#.#.#.#. .#.......#. .#########. ..#..#..#..
@@ -2316,7 +2366,7 @@ const pageHTML = `<!doctype html>
 <a href="#processes" data-t-tip="processes"><i class="ic" aria-hidden="true">/*list*/</i><span data-t="processes"></span></a>
 <a href="#drives" data-t-tip="drives"><i class="ic" aria-hidden="true">/*drives*/</i><span data-t="drives"></span></a>
 <a href="#usage" data-t-tip="usage"><i class="ic" aria-hidden="true">/*usage*/</i><span data-t="usage"></span></a>
-<a href="#settings" data-t-tip="settings"><i class="ic" aria-hidden="true">/*gear*/</i><span data-t="settings"></span></a>
+<!--TERMINAL-NAV--><a href="#settings" data-t-tip="settings"><i class="ic" aria-hidden="true">/*gear*/</i><span data-t="settings"></span></a>
 </nav>
 <main id="main">
 <div class="head"><h1></h1><span id="host"><span></span><span></span><span id="version">&nbsp;· v/*VERSION*/</span></span><div class="scale" role="img" data-t-label="scale"><span></span><i></i><span></span></div></div>
@@ -2356,7 +2406,7 @@ const pageHTML = `<!doctype html>
 <p id="types-hint" hidden><span data-t="types.hint"></span> <span data-t="types.option"></span></p>
 </div>
 <div class="row usage" id="usage" hidden></div>
-<div id="settings" hidden>
+<!--TERMINAL--><div id="settings" hidden>
 <section id="fw-settings" class="card firmware">
 <div class="fw-head"><h2 data-t="fw.title"></h2><a href="#drives" data-t="drives"></a></div>
 <dl class="fw-times"></dl>
@@ -5427,6 +5477,7 @@ const scriptJS = `
     pitch();
     var d = data;
     if (line) { switchView(); title(); }
+    if (view === 'terminal') { terminal.draw(); return; }
     if (view === 'drives') { drawDrives(); drawFirmware(); return; }
     if (view === 'settings') { drawLooks(); drawFirmware(); return; }
     if (view === 'processes') { drawTasks(d); return; } // zeigt auch das Warten auf die erste Antwort
@@ -5561,7 +5612,10 @@ const scriptJS = `
     poll();
   }
 
-  // Sechs Ansichten, gewählt über die Adresse. Ohne oder mit fremdem Anker gilt
+  var terminal;
+  /*TERMINAL-CODE*/
+
+  // Ansichten, gewählt über die Adresse. Ohne oder mit fremdem Anker gilt
   // das Dashboard, ebenso #usage, wenn alle Anbieter abgeschaltet sind.
   var VIEWS = ['dashboard', 'system', 'processes', 'drives', 'usage', 'settings'], view = '';
   function switchView() {
@@ -5569,6 +5623,7 @@ const scriptJS = `
     if (VIEWS.indexOf(next) < 0 || (next === 'usage' && !on)) next = 'dashboard';
     document.querySelector('nav a[href="#usage"]').hidden = !on;
     if (next !== view) {
+      if (view === 'terminal') terminal.leave();
       view = next;
       stopDrives();
       loadDrives();
@@ -5578,7 +5633,7 @@ const scriptJS = `
       endHover();
       $('main').dataset.view = view;
       VIEWS.forEach(function (id) { $(id).hidden = id !== view; });
-      document.querySelector('.scale').hidden = view === 'settings' || view === 'drives';
+      document.querySelector('.scale').hidden = view === 'settings' || view === 'drives' || view === 'terminal';
       document.querySelectorAll('nav a').forEach(function (a) {
         if (a.hash === '#' + view) a.setAttribute('aria-current', 'page');
         else a.removeAttribute('aria-current');
@@ -5586,7 +5641,7 @@ const scriptJS = `
     }
     setText(document.querySelector('h1'), t(view));
     // Der Name des Servers steht in einem eigenen Feld, er folgt nicht der Sprache.
-    var live = view === 'system' || view === 'processes', own = !demo && (view === 'dashboard' || view === 'drives' || live), rest = '';
+    var live = view === 'system' || view === 'processes', own = !demo && (view === 'dashboard' || view === 'drives' || view === 'terminal' || live), rest = '';
     if (demo) rest = t('demo');
     else if (live && data) rest = '\u00a0· ' + t('asof', { time: moment(data.history.now) });
     else if (view === 'usage') rest = t('asof', { time: usageTime() });
@@ -5608,6 +5663,11 @@ const scriptJS = `
     line = $('cursor');
     buildTasks();
     buildFirmware();
+    if ($('terminal')) {
+      VIEWS.push('terminal');
+      terminal = buildTerminal();
+      addEventListener('pagehide', terminal.leave);
+    }
     applyTheme();
     Object.keys(LANGS).forEach(function (code) {
       var b = el('button', '', LANGS[code].name);

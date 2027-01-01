@@ -4,10 +4,10 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.6.6](https://img.shields.io/badge/Version-v1.6.6-178260?style=flat)
+![Version: v1.7.0](https://img.shields.io/badge/Version-v1.7.0-178260?style=flat)
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
-![Dependencies: 1](https://img.shields.io/badge/Dependencies-1-2ed573?style=flat)
+![Go dependencies: 3](https://img.shields.io/badge/Go_dependencies-3-2ed573?style=flat)
 ![UI: 8 languages](https://img.shields.io/badge/UI-8_languages-4b5d86?style=flat)
 
 LilDashBoard is a small dashboard for your Linux server. It is a single program that serves one web page for desktop, tablet and phone.
@@ -18,6 +18,7 @@ LilDashBoard is a small dashboard for your Linux server. It is a single program 
 - Linux RAID groups and individual drives with SMART health, sector counts, temperature, wear and firmware
 - Space per file type on each drive: media, programs, archives, source code, documents and databases
 - Status of your own services
+- Optional web terminal with a local SSH login
 - AI usage of Codex, Claude, Gemini, Z.AI and OpenRouter
 - Light and dark theme
 - Eight languages
@@ -30,7 +31,7 @@ Containers share the host kernel. Hardware readings depend on what the host expo
 
 ## Build
 
-You need [Go](https://go.dev/dl/) 1.25 or newer. The build downloads one pinned library, [klauspost/compress](https://github.com/klauspost/compress), to unpack the firmware catalog.
+You need [Go](https://go.dev/dl/) 1.25 or newer. Go downloads the pinned libraries in `go.mod`. The browser assets are included in the repository.
 
 ```bash
 git clone https://github.com/gesus90/LilDashBoard.git
@@ -55,7 +56,18 @@ Open `http://<your-server>:6067` in the browser. That's it.
 If an update is slow or fails, a yellow dot marks the delay. After 15 seconds without a successful update, the dashboard dims the readings and shows their age. It checks again as soon as you return to the tab or reconnect.
 
 > [!WARNING]
-> There is no login. Anyone who can reach the page can see your server data, including process names, users and the space per file type, run a firmware check and change the shared schedule. Use it only on a trusted network or VPN.
+> The dashboard itself has no login. Anyone who can reach the page can see your server data, including process names, users and the space per file type, run a firmware check and change the shared schedule. Use it only on a trusted network or VPN.
+
+## Web terminal
+
+The terminal is off by default. Start with `-terminal` on a trusted private network. You need OpenSSH with password login on IPv4 loopback, a readable public host key and a PTY. Enter your Linux username, then type your password at the SSH prompt. SSH verifies the host key and handles login. LilDashBoard relays the bytes without storing, checking or logging passwords. Your account's usual `sudo` rules apply.
+
+> [!WARNING]
+> HTTP sends passwords and commands in plain text over the LAN. Use HTTPS (`-cert` and `-key`) or a direct Tailscale connection. Keep the port private. Never publish it through a proxy or tunnel. Requests with forwarding or Cloudflare headers are blocked, but a relay that removes every sign of forwarding can look local.
+
+Connect directly to the listening IP or use `localhost` on the server. Only loopback, private addresses and the [shared address range used by Tailscale](https://tailscale.com/docs/concepts/tailscale-ip-addresses) qualify. SSH sees a local connection, so check your loopback login policy. The limit is two sessions per address and four in total. Each start permits one password attempt. Five starts per address and 30 total are allowed in five minutes, including successful logins.
+
+Use Ctrl+Shift+C/V or the clipboard buttons. The buttons may need HTTPS and browser permission. On touchscreens, tap Ctrl before a letter. Leaving the view, closing the tab or 15 minutes without input ends the session.
 
 ## Run as a service
 
@@ -192,7 +204,7 @@ The texts are in `lang/`. After changing Chinese or Japanese texts, `go test` te
 ./lildashboard -demo demo
 ```
 
-This writes a static demo to the folder `demo`. It runs on any web host and loops an invented three-minute recording. The demo reads no server data and saves no preferences.
+This writes a static demo to the folder `demo`. It runs on any web host and loops an invented three-minute recording. Type `help` in the simulated terminal to try nine commands. They run entirely in the browser with made-up results and no shell connection. The demo reads no server data and saves no preferences.
 
 ## Options
 
@@ -201,6 +213,10 @@ This writes a static demo to the folder `demo`. It runs on any web host and loop
 | `-addr` | `:6067` | Address and port, for example `:8080` |
 | `-services` | none | File with your services |
 | `-cert`, `-key` | none | TLS certificate and key (PEM) for HTTPS, always both |
+| `-terminal` | off | Enable the private web terminal |
+| `-terminal-port` | `22` | SSH port on IPv4 loopback |
+| `-terminal-host-key` | `/etc/ssh/ssh_host_ed25519_key.pub` | Trusted public host key, read at startup |
+| `-terminal-host` | none | Also allow one exact, trusted DNS name for direct access |
 | `-agy`, `-codex` | `agy`, `codex` | Name or path of the program |
 | `-claude` | `~/.claude/.credentials.json` | Claude Code login, read only |
 | `-zai` | `~/.config/lildashboard/zai.key` | Path to the Z.AI key file or `off`. You can also set `LILDASHBOARD_ZAI` |
@@ -216,4 +232,4 @@ LilDashBoard is released under the [MIT License](LICENSE). The parts below keep 
 
 The Chinese and Japanese characters are a subset of [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font), licensed under the [SIL Open Font License 1.1](fonts/OFL.txt).
 
-The program contains [klauspost/compress](https://github.com/klauspost/compress) under its [BSD, Apache and MIT licenses](licenses/klauspost-compress.txt). Include that file if you pass on a binary. The certificate in `lvfs/` comes from [fwupd](https://github.com/fwupd/fwupd).
+Include [licenses/](licenses/) when distributing binaries. It covers [klauspost/compress](https://github.com/klauspost/compress), [creack/pty](https://github.com/creack/pty), [gorilla/websocket](https://github.com/gorilla/websocket) and the bundled [xterm.js](https://github.com/xtermjs/xterm.js) packages (`@xterm/xterm` 6.0.0 and `@xterm/addon-fit` 0.11.0). The certificate in `lvfs/` comes from [fwupd](https://github.com/fwupd/fwupd).

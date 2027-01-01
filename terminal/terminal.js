@@ -1,0 +1,158 @@
+  function buildTerminal() {
+    var box = $('terminal'), screen = $('term-screen'), session = $('term-session');
+    var font = $('term-font'), expand = $('term-expand'), pref = 'lildashboard-terminal-mono';
+    var mono = stored(pref) === '1', term, fit, palette, revision = 0, state;
+    var paste = $('term-paste'), copy = $('term-copy'), ctrl = $('term-ctrl');
+    var control = false;
+    function modifier(on) {
+      control = on;
+      ctrl.setAttribute('aria-pressed', String(on));
+    }
+    function status(key) {
+      state = key;
+      setText($('term-state'), t(key));
+    }
+    function full(on) {
+      root.classList.toggle('term-full', on);
+      expand.setAttribute('aria-pressed', String(on));
+    }
+    function theme() {
+      var dark = root.dataset.theme === 'dark';
+      return {
+        background: dark ? '#0e0e0e' : '#ffffff', foreground: dark ? '#f2f5f4' : '#121738',
+        cursor: dark ? '#3fd6a0' : '#0f7a55', cursorAccent: dark ? '#04180f' : '#ffffff',
+        selectionBackground: dark ? '#235342' : '#bfead4',
+        black: dark ? '#252525' : '#171933', red: dark ? '#ff687c' : '#b90c30',
+        green: dark ? '#3fd6a0' : '#08754b', yellow: dark ? '#ffd65e' : '#936400',
+        blue: dark ? '#7ba6ff' : '#264ac2', magenta: dark ? '#d291ff' : '#922798',
+        cyan: dark ? '#5eead4' : '#0b6d84', white: dark ? '#eeeeee' : '#cdd2df',
+        brightBlack: dark ? '#a9afb8' : '#606882', brightRed: dark ? '#ff8291' : '#d02d48',
+        brightGreen: dark ? '#86ebae' : '#087947', brightYellow: dark ? '#ffe390' : '#9a5900',
+        brightBlue: dark ? '#a5bfff' : '#125dde', brightMagenta: dark ? '#f1b3ff' : '#a73897',
+        brightCyan: dark ? '#96fff4' : '#027783', brightWhite: dark ? '#ffffff' : '#ffffff'
+      };
+    }
+    function resize() {
+      if (!term || session.hidden || view !== 'terminal') return;
+      var family = (mono ? '' : 'LilTTY, ') + 'ui-monospace, "DejaVu Sans Mono", monospace';
+      var size = mono ? (mode() === 'm' ? 14 : 16) : Math.min(10 * P, mode() === 'm' ? 17 : 20);
+      if (term.options.fontFamily !== family) term.options.fontFamily = family;
+      if (term.options.fontSize !== size) term.options.fontSize = size;
+      if (palette !== root.dataset.theme) {
+        palette = root.dataset.theme;
+        term.options.theme = theme();
+      }
+      if (!demo) screen.contentDocument.body.style.backgroundColor = term.options.theme.background;
+      fit.fit();
+      setText($('term-size'), term.cols + ' × ' + term.rows);
+    }
+    function viewport() {
+      if (window.visualViewport) box.style.setProperty('--tty-height', Math.round(visualViewport.height) + 'px');
+      resize();
+    }
+    new ResizeObserver(resize).observe(screen);
+    if (window.visualViewport) visualViewport.addEventListener('resize', viewport);
+    font.addEventListener('click', function () {
+      mono = !mono;
+      store(pref, mono ? '1' : '0');
+      draw();
+      if (term) term.focus();
+    });
+    expand.addEventListener('click', function () {
+      full(!root.classList.contains('term-full'));
+      viewport();
+      if (term) term.focus();
+    });
+
+    async function mount(win, target) {
+      var id = ++revision;
+      await win.document.fonts.load('20px LilTTY');
+      if (id !== revision || view !== 'terminal' || session.hidden) return;
+      palette = root.dataset.theme;
+      term = new win.Terminal({
+        theme: theme(), cursorBlink: true, disableStdin: !demo, scrollback: 3000,
+        fontFamily: 'LilTTY, monospace', fontSize: 10 * P, lineHeight: 1.12,
+        linkHandler: { activate: function () {} }, rightClickSelectsWord: true
+      });
+      fit = new win.FitAddon.FitAddon();
+      term.loadAddon(fit);
+      term.open(target);
+      term.textarea.setAttribute('aria-label', t('terminal'));
+      term.textarea.autocomplete = 'off';
+      viewport();
+      bindInput(term, start(term));
+    }
+    function bindInput(tty, write) {
+      tty.onData(function (data) {
+        if (control && data.length === 1) {
+          modifier(false);
+          var c = data.toUpperCase().charCodeAt(0);
+          if (c >= 64 && c <= 95) data = String.fromCharCode(c - 64);
+        }
+        write(data);
+      });
+      tty.onSelectionChange(function () { copy.disabled = !tty.hasSelection(); });
+      tty.attachCustomKeyEventHandler(function (e) {
+        if (e.ctrlKey && e.shiftKey && !e.altKey) {
+          if (e.code === 'KeyV') return false; // natives Einfüge-Ereignis, auch über HTTP
+          if (e.code === 'KeyC') {
+            if (e.type === 'keydown') { e.preventDefault(); copy.click(); }
+            return false;
+          }
+        }
+        return true;
+      });
+    }
+    function dispose() {
+      revision++;
+      modifier(false);
+      copy.disabled = paste.disabled = true;
+      if (term) term.dispose();
+      term = fit = null;
+      full(false);
+      session.hidden = true;
+    }
+    function draw() {
+      font.setAttribute('aria-pressed', String(mono));
+      if (state) status(state);
+      if (term) term.textarea.setAttribute('aria-label', t('terminal'));
+      show();
+      resize();
+    }
+
+    // Den Fokus für die Bildschirmtastatur behalten. Anwendungstasten nutzen
+    // wie die Hardware-Pfeile den vom Programm gewählten Cursormodus.
+    $('term-keys').addEventListener('pointerdown', function (e) { e.preventDefault(); });
+    $('term-keys').addEventListener('click', function (e) {
+      var key = e.target.dataset.key;
+      if (!term || !key || term.options.disableStdin) return;
+      if (key === 'ctrl') modifier(!control);
+      else {
+        var data = { esc: '\x1b', tab: '\t' }[key] || (term.modes.applicationCursorKeysMode ? '\x1bO' : '\x1b[') + key;
+        term.input(data, true);
+      }
+      term.focus();
+    });
+    copy.addEventListener('click', async function () {
+      var tty = term;
+      if (!tty || !tty.hasSelection()) return;
+      tty.focus();
+      try {
+        if (navigator.clipboard) await navigator.clipboard.writeText(tty.getSelection());
+        else if (!(screen.contentDocument || document).execCommand('copy')) throw new Error();
+        if (term === tty) status(demo ? 'term.demo' : 'term.ssh');
+      } catch (_) { if (term === tty) status('term.clip'); }
+    });
+    paste.addEventListener('click', async function () {
+      var tty = term;
+      if (!tty) return;
+      tty.focus();
+      try {
+        var text = await navigator.clipboard.readText();
+        if (term === tty) { tty.paste(text); status(demo ? 'term.demo' : 'term.ssh'); }
+      } catch (_) { if (term === tty) status('term.clip'); }
+    });
+
+    /*SESSION*/
+    return { draw: draw, leave: leave };
+  }
