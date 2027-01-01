@@ -22,6 +22,8 @@ type drive struct {
 	Kind     string `json:"kind"`
 	Model    string `json:"model"`
 	Firmware string `json:"firmware"`
+	Check    string `json:"check,omitempty"`
+	key      string
 	Size     uint64 `json:"size"`
 	Health   string `json:"health"`
 	smart.Reading
@@ -31,6 +33,7 @@ type drive struct {
 // an, auch bei langsamen Dateizugriffen bleiben HTTP und Status-Poll frei.
 type driveReader struct {
 	read    func() []drive
+	results func() (map[string]string, bool)
 	mu      sync.Mutex
 	list    []drive
 	updated time.Time
@@ -50,6 +53,18 @@ func (d *driveReader) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	}
 	list, pending := d.list, d.pending
 	d.mu.Unlock()
+	if d.results != nil && list != nil {
+		if results, checked := d.results(); checked {
+			list = append([]drive{}, list...)
+			for i := range list {
+				status := results[list[i].key]
+				if list[i].key == "" || (status != "update" && status != "none") {
+					status = "unknown"
+				}
+				list[i].Check = status
+			}
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if pending && list == nil {
 		w.WriteHeader(http.StatusAccepted)
@@ -65,6 +80,7 @@ var diskName = regexp.MustCompile(`^(nvme[0-9]+n[0-9]+|[shv]d[a-z]+|xvd[a-z]+|mm
 
 func readDrives(root string) []drive {
 	list := []drive{}
+	boot := readString(root + "/proc/sys/kernel/random/boot_id")
 	disks, _ := os.ReadDir(root + "/sys/block")
 	for _, disk := range disks {
 		name := disk.Name()
@@ -124,6 +140,7 @@ func readDrives(root string) []drive {
 				d.Firmware = ""
 			}
 		}
+		d.key = firmwareKey(d, boot, seq)
 		d.Health = d.Reading.Health()
 		list = append(list, d)
 	}

@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.6.0](https://img.shields.io/badge/Version-v1.6.0-178260?style=flat)
+![Version: v1.6.1](https://img.shields.io/badge/Version-v1.6.1-178260?style=flat)
 ![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Dependencies: none](https://img.shields.io/badge/Dependencies-none-2ed573?style=flat)
@@ -54,7 +54,7 @@ Open `http://<your-server>:6067` in the browser. That's it.
 If an update is slow or fails, a yellow dot marks the delay. After 15 seconds without a successful update, the dashboard dims the readings and shows their age. It checks again as soon as you return to the tab or reconnect.
 
 > [!WARNING]
-> There is no login. Anyone who can reach the page can see your server data, including the names and users of all running processes. Use it only in your home network or VPN.
+> There is no login. Anyone who can reach the page can see your server data, including process names and users, run a firmware check and change the shared schedule. Use it only on a trusted network or VPN.
 
 ## Run as a service
 
@@ -135,9 +135,15 @@ If your system hides the processes of other users (`hidepid`), they are missing 
 
 Opening Drives loads a separate one-minute cache. The dashboard reads Linux sysfs, udev and matching NVMe or ATA logs in `/var/lib/smartmontools/attrlog.*.csv`. It never opens a disk device or polls sleeping HDDs. Serial numbers stay on the server.
 
-Check the age of each reading. Missing values show as `—`. ATA wear and write counters vary by vendor. Rejected commands can increase the error log count even on healthy drives. Firmware shows the installed version only.
+Check the age of each reading. Missing values show as `—`. ATA wear and write counters vary by vendor. Rejected commands can increase the error log count even on healthy drives.
 
 If logs are unavailable, see the [optional standalone SMART timer](contrib/smart/). The web server needs no extra privileges.
+
+### Firmware checks
+
+**Check now** asks an existing `fwupdmgr` about the local catalog. It never refreshes the catalog, installs software or flashes firmware. A missing update in the catalog does not prove that the installed version is the latest. Missing tools, unsupported drives and ambiguous matches give “Cannot determine”. To protect sleeping disks, the check skips the whole machine if it detects an HDD or an unknown drive type.
+
+Under **Settings**, choose off (default), daily at 09:00, a custom daily time, selected weekdays or a monthly day from 1 to 28. Times follow the server clock. A skipped clock time runs at the first valid minute and a repeated time runs once. Missed checks catch up once. All checks share a one-hour cooldown. The server stores the schedule and cached result in `~/.config/lildashboard/settings.json`.
 
 ## AI usage
 

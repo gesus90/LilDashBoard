@@ -1,4 +1,4 @@
-// LilDashBoard ist ein kleines, nur lesendes Server-Dashboard für Linux.
+// LilDashBoard ist ein kleines Server-Dashboard für Linux.
 // Hier stehen Messung, HTTP-Server und Weboberfläche, in hardware.go die Werte der
 // Ansicht "System", in processes.go die der Ansicht "Prozesse", in drives.go die der
 // Ansicht "Laufwerke", in lang.go die Sprachen und in demo.go der Export der statischen Demo.
@@ -53,7 +53,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.6.0"
+var version = "1.6.1"
 
 // ---------------------------------------------------------------- Werte
 
@@ -1519,7 +1519,7 @@ func buildPage(demo bool) (page []byte, csp string) {
 	return page, csp
 }
 
-func newHandler(c *collector) http.Handler {
+func newHandler(c *collector, fw *firmwareService) http.Handler {
 	page, csp := buildPage(false)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -1542,7 +1542,10 @@ func newHandler(c *collector) http.Handler {
 		w.Write(*b)
 	})
 	mux.Handle("GET /api/processes", &processReader{})
-	mux.Handle("GET /api/drives", &driveReader{read: func() []drive { return readDrives("") }})
+	mux.Handle("GET /api/drives", &driveReader{read: func() []drive { return readDrives("") }, results: fw.results})
+	mux.HandleFunc("GET /api/firmware", fw.status)
+	mux.HandleFunc("PUT /api/firmware/schedule", fw.write)
+	mux.HandleFunc("POST /api/firmware/check", fw.write)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -1626,8 +1629,10 @@ func run() error {
 		go p.run(ctx)
 	}
 
+	fw := newFirmware(ctx, home)
+	go fw.run()
 	server := &http.Server{
-		Handler:           newHandler(c),
+		Handler:           newHandler(c, fw),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -2275,12 +2280,37 @@ const pageHTML = `<!doctype html>
 </section>
 </div>
 <div class="row" id="drives" hidden>
+<section class="card firmware" id="fw-drives">
+<div class="fw-head"><h2 data-t="fw.title"></h2><a href="#settings" data-t="fw.schedule"></a><button type="button" class="fw-action" id="fw-check" data-t="fw.check" disabled></button></div>
+<dl class="fw-times"></dl>
+<p class="fw-note" role="status"></p>
+<p class="fw-message" role="status"></p>
+</section>
 <p id="drive-note" class="card" role="status"><i aria-hidden="true"></i><span></span></p>
 <div id="drive-list"></div>
 <p id="drive-hint" data-t="drive.hint" hidden></p>
 </div>
 <div class="row usage" id="usage" hidden></div>
 <div id="settings" hidden>
+<section id="fw-settings" class="card firmware">
+<div class="fw-head"><h2 data-t="fw.title"></h2><a href="#drives" data-t="drives"></a></div>
+<dl class="fw-times"></dl>
+<fieldset id="fw-fields" disabled data-t-label="fw.schedule">
+<label><span data-t="fw.schedule"></span><select id="fw-mode">
+<option value="off" data-t="fw.off"></option>
+<option value="daily" data-t="fw.daily"></option>
+<option value="dailyAt" data-t="fw.dailyAt"></option>
+<option value="weekly" data-t="fw.weekly"></option>
+<option value="monthly" data-t="fw.monthly"></option>
+</select></label>
+<label hidden><span data-t="fw.time"></span><input id="fw-time" type="time" value="09:00" required></label>
+<label hidden><span data-t="fw.day"></span><select id="fw-day"></select></label>
+<div id="fw-week" role="group" data-t-label="fw.weekdays" hidden></div>
+<button type="button" class="fw-action" id="fw-save" data-t="fw.save" disabled></button>
+</fieldset>
+<p class="fw-note" role="status"></p>
+<p class="fw-message" role="status"></p>
+</section>
 <section class="card looks"><h2 data-t="look"></h2><p class="hint" data-t="look.hint"></p>
 <div role="group" data-t-label="look">
 <button type="button" data-choice="light"><canvas aria-hidden="true"></canvas><span><i class="ic" aria-hidden="true">/*sun*/</i><b data-t="light"></b></span></button>
@@ -2493,9 +2523,9 @@ dd{margin-top:3px;white-space:nowrap}
 #drive-hint{padding:0 4px;word-break:normal}
 #drive-note{display:flex;gap:14px;justify-content:center;align-items:center;padding:24px 12px}
 #drive-note i{display:none}
-#drive-note.loading i{display:block;width:8px;height:8px;border-radius:50%;margin:0 12px;background:var(--accent);box-shadow:-12px 0 var(--free),12px 0 var(--free)}
+#drive-note.loading i,.fw-note.loading::before{content:"";flex:none;display:block;width:8px;height:8px;border-radius:50%;margin:0 12px;background:var(--accent);box-shadow:-12px 0 var(--free),12px 0 var(--free)}
 @media (prefers-reduced-motion:no-preference){
-#drive-note.loading i{animation:waiting .72s steps(1) 3}
+#drive-note.loading i,.fw-note.loading::before{animation:waiting .72s steps(1) 3}
 @keyframes waiting{
 0%{background:var(--free);box-shadow:-12px 0 var(--accent),12px 0 var(--free)}
 33%{background:var(--accent);box-shadow:-12px 0 var(--free),12px 0 var(--free)}
@@ -2687,11 +2717,57 @@ h3{font-size:inherit;font-weight:400;color:var(--accent)}
 .four .t-threads{grid-area:4/1/auto/4;margin-right:calc(var(--old) + 4*var(--p))}
 .four .t-age{grid-area:4/2/auto/4}
 
+/* Firmware */
+.firmware{overflow-wrap:anywhere;word-break:normal}
+#fw-drives{padding:14px 16px}
+.fw-head,.fw-note,#fw-fields,#fw-week{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.fw-head{justify-content:space-between}
+.fw-head h2{position:static;font-size:calc(10*var(--big))}
+.fw-head a{color:var(--accent);text-underline-offset:calc(2*var(--p))}
+#fw-drives .fw-head a{margin-left:auto}
+.fw-times{height:auto;grid-template-columns:repeat(3,minmax(0,1fr));padding:14px 0 0;gap:10px 16px}
+.fw-times dd{white-space:normal}
+.fw-note,.fw-message{margin-top:12px;color:var(--muted);line-height:1.3}
+.fw-note:empty,.fw-message:empty{display:none}
+.fw-note.loading{flex-wrap:nowrap}
+.fw-message{color:var(--accent)}
+.fw-message.error{color:var(--g5)}
+#fw-fields{min-width:0;margin-top:16px;padding-top:14px;border:0;border-top:1px solid var(--line);align-items:end}
+#fw-fields label{min-width:0;display:grid;gap:6px;color:var(--muted)}
+.firmware button,.firmware input,.firmware select{min-width:0;font:inherit;color:var(--text);background:var(--panel);border-radius:9px;border:1px solid var(--free);min-height:44px;padding:6px 12px;cursor:pointer}
+.firmware :is(button,input,select):hover{border-color:var(--accent)}
+#fw-week{gap:6px}
+#fw-week button{min-width:44px;padding:4px 8px}
+#fw-week [aria-pressed=true]{border-color:var(--accent);background:var(--nav);color:var(--accent)}
+.firmware .fw-action{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+#fw-save{margin-left:auto}
+.firmware button:disabled{color:var(--muted);border-color:var(--line);background:var(--bg);cursor:default}
+.fw-result{margin-top:8px;color:var(--muted)}
+.fw-result.update{color:var(--accent)}
+@media (max-width:999px){
+.fw-times{grid-template-columns:minmax(0,1fr);grid-auto-rows:auto;gap:6px}
+.fw-times>div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px}
+.fw-times dd{margin:0}
+}
+@media (max-width:699px){
+#settings #fw-settings,#fw-drives{padding:14px 12px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line),var(--shadow)}
+#settings #fw-settings{margin-bottom:14px}
+.fw-head{gap:10px}
+#fw-drives .fw-head a{margin-left:0}
+.fw-head h2,#fw-fields label:first-child,#fw-save{width:100%}
+#fw-fields label{flex-grow:1}
+#fw-week{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:100%}
+#fw-week button{min-width:0;padding:4px}
+.fw-times{gap:10px}
+.fw-times>div{display:block}
+.fw-times dd{margin-top:3px}
+}
+
 /* Settings */
 #settings .card{flex:none;padding:19px 20px}
 #settings h2{position:static;float:left;font-size:calc(10*var(--big))}
 .hint{color:var(--muted);text-align:right;line-height:calc(11*var(--big))}
-#settings .card>div{clear:both;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding-top:17px}
+#settings :is(.looks,.langs)>div{clear:both;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding-top:17px}
 .looks button,.langs button{border:1px solid var(--line);border-radius:12px;background:none;color:var(--muted);font:inherit;cursor:pointer}
 .looks button{display:grid;gap:14px;padding:16px}
 .looks canvas{width:100%;aspect-ratio:392/228;border-radius:8px;image-rendering:pixelated}
@@ -2845,7 +2921,7 @@ dl{grid-template-columns:1fr 1fr;row-gap:8px;padding-bottom:12px}
 #task-note{padding-left:10px;padding-right:10px}
 #settings .card{display:flex;flex-direction:column;padding:0;background:none;box-shadow:none}
 .hint{order:1;margin-top:20px;text-align:left;line-height:1.4}
-#settings .card>div{grid-template-columns:minmax(0,1fr);gap:12px;padding-top:14px}
+#settings :is(.looks,.langs)>div{grid-template-columns:minmax(0,1fr);gap:12px;padding-top:14px}
 #settings .card>.pair{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .pair :first-child{grid-column:1/-1}
 #settings .langs{margin-top:18px}
@@ -4380,7 +4456,9 @@ const scriptJS = `
     var time = el('p', 'drive-age'), clock = el('i', 'ic', '/*clock*/');
     clock.setAttribute('aria-hidden', 'true');
     time.append(clock, el('span'));
-    card.append(label, status, wear, list, time);
+    var result = el('p', 'fw-result ' + (d.check || ''), d.check ? t('fw.' + d.check) :
+      firmware && (firmware.last || firmware.reason) ? t('fw.unknown') : '—');
+    card.append(label, status, wear, list, result, time);
     return card;
   }
   function drawDrives() {
@@ -4389,7 +4467,7 @@ const scriptJS = `
     note.classList.toggle('loading', !driveData && !driveError);
     setText(note.lastChild, driveError ? say('unavailable') : empty ? t('nodata') : t('drive.loading'));
     if (!driveData) return;
-    var key = [lang, LOCALE, root.dataset.theme].join();
+    var key = [lang, LOCALE, root.dataset.theme, firmware && firmware.last, firmware && firmware.reason].join();
     if (box.data !== driveData || box.key !== key) {
       box.replaceChildren.apply(box, driveData.map(driveCard));
       box.key = key;
@@ -4674,6 +4752,134 @@ const scriptJS = `
     });
   }
 
+  // ---- Firmware und gemeinsamer Zeitplan
+
+  var firmware, fwTimer, fwRequest, fwError, fwDirty, fwWriting, fwMessage = '';
+  function buildFirmware() {
+    for (var i = 1; i <= 28; i++) $('fw-day').append(new Option(i, i));
+    for (var d = 1; d <= 7; d++) {
+      var b = el('button');
+      b.type = 'button';
+      b.value = d;
+      b.setAttribute('aria-pressed', 'false');
+      b.addEventListener('click', function () {
+        this.setAttribute('aria-pressed', String(this.getAttribute('aria-pressed') !== 'true'));
+        edit();
+      });
+      $('fw-week').append(b);
+    }
+    function edit() {
+      fwDirty = true;
+      fwMessage = '';
+      drawFirmware();
+    }
+    $('fw-fields').addEventListener('input', edit);
+    $('fw-save').addEventListener('click', function () { writeFirmware('schedule', schedule()); });
+    $('fw-check').addEventListener('click', function () { writeFirmware('check', {}); });
+  }
+  function schedule() {
+    var s = { mode: $('fw-mode').value };
+    if (s.mode !== 'off' && s.mode !== 'daily') s.time = $('fw-time').value;
+    if (s.mode === 'monthly') s.day = +$('fw-day').value;
+    if (s.mode === 'weekly') {
+      s.weekdays = Array.from($('fw-week').querySelectorAll('[aria-pressed=true]'), function (b) { return +b.value; });
+    }
+    return s;
+  }
+  function fillSchedule(s) {
+    $('fw-mode').value = s.mode;
+    $('fw-time').value = s.time || '09:00';
+    $('fw-day').value = s.day || 1;
+    $('fw-week').querySelectorAll('button').forEach(function (b) {
+      b.setAttribute('aria-pressed', String((s.weekdays || []).indexOf(+b.value) >= 0));
+    });
+  }
+  function drawFirmware() {
+    var settings = view === 'settings', box = settings ? $('fw-settings') : $('fw-drives');
+    var f = firmware || {}, s = schedule(), waiting = !fwError && (!firmware || f.pending || fwWriting === 'check');
+    facts(box.querySelector('dl'), [
+      [t('fw.server'), f.server || '—'], [t('fw.last'), f.last || '—'], [t('fw.next'), f.next || '—']
+    ]);
+    var note = box.querySelector('.fw-note'), message = box.querySelector('.fw-message');
+    note.classList.toggle('loading', waiting);
+    setText(note, fwError ? say('unavailable') : !firmware ? t('query.pending') : waiting ? t('fw.checking') :
+      f.reason ? t('fw.' + f.reason) : t('fw.hint'));
+    message.classList.toggle('error', !!f.storageError || fwMessage === (settings ? 'storage' : 'failed'));
+    if (!settings) {
+      $('fw-check').disabled = !!(demo || waiting || fwWriting || f.retry || fwError);
+      setText(message, f.storageError ? t('fw.storage') : fwMessage === 'failed' ? t('fw.failed') : f.retry ? t('fw.retry', { time: f.retry }) : '');
+      return;
+    }
+    $('fw-fields').disabled = !!(!firmware || fwWriting);
+    $('fw-time').parentNode.hidden = s.time === undefined;
+    $('fw-day').parentNode.hidden = s.mode !== 'monthly';
+    $('fw-week').hidden = s.mode !== 'weekly';
+    $('fw-week').querySelectorAll('button').forEach(function (b) {
+      setText(b, WORDS.weekdays.split(' ')[+b.value % 7]);
+    });
+    var empty = s.weekdays && !s.weekdays.length;
+    $('fw-save').disabled = !!(demo || !fwDirty || empty || (s.time !== undefined && !$('fw-time').validity.valid));
+    setText(message, demo ? t('fw.demo') : f.storageError || fwMessage === 'storage' ? t('fw.storage') :
+      empty ? t('fw.choose') : fwMessage === 'saved' ? t('fw.saved') : '');
+  }
+
+  // Der Status-Abruf des Dashboards wartet weder auf fwupd noch auf einen Schreibzugriff.
+  function stopFirmware() {
+    clearTimeout(fwTimer);
+    if (fwRequest) fwRequest.abort();
+    fwRequest = null;
+  }
+  async function loadFirmware() {
+    if ((view !== 'settings' && view !== 'drives') || document.hidden || fwWriting || fwRequest) return;
+    var abort = fwRequest = new AbortController(), limit = setTimeout(function () { abort.abort(); }, 10000);
+    try {
+      var update;
+      if (demo) update = demo.firmware();
+      else {
+        var res = await fetch('api/firmware', { cache: 'no-store', signal: abort.signal });
+        if (!res.ok) throw new Error();
+        update = await res.json();
+      }
+      if (fwRequest !== abort) return;
+      var changed = firmware && firmware.last !== update.last;
+      if (!fwDirty && JSON.stringify(schedule()) !== JSON.stringify(update.schedule)) {
+        fillSchedule(update.schedule);
+      }
+      firmware = update;
+      fwError = false;
+      if (changed && view === 'drives') { stopDrives(); loadDrives(); }
+    } catch (e) {
+      if (fwRequest !== abort) return;
+      fwError = true;
+    } finally { clearTimeout(limit); }
+    fwRequest = null;
+    drawFirmware();
+    if (view === 'drives') drawDrives();
+    fwTimer = setTimeout(loadFirmware, fwError ? 10000 : firmware.pending ? 700 : 30000);
+  }
+  async function writeFirmware(action, body) {
+    if (demo || fwWriting) return;
+    stopFirmware();
+    fwWriting = action;
+    fwMessage = '';
+    drawFirmware();
+    var abort = new AbortController(), limit = setTimeout(function () { abort.abort(); }, 10000);
+    try {
+      var res = await fetch('api/firmware/' + action, {
+        method: action === 'check' ? 'POST' : 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body), signal: abort.signal, referrerPolicy: 'same-origin'
+      });
+      if (!res.ok && !(action === 'check' && res.status === 429)) throw new Error();
+      if (action === 'schedule') {
+        fwDirty = false;
+        fwMessage = 'saved';
+      }
+    } catch (e) { fwMessage = action === 'check' ? 'failed' : 'storage'; }
+    finally { clearTimeout(limit); }
+    fwWriting = '';
+    loadFirmware();
+  }
+
   // ---- Settings
 
   // Vorschau der Farbschemata mit festen Beispielwerten. "System" zeigt links
@@ -4810,8 +5016,8 @@ const scriptJS = `
     pitch();
     var d = data;
     if (line) { switchView(); title(); }
-    if (view === 'drives') { drawDrives(); return; }
-    if (view === 'settings') { drawLooks(); return; }
+    if (view === 'drives') { drawDrives(); drawFirmware(); return; }
+    if (view === 'settings') { drawLooks(); drawFirmware(); return; }
     if (view === 'processes') { drawTasks(d); return; } // zeigt auch das Warten auf die erste Antwort
     if (!d) return;
     if (view === 'usage') { drawUsage(d); return; }
@@ -4922,6 +5128,7 @@ const scriptJS = `
     if (request) { request.abort(); request = null; }
     if (document.hidden || e.type === 'pagehide') {
       stopDrives();
+      stopFirmware();
       clearTimeout(expiry);
       expiry = 0;
       return;
@@ -4929,6 +5136,8 @@ const scriptJS = `
     if (e.type !== 'pageshow' || e.persisted) {
       stopDrives();
       loadDrives();
+      stopFirmware();
+      loadFirmware();
     }
     if (!expiry) {
       if (linkState === 'offline') {
@@ -4951,6 +5160,8 @@ const scriptJS = `
       view = next;
       stopDrives();
       loadDrives();
+      stopFirmware();
+      loadFirmware();
       tasks = null; // beim nächsten Öffnen wäre die Liste veraltet
       endHover();
       $('main').dataset.view = view;
@@ -4983,6 +5194,7 @@ const scriptJS = `
   document.addEventListener('DOMContentLoaded', function () {
     line = $('cursor');
     buildTasks();
+    buildFirmware();
     applyTheme();
     Object.keys(LANGS).forEach(function (code) {
       var b = el('button', '', LANGS[code].name);

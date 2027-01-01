@@ -178,3 +178,12 @@ Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
 - Geprüft mit gofmt, go vet, go test einschließlich Race-Check, Builds für amd64 und arm64, arm64-Tests unter QEMU und Headless-Chromium in hell und dunkel. Beide lokalen NVMe-Laufwerke mit den Quellen abgeglichen.
 - SATA und Standby mit Testdaten geprüft. Keine echte HDD, kein Lauf des root-Timers, kein Deployment.
 - Abnahme und Deployment (Mokona): ein Commit auf v1.5.2, gofmt, go vet, go test -race, go build erneut fehlerfrei, Diff und Screenshots geprüft, Abgleich mit echten Seriennummern und Keys ohne Treffer; Dienst auf Port 6067, Cloudflare-Demo und Tag v1.6.0 ausgerollt.
+
+## 2027-01-01 – v1.6.1 Firmware-Check mit Zeitplan (Codex)
+
+- Laufwerke zeigen Firmware-Updates aus dem lokalen fwupd-Katalog. Abfragen laufen im Hintergrund und teilen sich einen Cache und eine Stunde Mindestabstand. Bei HDDs oder unklarer Rotation entfällt die Abfrage zum Schutz schlafender Platten.
+- Der gemeinsame Zeitplan ist standardmäßig aus. Tägliche, wöchentliche und monatliche Termine folgen der Serverzeit, auch bei Zeitumstellungen. Verpasste Läufe werden einmal nachgeholt.
+- Ohne Login können alle Besucher prüfen und den Zeitplan ändern. Feste JSON-Felder, Origin- und Host-Prüfung, Größenlimit und atomare Speicherung. Acht Sprachen, CJK-Zeichen und Demo ergänzt.
+- gofmt, go vet, Race-Test, Builds für amd64 und arm64, arm64-Tests unter QEMU und Headless-Chromium bei 320, 390 und 1440 px in Hell und Dunkel bestanden.
+- Lokal fehlt fwupdmgr. Katalogantworten, verzögerte Abfragen und HDD-Schutz mit Testdaten geprüft. Kein Deployment.
+- Abnahme und Deployment (Mokona): Diff, Schreibroute, gofmt, go vet, go test -race und Build geprüft; Dienst auf Port 6067, Cloudflare-Demo und Tag v1.6.1 ausgerollt. Penpot-Abgleich läuft getrennt.

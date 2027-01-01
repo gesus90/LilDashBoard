@@ -207,9 +207,9 @@ const demoJS = `
   function drives() {
     var now = Date.now(), at = Math.floor(now / (30 * MINUTE)) * 30 * MINUTE;
     return { now: now, drives: [
-      { name: 'nvme0n1', kind: 'SSD', model: 'Orbit M1', size: 1e12, firmware: 'M1.04', at: at,
+      { name: 'nvme0n1', kind: 'SSD', model: 'Orbit M1', size: 1e12, firmware: 'M1.04', check: 'update', at: at,
         health: 'passed', hours: 3510, temp: 38, wear: 6, spare: 100, written: 14.8e12, cycles: 76, unsafe: 2, media: 0, logEntries: 31 },
-      { name: 'nvme1n1', kind: 'SSD', model: 'Orbit Pro', size: 2e12, firmware: 'P2.08', at: at,
+      { name: 'nvme1n1', kind: 'SSD', model: 'Orbit Pro', size: 2e12, firmware: 'P2.08', check: 'none', at: at,
         health: 'worn', hours: 36214, temp: 51, wear: 102, spare: 74, written: 1.24e15, cycles: 612, unsafe: 17, media: 0, logEntries: 0 },
       { name: 'sda', kind: 'HDD', model: 'Fjord 20', size: 20e12, firmware: 'F3.02', at: at, health: 'standby' },
       { name: 'sdb', kind: 'HDD', model: 'Fjord 18', size: 18e12, firmware: 'F3.01', at: at,
@@ -218,11 +218,23 @@ const demoJS = `
         health: 'passed', hours: 12131, temp: 33, cycles: 139 },
       { name: 'sdd', kind: 'HDD', model: 'Fjord 12', size: 12e12, firmware: 'F2.13', at: at - HOUR,
         health: 'passed', hours: 8050, temp: 28, cycles: 574 },
-      { name: 'sde', kind: 'SSD', model: 'Pulse S5', size: 500e9, firmware: 'S5.07', at: at,
+      { name: 'sde', kind: 'SSD', model: 'Pulse S5', size: 500e9, firmware: 'S5.07', check: 'none', at: at,
         health: 'passed', hours: 2486, temp: 41, cycles: 64 }
     ] };
   }
-  window.lilDemo = { status: status, drives: drives, processes: function () {
+  function firmware() {
+    var now = Date.now(), today = Math.floor(now / DAY) * DAY, last, next;
+    for (var i = -7; i <= 7; i++) {
+      var at = today + i * DAY + 9 * HOUR, day = new Date(at).getUTCDay();
+      if (day !== 3 && day !== 5) continue;
+      if (at <= now) last = at;
+      else { next = at; break; }
+    }
+    function stamp(t) { return new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'; }
+    return { schedule: { mode: 'weekly', time: '09:00', weekdays: [3, 5] },
+      server: stamp(now), last: stamp(last), next: stamp(next) };
+  }
+  window.lilDemo = { status: status, drives: drives, firmware: firmware, processes: function () {
     var now = Date.now(), i = loop(Math.floor(now / 1000 / STEP));
     return processes(now, i, memory(tape.ram[i] / 100));
   } };
