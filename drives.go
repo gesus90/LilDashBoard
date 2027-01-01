@@ -19,12 +19,10 @@ import (
 )
 
 type drive struct {
-	Name     string `json:"name"` // Kernelname, z.B. nvme0n1
-	Kind     string `json:"kind"`
-	Model    string `json:"model"`
-	Firmware string `json:"firmware"`
-	Check    string `json:"check,omitempty"`
-	key      string
+	Name     string     `json:"name"` // Kernelname, z.B. nvme0n1
+	Kind     string     `json:"kind"`
+	Model    string     `json:"model"`
+	Firmware string     `json:"firmware"`
 	Size     uint64     `json:"size"`
 	Health   string     `json:"health"`
 	Alert    string     `json:"alert,omitempty"`
@@ -37,7 +35,6 @@ type drive struct {
 // an, auch bei langsamen Dateizugriffen bleiben HTTP und Status-Poll frei.
 type driveReader struct {
 	read    func() ([]drive, []raidArray)
-	results func() (map[string]string, bool)
 	types   *typeCounter // nil = abgeschaltet
 	mu      sync.Mutex
 	list    []drive
@@ -62,7 +59,7 @@ func (d *driveReader) cached() ([]drive, []raidArray, bool) {
 	return list, arrays, pending
 }
 
-// Die Kurzform löst weder eine Dateizählung noch einen Firmware-Check aus.
+// Die Kurzform löst keine Dateizählung aus.
 // Der erste Abruf wartet auch bei einem langsamen Laufwerk nicht.
 func (d *driveReader) alerts(w http.ResponseWriter, _ *http.Request) {
 	list, arrays, pending := d.cached()
@@ -98,17 +95,6 @@ func (d *driveReader) alerts(w http.ResponseWriter, _ *http.Request) {
 func (d *driveReader) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	cached, arrays, pending := d.cached()
 	list, counting := slices.Clone(cached), false
-	if d.results != nil {
-		if results, checked := d.results(); checked {
-			for i := range list {
-				status := results[list[i].key]
-				if list[i].key == "" || (status != "update" && status != "none") {
-					status = "unknown"
-				}
-				list[i].Check = status
-			}
-		}
-	}
 	if d.types != nil {
 		counting = d.types.fill(list)
 	}
@@ -128,7 +114,6 @@ var diskName = regexp.MustCompile(`^(nvme[0-9]+n[0-9]+|[shv]d[a-z]+|xvd[a-z]+|mm
 
 func readDrives(root string) []drive {
 	list := []drive{}
-	boot := readString(root + "/proc/sys/kernel/random/boot_id")
 	disks, _ := os.ReadDir(root + "/sys/block")
 	disks = slices.DeleteFunc(disks, func(disk os.DirEntry) bool { return !diskName.MatchString(disk.Name()) })
 	// SATA vorab zuordnen: Passt ein Protokoll zu zwei Laufwerken, gehört es keinem sicher.
@@ -167,7 +152,6 @@ func readDrives(root string) []drive {
 		}
 		nvme := strings.HasPrefix(name, "nvme")
 		serials := d.identity(root, dir, nvme)
-		d.key = firmwareKey(d, boot, seq)
 		if nvme {
 			d.Reading = nvmeLog(root+logs, d.Model, serials[0], dir)
 		} else if log := found[name]; owners[log.path] == 1 {

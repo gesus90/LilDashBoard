@@ -28,7 +28,7 @@ func TestChatPage(t *testing.T) {
 		if enabled {
 			chat = &chatServer{}
 		}
-		h := newHandler(&collector{}, &firmwareService{}, nil, nil, chat)
+		h := newHandler(&collector{}, nil, nil, nil, chat)
 		for _, proxy := range []bool{false, true} {
 			r := terminalRequest("/")
 			if proxy {
@@ -218,7 +218,7 @@ func TestChatSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(newHandler(&collector{}, &firmwareService{}, nil, nil, s))
+	server := httptest.NewServer(newHandler(&collector{}, nil, nil, nil, s))
 	defer server.Close()
 	defer s.close()
 	var logs bytes.Buffer

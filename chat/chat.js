@@ -70,7 +70,7 @@
       $('chat-level').hidden = !model || !model.variants.length;
       setText($('chat-level'), level || label('default'));
       $('chat-yolo').setAttribute('aria-pressed', String(yolo));
-      setText($('chat-yolo'), 'YOLO ' + (yolo ? label('on') : t('fw.off')));
+      setText($('chat-yolo'), 'YOLO ' + (yolo ? label('on') : label('off')));
       input.placeholder = readOnly ? label('archive') : label('message') + ' …';
       $('chat-empty').hidden = !!messages.childElementCount || busy;
       var choices = $('chat-choices');
@@ -320,7 +320,7 @@
         return;
       }
       var res = await saveDuration(Number(raw));
-      out.textContent = res.ok ? (res.demo ? t('fw.demo') : label('durationSaved')) : (res.expired ? '' : label('error'));
+      out.textContent = res.ok ? (res.demo ? t('settings.demo') : label('durationSaved')) : (res.expired ? '' : label('error'));
     };
     [manager, picker, sessionDialog].forEach(function (dialog) {
       dialog.querySelector('.chat-x').onclick = function () { dialog.close(); };

@@ -64,7 +64,7 @@
         return;
       }
       var res = await saveDuration(Number(raw));
-      out.textContent = res.ok ? (res.demo ? t('fw.demo') : t('chat.durationSaved')) :
+      out.textContent = res.ok ? (res.demo ? t('settings.demo') : t('chat.durationSaved')) :
         res.forbidden ? t('term.durationChat') : (res.expired ? '' : t('chat.error'));
     });
     function modifier(on) {

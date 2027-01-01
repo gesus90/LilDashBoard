@@ -99,7 +99,7 @@ type agentProcess struct {
 
 // startChild startet eine CLI und meldet ihr Ende. Pdeathsig gilt dem Thread, der
 // sie gestartet hat, nicht dem Dienst. Andere Aufgaben beenden ihren Thread
-// (filetypes.go, lvfs.go), daher bleibt dieser bis zum Ende der CLI reserviert.
+// (filetypes.go), daher bleibt dieser bis zum Ende der CLI reserviert.
 func startChild(cmd *exec.Cmd) (<-chan struct{}, error) {
 	started, done := make(chan error, 1), make(chan struct{})
 	go func() {

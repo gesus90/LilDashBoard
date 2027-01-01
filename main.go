@@ -2,8 +2,7 @@
 // Hier stehen Messung, HTTP-Server und Weboberfläche, in hardware.go die Werte der
 // Ansicht "System", in processes.go die der Ansicht "Prozesse", in drives.go und
 // raid.go die der Ansicht "Laufwerke", in filetypes.go deren Dateitypen, in
-// firmware.go und lvfs.go der Firmware-Check, in lang.go die Sprachen und in
-// demo.go der Export der statischen Demo.
+// lang.go die Sprachen und in demo.go der Export der statischen Demo.
 package main
 
 import (
@@ -57,7 +56,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.8.5"
+var version = "1.8.6"
 
 // ---------------------------------------------------------------- Werte
 
@@ -1590,11 +1589,11 @@ func buildPageOpts(demo, withTerminal bool, mode chatMode, settingsLive bool, lo
 	return page, csp
 }
 
-func newHandler(c *collector, fw *firmwareService, types *typeCounter, terminal *terminalServer, chat *chatServer) http.Handler {
-	return makeHandler(c, fw, types, terminal, chat, "")
+func newHandler(c *collector, settings *settingsStore, types *typeCounter, terminal *terminalServer, chat *chatServer) http.Handler {
+	return makeHandler(c, settings, types, terminal, chat, "")
 }
 
-func makeHandler(c *collector, fw *firmwareService, types *typeCounter, terminal *terminalServer, chat *chatServer, settingsHost string) http.Handler {
+func makeHandler(c *collector, settings *settingsStore, types *typeCounter, terminal *terminalServer, chat *chatServer, settingsHost string) http.Handler {
 	mode := chatDisabled
 	if chat != nil {
 		mode = chatBlocked
@@ -1637,9 +1636,7 @@ func makeHandler(c *collector, fw *firmwareService, types *typeCounter, terminal
 	if settingsGate == nil {
 		settingsGate = &terminalServer{host: settingsHost}
 	}
-	var settings *settingsStore
-	if fw != nil && fw.settings != nil {
-		settings = fw.settings
+	if settings != nil {
 		mux.HandleFunc("GET /api/settings", settings.handleGet(settingsGate))
 		mux.HandleFunc("PUT /api/settings", settings.handlePut(settingsGate))
 	}
@@ -1681,7 +1678,7 @@ func makeHandler(c *collector, fw *firmwareService, types *typeCounter, terminal
 		w.Write(*b)
 	})
 	mux.Handle("GET /api/processes", &processReader{})
-	drives := &driveReader{results: fw.results, types: types, read: func() ([]drive, []raidArray) {
+	drives := &driveReader{types: types, read: func() ([]drive, []raidArray) {
 		list := readDrives("")
 		c.mu.Lock()
 		fs := c.fs
@@ -1690,9 +1687,6 @@ func makeHandler(c *collector, fw *firmwareService, types *typeCounter, terminal
 	}}
 	mux.Handle("GET /api/drives", drives)
 	mux.HandleFunc("GET /api/drives/alerts", drives.alerts)
-	mux.HandleFunc("GET /api/firmware", fw.status)
-	mux.HandleFunc("PUT /api/firmware/schedule", fw.write)
-	mux.HandleFunc("POST /api/firmware/check", fw.write)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -1735,7 +1729,7 @@ func run() error {
 	zai := flag.String("zai", env("ZAI", home+"/.config/lildashboard/zai.key"), "`file` with the Z.AI Coding Plan key; \"off\" disables it")
 	router := flag.String("openrouter", env("OPENROUTER", home+"/.config/lildashboard/openrouter.key"), "`file` with the OpenRouter key; \"off\" disables it")
 	count := flag.String("filetypes", "ssd", "count space per file type on \"ssd\" drives, on \"all\" local drives (wakes sleeping HDDs) or \"off\"")
-	firmware := flag.String("firmware", "lvfs", "firmware check against the \"lvfs\" catalog, which it downloads when you run or schedule a check, or \"off\"")
+	flag.String("firmware", "", "ignored, so that start commands from older versions still work")
 	enableChat := flag.Bool("chat", false, "enable private LilChat with OpenCode, Codex, Claude Code and agy (use HTTPS or Tailscale)")
 	enableTerminal := flag.Bool("terminal", false, "enable the private web terminal (use HTTPS or Tailscale)")
 	sshPort := flag.Int("terminal-port", 22, "local SSH port for -terminal")
@@ -1759,9 +1753,6 @@ func run() error {
 	}
 	if !slices.Contains([]string{"ssd", "all", "off"}, *count) {
 		return errors.New("-filetypes must be ssd, all or off")
-	}
-	if *firmware != "lvfs" && *firmware != "off" {
-		return errors.New("-firmware must be lvfs or off")
 	}
 	var audit *auditLog
 	if filepath.IsAbs(home) {
@@ -1835,24 +1826,12 @@ func run() error {
 		go p.run(ctx)
 	}
 
-	var check func(context.Context, time.Time) firmwareResult
-	if *firmware == "lvfs" {
-		cache := ""
-		if dir, err := os.UserCacheDir(); err == nil {
-			cache = filepath.Join(dir, "lildashboard", "lvfs.json")
-		}
-		check = newCatalog(cache).check
-	}
-	fw := newFirmwareWithStore(ctx, settings, audit, check)
-	if check != nil {
-		go fw.run()
-	}
 	var types *typeCounter
 	if *count != "off" {
 		types = newTypeCounter(ctx, *count == "all")
 	}
 	server := &http.Server{
-		Handler:           makeHandler(c, fw, types, terminal, chat, *terminalHost),
+		Handler:           makeHandler(c, settings, types, terminal, chat, *terminalHost),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -2510,36 +2489,11 @@ const pageHTML = `<!doctype html>
 <div class="row" id="drives" hidden>
 <p id="drive-note" class="card" role="status"><i aria-hidden="true"></i><span></span></p>
 <div id="drive-list"></div>
-<section class="card firmware" id="fw-drives">
-<div class="fw-head"><h2 data-t="fw.title"></h2><a href="#settings" data-t="fw.schedule"></a><button type="button" class="fw-action" id="fw-check" data-t="fw.check" disabled></button></div>
-<dl class="fw-times"></dl>
-<p class="fw-note" role="status"></p>
-<p class="fw-message" role="status"></p>
-</section>
 <p id="drive-hint" data-t="drive.hint" hidden></p>
 <p id="types-hint" hidden><span data-t="types.hint"></span> <span data-t="types.option"></span></p>
 </div>
 <div class="row usage" id="usage" hidden></div>
 <!--CHAT--><!--TERMINAL--><div id="settings" hidden>
-<section id="fw-settings" class="card firmware">
-<div class="fw-head"><h2 data-t="fw.title"></h2><a href="#drives" data-t="drives"></a></div>
-<dl class="fw-times"></dl>
-<fieldset id="fw-fields" disabled data-t-label="fw.schedule">
-<label><span data-t="fw.schedule"></span><select id="fw-mode">
-<option value="off" data-t="fw.off"></option>
-<option value="daily" data-t="fw.daily"></option>
-<option value="dailyAt" data-t="fw.dailyAt"></option>
-<option value="weekly" data-t="fw.weekly"></option>
-<option value="monthly" data-t="fw.monthly"></option>
-</select></label>
-<label hidden><span data-t="fw.time"></span><input id="fw-time" type="time" value="09:00" required></label>
-<label hidden><span data-t="fw.day"></span><select id="fw-day"></select></label>
-<div id="fw-week" role="group" data-t-label="fw.weekdays" hidden></div>
-<button type="button" class="fw-action" id="fw-save" data-t="fw.save" disabled></button>
-</fieldset>
-<p class="fw-note" role="status"></p>
-<p class="fw-message" role="status"></p>
-</section>
 <section class="card looks"><h2 data-t="look"></h2><p class="hint" data-t="look.hint"></p>
 <div role="group" data-t-label="look">
 <button type="button" data-choice="light"><canvas aria-hidden="true"></canvas><span><i class="ic" aria-hidden="true">/*sun*/</i><b data-t="light"></b></span></button>
@@ -2550,7 +2504,7 @@ const pageHTML = `<!doctype html>
 <div class="pair" role="group" data-t-label="lang"><button type="button" data-lang="system" data-t="auto"></button></div></section>
 <p id="settings-note" class="settings-note" role="status"></p>
 <section id="activity-log" class="card audit">
-<div class="log-head"><h2 data-t="log.title"></h2><div class="log-tools"><div id="log-filters" role="group" data-t-label="log.title" hidden></div><button type="button" class="fw-action" id="log-refresh" data-t="log.refresh" hidden></button></div></div>
+<div class="log-head"><h2 data-t="log.title"></h2><div class="log-tools"><div id="log-filters" role="group" data-t-label="log.title" hidden></div><button type="button" id="log-refresh" data-t="log.refresh" hidden></button></div></div>
 <p class="log-hint" data-t="log.hint"></p>
 <p class="log-note" role="status"></p>
 <div id="log-list" class="log-list" hidden></div>
@@ -2848,9 +2802,9 @@ dd{margin-top:3px;white-space:nowrap}
 }
 #drive-note{display:flex;gap:14px;justify-content:center;align-items:center;padding:24px 12px}
 #drive-note i{display:none}
-#drive-note.loading i,.drive-age.loading i,.fw-note.loading::before{content:"";flex:none;display:block;width:8px;height:8px;border-radius:50%;margin:0 12px;background:var(--accent);box-shadow:-12px 0 var(--free),12px 0 var(--free)}
+#drive-note.loading i,.drive-age.loading i{content:"";flex:none;display:block;width:8px;height:8px;border-radius:50%;margin:0 12px;background:var(--accent);box-shadow:-12px 0 var(--free),12px 0 var(--free)}
 @media (prefers-reduced-motion:no-preference){
-#drive-note.loading i,.drive-age.loading i,.fw-note.loading::before{animation:waiting .72s steps(1) 3}
+#drive-note.loading i,.drive-age.loading i{animation:waiting .72s steps(1) 3}
 @keyframes waiting{
 0%{background:var(--free);box-shadow:-12px 0 var(--accent),12px 0 var(--free)}
 33%{background:var(--accent);box-shadow:-12px 0 var(--free),12px 0 var(--free)}
@@ -3049,57 +3003,13 @@ h3{font-size:inherit;font-weight:400;color:var(--accent)}
 .four .t-threads{grid-area:4/1/auto/4;margin-right:calc(var(--old) + 4*var(--p))}
 .four .t-age{grid-area:4/2/auto/4}
 
-/* Firmware */
-.firmware{overflow-wrap:anywhere;word-break:normal}
-#fw-drives{padding:14px 16px}
-.fw-head,.fw-note,#fw-fields,#fw-week{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.fw-head{justify-content:space-between}
-.fw-head h2{position:static;font-size:calc(10*var(--big))}
-.fw-head a{color:var(--accent);text-underline-offset:calc(2*var(--p))}
-#fw-drives .fw-head a{margin-left:auto}
-.fw-times{height:auto;grid-template-columns:repeat(3,minmax(0,1fr));padding:14px 0 0;gap:10px 16px}
-.fw-times dd{white-space:normal}
-.fw-note,.fw-message{margin-top:12px;color:var(--muted);line-height:1.3}
-.fw-note:empty,.fw-message:empty{display:none}
-.fw-note.loading{flex-wrap:nowrap}
-.fw-message{color:var(--accent)}
-.fw-message.error{color:var(--g5)}
-#fw-fields{min-width:0;margin-top:16px;padding-top:14px;border:0;border-top:1px solid var(--line);align-items:end}
-#fw-fields label{min-width:0;display:grid;gap:6px;color:var(--muted)}
-.firmware button,.firmware input,.firmware select{min-width:0;font:inherit;color:var(--text);background:var(--panel);border-radius:9px;border:1px solid var(--free);min-height:44px;padding:6px 12px;cursor:pointer}
-.firmware :is(button,input,select):hover{border-color:var(--accent)}
-#fw-week{gap:6px}
-#fw-week button{min-width:44px;padding:4px 8px}
-#fw-week [aria-pressed=true]{border-color:var(--accent);background:var(--nav);color:var(--accent)}
-.firmware .fw-action{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
-#fw-save{margin-left:auto}
-.firmware button:disabled{color:var(--muted);border-color:var(--line);background:var(--bg);cursor:default}
-.fw-result{margin-top:8px;color:var(--muted)}
-.fw-result.update{color:var(--accent)}
-@media (max-width:999px){
-.fw-times{grid-template-columns:minmax(0,1fr);grid-auto-rows:auto;gap:6px}
-.fw-times>div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px}
-.fw-times dd{margin:0}
-}
+/* Settings */
 @media (max-width:699px){
-#settings #fw-settings,#fw-drives,#settings #activity-log{padding:14px 12px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line),var(--shadow)}
-#settings #fw-settings{margin-bottom:14px}
-#settings #activity-log{margin-top:14px}
+#settings #activity-log{padding:14px 12px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line),var(--shadow);margin-top:14px}
 .log-tools{margin-left:0;width:100%}
 .log-peer{margin-left:0}
 .log-row{gap:4px 8px;padding:8px 10px}
-.fw-head{gap:10px}
-#fw-drives .fw-head a{margin-left:0}
-.fw-head h2,#fw-fields label:first-child,#fw-save{width:100%}
-#fw-fields label{flex-grow:1}
-#fw-week{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:100%}
-#fw-week button{min-width:0;padding:4px}
-.fw-times{gap:10px}
-.fw-times>div{display:block}
-.fw-times dd{margin-top:3px}
 }
-
-/* Settings */
 #settings .card{flex:none;padding:19px 20px}
 #settings h2{position:static;float:left;font-size:calc(10*var(--big))}
 .hint{color:var(--muted);text-align:right;line-height:calc(11*var(--big))}
@@ -3287,6 +3197,7 @@ dl{grid-template-columns:1fr 1fr;row-gap:8px;padding-bottom:12px}
 #settings :is(.looks,.langs)>div{grid-template-columns:minmax(0,1fr);gap:12px;padding-top:14px}
 #settings .card>.pair{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .pair :first-child{grid-column:1/-1}
+#settings .looks{margin-top:14px}
 #settings .langs{margin-top:18px}
 .langs [aria-pressed=false]{background:var(--panel)}
 .looks button{grid-template-columns:minmax(0,150fr) minmax(0,168fr);gap:16px;align-items:center;padding:19px 15px;background:var(--panel);box-shadow:var(--shadow)}
@@ -5005,11 +4916,9 @@ const scriptJS = `
       [t('drive.log'), amount(d.logEntries)],
       [t('drive.firmware'), d.firmware || '—']
     ]);
-    var result = el('p', 'fw-result ' + (d.check || ''), d.check ? t('fw.' + d.check) :
-      firmware && (firmware.last || firmware.reason) ? t('fw.unknown') : '—');
     smart.append(status);
     if (d.smartAt) smart.append(driveAge('', d.smartAt, 'drive.verdict'));
-    smart.append(wear, list, result, driveAge('', d.at, 'drive.age'));
+    smart.append(wear, list, driveAge('', d.at, 'drive.age'));
     if (d.standbyAt) smart.append(driveAge('', d.standbyAt, 'drive.sleepAge'));
     body.append(smart);
     if (d.types) body.append(typesPart(d.types));
@@ -5083,7 +4992,7 @@ const scriptJS = `
     note.classList.toggle('loading', !driveData && !driveError);
     setText(note.lastChild, driveError ? say('unavailable') : empty ? t('nodata') : t('drive.loading'));
     if (!driveData) return;
-    var key = [lang, LOCALE, root.dataset.theme, firmware && firmware.last, firmware && firmware.reason].join();
+    var key = [lang, LOCALE, root.dataset.theme].join();
     if (box.data !== driveData || box.arrays !== driveArrays || box.key !== key) {
       var previous = new Map(), focused = document.activeElement?.parentElement?.dataset.key;
       box.querySelectorAll('details').forEach(function (item) { previous.set(item.dataset.key, item); });
@@ -5376,135 +5285,6 @@ const scriptJS = `
     });
   }
 
-  // ---- Firmware und gemeinsamer Zeitplan
-
-  var firmware, fwTimer, fwRequest, fwError, fwDirty, fwWriting, fwMessage = '';
-  function buildFirmware() {
-    for (var i = 1; i <= 28; i++) $('fw-day').append(new Option(i, i));
-    for (var d = 1; d <= 7; d++) {
-      var b = el('button');
-      b.type = 'button';
-      b.value = d;
-      b.setAttribute('aria-pressed', 'false');
-      b.addEventListener('click', function () {
-        this.setAttribute('aria-pressed', String(this.getAttribute('aria-pressed') !== 'true'));
-        edit();
-      });
-      $('fw-week').append(b);
-    }
-    function edit() {
-      fwDirty = true;
-      fwMessage = '';
-      drawFirmware();
-    }
-    $('fw-fields').addEventListener('input', edit);
-    $('fw-save').addEventListener('click', function () { writeFirmware('schedule', schedule()); });
-    $('fw-check').addEventListener('click', function () { writeFirmware('check', {}); });
-  }
-  function schedule() {
-    var s = { mode: $('fw-mode').value };
-    if (s.mode !== 'off' && s.mode !== 'daily') s.time = $('fw-time').value;
-    if (s.mode === 'monthly') s.day = +$('fw-day').value;
-    if (s.mode === 'weekly') {
-      s.weekdays = Array.from($('fw-week').querySelectorAll('[aria-pressed=true]'), function (b) { return +b.value; });
-    }
-    return s;
-  }
-  function fillSchedule(s) {
-    $('fw-mode').value = s.mode;
-    $('fw-time').value = s.time || '09:00';
-    $('fw-day').value = s.day || 1;
-    $('fw-week').querySelectorAll('button').forEach(function (b) {
-      b.setAttribute('aria-pressed', String((s.weekdays || []).indexOf(+b.value) >= 0));
-    });
-  }
-  function drawFirmware() {
-    var settings = view === 'settings', box = settings ? $('fw-settings') : $('fw-drives');
-    var f = firmware || {}, s = schedule(), waiting = !fwError && (!firmware || f.pending || fwWriting === 'check');
-    facts(box.querySelector('dl'), [
-      [t('fw.server'), f.server || '—'], [t('fw.last'), f.last || '—'], [t('fw.next'), f.next || '—']
-    ]);
-    var note = box.querySelector('.fw-note'), message = box.querySelector('.fw-message');
-    note.classList.toggle('loading', waiting);
-    setText(note, fwError ? say('unavailable') : !firmware ? t('query.pending') : waiting ? t('fw.checking') :
-      f.reason ? t('fw.' + f.reason) : f.catalog ? t('fw.catalog', { time: f.catalog }) : t('fw.hint'));
-    message.classList.toggle('error', !!f.storageError || fwMessage === (settings ? 'storage' : 'failed'));
-    if (!settings) {
-      $('fw-check').disabled = !!(demo || waiting || fwWriting || f.retry || fwError || f.reason === 'disabled');
-      setText(message, f.storageError ? t('fw.storage') : fwMessage === 'failed' ? t('fw.failed') : f.retry ? t('fw.retry', { time: f.retry }) : '');
-      return;
-    }
-    $('fw-fields').disabled = !!(!firmware || fwWriting || f.reason === 'disabled');
-    $('fw-time').parentNode.hidden = s.time === undefined;
-    $('fw-day').parentNode.hidden = s.mode !== 'monthly';
-    $('fw-week').hidden = s.mode !== 'weekly';
-    $('fw-week').querySelectorAll('button').forEach(function (b) {
-      setText(b, WORDS.weekdays.split(' ')[+b.value % 7]);
-    });
-    var empty = s.weekdays && !s.weekdays.length;
-    $('fw-save').disabled = !!(demo || !fwDirty || empty || (s.time !== undefined && !$('fw-time').validity.valid));
-    setText(message, demo ? t('fw.demo') : f.storageError || fwMessage === 'storage' ? t('fw.storage') :
-      empty ? t('fw.choose') : fwMessage === 'saved' ? t('fw.saved') : '');
-  }
-
-  // Der Status-Abruf des Dashboards wartet weder auf den Katalog noch auf einen Schreibzugriff.
-  function stopFirmware() {
-    clearTimeout(fwTimer);
-    if (fwRequest) fwRequest.abort();
-    fwRequest = null;
-  }
-  async function loadFirmware() {
-    if ((view !== 'settings' && view !== 'drives') || document.hidden || fwWriting || fwRequest) return;
-    var abort = fwRequest = new AbortController(), limit = setTimeout(function () { abort.abort(); }, 10000);
-    try {
-      var update;
-      if (demo) update = demo.firmware();
-      else {
-        var res = await fetch('api/firmware', { cache: 'no-store', signal: abort.signal });
-        if (!res.ok) throw new Error();
-        update = await res.json();
-      }
-      if (fwRequest !== abort) return;
-      var changed = firmware && firmware.last !== update.last;
-      if (!fwDirty && JSON.stringify(schedule()) !== JSON.stringify(update.schedule)) {
-        fillSchedule(update.schedule);
-      }
-      firmware = update;
-      fwError = false;
-      if (changed && view === 'drives') { stopDrives(); loadDrives(); }
-    } catch (e) {
-      if (fwRequest !== abort) return;
-      fwError = true;
-    } finally { clearTimeout(limit); }
-    fwRequest = null;
-    drawFirmware();
-    if (view === 'drives') drawDrives();
-    fwTimer = setTimeout(loadFirmware, fwError ? 10000 : firmware.pending ? 700 : 30000);
-  }
-  async function writeFirmware(action, body) {
-    if (demo || fwWriting) return;
-    stopFirmware();
-    fwWriting = action;
-    fwMessage = '';
-    drawFirmware();
-    var abort = new AbortController(), limit = setTimeout(function () { abort.abort(); }, 10000);
-    try {
-      var res = await fetch('api/firmware/' + action, {
-        method: action === 'check' ? 'POST' : 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body), signal: abort.signal, referrerPolicy: 'same-origin'
-      });
-      if (!res.ok && !(action === 'check' && res.status === 429)) throw new Error();
-      if (action === 'schedule') {
-        fwDirty = false;
-        fwMessage = 'saved';
-        if (view === 'settings') loadLog();
-      }
-    } catch (e) { fwMessage = action === 'check' ? 'failed' : 'storage'; }
-    finally { clearTimeout(limit); }
-    fwWriting = '';
-    loadFirmware();
-  }
-
   // ---- Geteilte Einstellungen & Protokoll
 
   function captureLegacyPrefs() {
@@ -5529,7 +5309,7 @@ const scriptJS = `
     var note = $('settings-note');
     if (!note) return;
     note.classList.toggle('error', !demo && settingsStorageErr);
-    setText(note, demo ? t('fw.demo') : settingsStorageErr ? t('fw.storage') : SETTINGS_ENDPOINT ? t('settings.shared') : '');
+    setText(note, demo ? t('settings.demo') : settingsStorageErr ? t('settings.storage') : SETTINGS_ENDPOINT ? t('settings.shared') : '');
   }
   function applyServerSettings(srv, allowMigrate) {
     if (!srv || typeof srv !== 'object') return;
@@ -5646,7 +5426,6 @@ const scriptJS = `
       lang: t('lang'),
       theme: t('look'),
       sessionDays: t('chat.duration'),
-      'firmware.schedule': t('fw.title'),
       'processes.by': t('processes'),
       'processes.dir': t('processes'),
       'processes.kernel': t('kernel'),
@@ -5655,7 +5434,6 @@ const scriptJS = `
     return label + ': ' + val;
   }
   function scopeLabel(scope) {
-    if (scope === 'firmware') return t('fw.title');
     if (scope === 'chat' || scope === 'terminal' || scope === 'settings') return t(scope);
     return scope;
   }
@@ -5689,7 +5467,6 @@ const scriptJS = `
     }
     var visible = logEntries.filter(function (ev) {
       if (logFilter === 'all') return true;
-      if (logFilter === 'settings') return ev.scope === 'settings' || ev.scope === 'firmware';
       return ev.scope === logFilter;
     });
     list.replaceChildren();
@@ -5914,8 +5691,8 @@ const scriptJS = `
     if (line) { switchView(); title(); }
     if (view === 'chat') { if (chat) chat.draw(); return; }
     if (view === 'terminal') { terminal.draw(); return; }
-    if (view === 'drives') { drawDrives(); drawFirmware(); return; }
-    if (view === 'settings') { drawLooks(); drawFirmware(); return; }
+    if (view === 'drives') { drawDrives(); return; }
+    if (view === 'settings') { drawLooks(); return; }
     if (view === 'processes') { drawTasks(d); return; } // zeigt auch das Warten auf die erste Antwort
     if (!d) return;
     if (view === 'usage') { drawUsage(d); return; }
@@ -6027,7 +5804,6 @@ const scriptJS = `
     if (request) { request.abort(); request = null; }
     if (document.hidden || e.type === 'pagehide') {
       stopDrives();
-      stopFirmware();
       clearTimeout(expiry);
       expiry = 0;
       return;
@@ -6035,8 +5811,6 @@ const scriptJS = `
     if (e.type !== 'pageshow' || e.persisted) {
       stopDrives();
       loadDrives();
-      stopFirmware();
-      loadFirmware();
       loadSettings();
       if (view === 'settings') loadLog();
     }
@@ -6067,8 +5841,6 @@ const scriptJS = `
       view = next;
       stopDrives();
       loadDrives();
-      stopFirmware();
-      loadFirmware();
       if (view === 'settings' || view === 'processes' || view === 'terminal') loadSettings();
       if (view === 'settings') loadLog();
       tasks = null; // beim nächsten Öffnen wäre die Liste veraltet
@@ -6115,7 +5887,6 @@ const scriptJS = `
     settingsLegacy = captureLegacyPrefs();
     monoChoice = stored(MONO_KEY) === '1';
     buildTasks();
-    buildFirmware();
     buildLog();
     drawSettingsNote();
     if ($('chat-panel')) {

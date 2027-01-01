@@ -221,7 +221,7 @@ func newAgentTest(t *testing.T) *agentTest {
 	if a.chat, err = newChat("", a.home, "off", "off", "off", "codex", filepath.Join(a.home, ".claude/.credentials.json"), nil); err != nil {
 		t.Fatal(err)
 	}
-	a.server = httptest.NewServer(newHandler(&collector{}, &firmwareService{}, nil, nil, a.chat))
+	a.server = httptest.NewServer(newHandler(&collector{}, nil, nil, nil, a.chat))
 	t.Cleanup(a.chat.close)
 	t.Cleanup(a.server.Close)
 	return a

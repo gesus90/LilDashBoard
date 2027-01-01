@@ -42,7 +42,6 @@ var (
 		"chat":     true,
 		"terminal": true,
 		"settings": true,
-		"firmware": true,
 	}
 	validAuditOutcomes = map[string]bool{
 		"":             true,

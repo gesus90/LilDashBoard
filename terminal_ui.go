@@ -53,7 +53,7 @@ func terminalHTML(demo bool) string {
 		`<p data-t="chat.durationHint"></p>` +
 		`<form id="term-days-form" autocomplete="off"><div class="term-days-row">` +
 		`<input id="term-days" type="number" min="0" max="365" step="1" inputmode="numeric" required data-t-label="chat.duration">` +
-		`<span data-t="chat.days"></span><button type="submit" id="term-days-save" data-t="fw.save"></button></div>` +
+		`<span data-t="chat.days"></span><button type="submit" id="term-days-save" data-t="chat.save"></button></div>` +
 		`<div class="term-presets" id="term-presets"></div></form>` +
 		`<small id="term-duration-expiry"></small>` +
 		`<p id="term-duration-note" role="status"></p>` +
@@ -65,7 +65,7 @@ func terminalHTML(demo bool) string {
 			`<p data-t="chat.durationHint"></p>` +
 			`<form id="term-days-form" autocomplete="off"><div class="term-days-row">` +
 			`<input id="term-days" type="number" min="0" max="365" step="1" inputmode="numeric" required data-t-label="chat.duration">` +
-			`<span data-t="chat.days"></span><button type="submit" id="term-days-save" data-t="fw.save"></button></div>` +
+			`<span data-t="chat.days"></span><button type="submit" id="term-days-save" data-t="chat.save"></button></div>` +
 			`<div class="term-presets" id="term-presets"></div></form>` +
 			`<small id="term-duration-expiry"></small>` +
 			`<p id="term-duration-note" role="status"></p>` +

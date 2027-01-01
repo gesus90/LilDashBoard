@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -382,6 +383,23 @@ func (s *terminalServer) peer(r *http.Request) (netip.Addr, bool) {
 		return strings.EqualFold(r.Host, net.JoinHostPort(name, strconv.Itoa(local.Port)))
 	}
 	return ip, matches(dst.String()) || (dst.IsLoopback() && ip.IsLoopback() && matches("localhost")) || matches(s.host)
+}
+
+// Kein Vertrauen in Forwarded-Header. Nur der exakte Ursprung einschließlich
+// Protokoll und Port darf gemeinsame Einstellungen ändern oder sich verbinden.
+func sameOrigin(r *http.Request) bool {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	origin := r.Header.Get("Origin")
+	site := r.Header.Get("Sec-Fetch-Site")
+	if len(r.Header.Values("Origin")) != 1 || (site != "" && site != "same-origin") ||
+		!strings.EqualFold(origin, scheme+"://"+r.Host) {
+		return false
+	}
+	u, err := url.Parse(origin)
+	return err == nil && u.User == nil && u.Hostname() != "" && strings.EqualFold(u.Host, r.Host) && !strings.HasSuffix(u.Host, ":")
 }
 
 func (s *terminalServer) checkGet(w http.ResponseWriter, r *http.Request, path string) (netip.Addr, bool) {

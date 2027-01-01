@@ -274,7 +274,7 @@ func TestAuthAndTerminalHTTPGuards(t *testing.T) {
 	}}
 	auth.addRevokeHook(term.revokeSessions)
 	chat.migrateSSH = term.migrateOwner
-	h := newHandler(&collector{}, &firmwareService{}, nil, term, chat)
+	h := newHandler(&collector{}, nil, nil, term, chat)
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 
@@ -476,7 +476,7 @@ func TestChatSupersedeDurationAndRevoke(t *testing.T) {
 	}}
 	auth.addRevokeHook(term.revokeSessions)
 	chat.migrateSSH = term.migrateOwner
-	srv := httptest.NewServer(newHandler(&collector{}, &firmwareService{}, nil, term, chat))
+	srv := httptest.NewServer(newHandler(&collector{}, nil, nil, term, chat))
 	defer srv.Close()
 	defer term.close()
 

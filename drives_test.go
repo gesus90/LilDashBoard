@@ -285,9 +285,8 @@ func TestDriveCache(t *testing.T) {
 
 func TestDriveAlerts(t *testing.T) {
 	reader := &driveReader{updated: time.Now(), list: []drive{{Name: "sda", Alert: "hot", Model: "PRIVATE"}, {Name: "sdb"}},
-		arrays:  []raidArray{{Name: "md0", Alert: "degraded", Level: "raid5"}, {Name: "md1"}},
-		results: func() (map[string]string, bool) { t.Fatal("firmware read in summary"); return nil, false },
-		types:   &typeCounter{}}
+		arrays: []raidArray{{Name: "md0", Alert: "degraded", Level: "raid5"}, {Name: "md1"}},
+		types:  &typeCounter{}}
 	w := httptest.NewRecorder()
 	reader.alerts(w, httptest.NewRequest("GET", "/api/drives/alerts", nil))
 	body := w.Body.String()

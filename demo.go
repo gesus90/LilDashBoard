@@ -233,10 +233,10 @@ const demoJS = `
     ], drives: [
       hdd('sdb', 12137, 32), hdd('sdc', 12131, 33), hdd('sdd', 31745, 60), hdd('sde', 8050, 38),
       hdd('sdf', 8189, 44), hdd('sdg', 8118, 41), hdd('sdh', 12218, 35),
-      { name: 'nvme0n1', kind: 'SSD', model: 'Orbit M1', size: 1e12, firmware: 'M1.04', check: 'update', at: at,
+      { name: 'nvme0n1', kind: 'SSD', model: 'Orbit M1', size: 1e12, firmware: 'M1.04', at: at,
         health: 'passed', hours: 3510, temp: 38, wear: 6, spare: 100, written: 14.8e12, cycles: 76, unsafe: 2, media: 0, logEntries: 31,
         types: types(now, 0.42 * 915.8, [9.2, 96204, 1.1, 1420, 14.3, 312, 96.4, 412380, 71.8, 8214, 24.6, 1204511, 3.4, 48771, 41.2, 1932, 78.5, 733118]) },
-      { name: 'nvme1n1', kind: 'SSD', model: 'Orbit Pro', size: 2e12, firmware: 'P2.08', check: 'none', at: at,
+      { name: 'nvme1n1', kind: 'SSD', model: 'Orbit Pro', size: 2e12, firmware: 'P2.08', at: at,
         health: 'worn', alert: 'worn', hours: 36214, temp: 51, wear: 102, spare: 74, written: 1.24e15, cycles: 612, unsafe: 17, media: 0, logEntries: 0,
         types: types(now, 0.7 * 1.79 * 1024, [212, 143902, 58.3, 9411, 486, 1871, 121, 288190, 164, 6402, 37.4, 2318664, 18.2, 61305, 94.1, 418, 86.7, 402917]) },
       { name: 'sda', kind: 'SSD', model: 'Pulse S1', size: 120e9, firmware: 'S1.07', at: at,
@@ -244,22 +244,10 @@ const demoJS = `
       { name: 'sdi', kind: 'HDD', model: 'Fjord 20', size: 20e12, firmware: 'F3.02', at: at - 5 * HOUR,
         health: 'passed', passed: true, standby: true, standbyAt: at, hours: 7662, temp: 28, cycles: 574, types: asleep,
         reallocated: 0, pending: 0, uncorrectable: 0 },
-      { name: 'sdj', kind: 'SSD', model: 'Pulse S5', size: 500e9, firmware: 'S5.07', check: 'none', at: at,
+      { name: 'sdj', kind: 'SSD', model: 'Pulse S5', size: 500e9, firmware: 'S5.07', at: at,
         health: 'passed', passed: true, hours: 2486, temp: 41, cycles: 64, reallocated: 0, pending: 0, uncorrectable: 0,
         types: types(now, 0.12 * 457.4, [9.8, 412009, 0.4, 2106, 6.1, 640, 0.9, 3318, 4.4, 1207, 0.3, 21440, 0.1, 866, 2.2, 74, 30.1, 918345]) }
     ] };
-  }
-  function firmware() {
-    var now = Date.now(), today = Math.floor(now / DAY) * DAY, last, next;
-    for (var i = -7; i <= 7; i++) {
-      var at = today + i * DAY + 9 * HOUR, day = new Date(at).getUTCDay();
-      if (day !== 3 && day !== 5) continue;
-      if (at <= now) last = at;
-      else { next = at; break; }
-    }
-    function stamp(t) { return new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'; }
-    return { schedule: { mode: 'weekly', time: '09:00', weekdays: [3, 5] },
-      server: stamp(now), last: stamp(last), next: stamp(next), catalog: stamp(last - 7 * HOUR) };
   }
   function logEntries() {
     var now = Date.now(), min = MINUTE;
@@ -268,11 +256,10 @@ const demoJS = `
       { time: new Date(now - 9 * min).toISOString(), event: 'terminal.start', scope: 'terminal', outcome: 'ok', peer: '127.0.0.1' },
       { time: new Date(now - 18 * min).toISOString(), event: 'settings.changed', scope: 'settings', outcome: 'ok', peer: '127.0.0.1', changes: { sessionDays: '5 -> 30' } },
       { time: new Date(now - 25 * min).toISOString(), event: 'chat.login', scope: 'chat', outcome: 'ok', peer: '127.0.0.1' },
-      { time: new Date(now - 26 * min).toISOString(), event: 'chat.login_failed', scope: 'chat', outcome: 'failed', peer: '127.0.0.1', reason: 'invalid_code' },
-      { time: new Date(now - 3 * HOUR).toISOString(), event: 'settings.changed', scope: 'firmware', outcome: 'ok', peer: '127.0.0.1', changes: { 'firmware.schedule': 'off -> weekly 3,5 09:00' } }
+      { time: new Date(now - 26 * min).toISOString(), event: 'chat.login_failed', scope: 'chat', outcome: 'failed', peer: '127.0.0.1', reason: 'invalid_code' }
     ];
   }
-  window.lilDemo = { status: status, drives: drives, firmware: firmware, log: logEntries, processes: function () {
+  window.lilDemo = { status: status, drives: drives, log: logEntries, processes: function () {
     var now = Date.now(), i = loop(Math.floor(now / 1000 / STEP));
     return processes(now, i, memory(tape.ram[i] / 100));
   } };

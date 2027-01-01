@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 )
@@ -43,7 +42,7 @@ type terminalPrefs struct {
 }
 
 // uiSettings hält nur die auf allen Geräten geteilten Bedienvorlieben.
-// Sitzungsdauer, Firmware-Ergebnisse und unbekannte Felder bleiben hier außen vor.
+// Sitzungsdauer und unbekannte Felder bleiben hier außen vor.
 type uiSettings struct {
 	Lang         *string        `json:"lang,omitempty"`
 	Theme        *string        `json:"theme,omitempty"`
@@ -219,7 +218,7 @@ func decodeSettingsPatch(body []byte) (settingsPatch, bool) {
 			}
 			p.Terminal = &v
 		default:
-			// sessionDays, Firmware-Felder und unbekannte Felder sind hier gesperrt.
+			// sessionDays und unbekannte Felder sind hier gesperrt.
 			return settingsPatch{}, false
 		}
 	}
@@ -228,16 +227,12 @@ func decodeSettingsPatch(body []byte) (settingsPatch, bool) {
 
 type parsedSettings struct {
 	raw         map[string]json.RawMessage
-	fw          firmwareSettings
 	ui          uiSettings
 	sessionDays *int
 }
 
 func parseSettingsMap(raw map[string]json.RawMessage) (parsedSettings, error) {
-	out := parsedSettings{
-		raw: raw,
-		fw:  firmwareSettings{Schedule: firmwareSchedule{Mode: "off"}},
-	}
+	out := parsedSettings{raw: raw}
 	if len(raw) == 0 {
 		return out, nil
 	}
@@ -246,47 +241,6 @@ func parseSettingsMap(raw map[string]json.RawMessage) (parsedSettings, error) {
 		if err := json.Unmarshal(vRaw, &ver); err != nil || ver != settingsFileVersion {
 			return parsedSettings{}, errInvalidSettings
 		}
-	}
-	// Firmware-Felder (optional in neuen Dateien, Pflichtkombination wie bisher).
-	if sRaw, ok := raw["schedule"]; ok {
-		if err := json.Unmarshal(sRaw, &out.fw.Schedule); err != nil || !out.fw.Schedule.valid() {
-			return parsedSettings{}, errInvalidSettings
-		}
-	}
-	if sRaw, ok := raw["since"]; ok {
-		if err := json.Unmarshal(sRaw, &out.fw.Since); err != nil {
-			return parsedSettings{}, errInvalidSettings
-		}
-	}
-	if sRaw, ok := raw["last"]; ok {
-		if err := json.Unmarshal(sRaw, &out.fw.Last); err != nil {
-			return parsedSettings{}, errInvalidSettings
-		}
-	}
-	if sRaw, ok := raw["catalog"]; ok {
-		if err := json.Unmarshal(sRaw, &out.fw.Catalog); err != nil {
-			return parsedSettings{}, errInvalidSettings
-		}
-	}
-	if sRaw, ok := raw["results"]; ok && !bytes.Equal(bytes.TrimSpace(sRaw), []byte("null")) {
-		if err := json.Unmarshal(sRaw, &out.fw.Results); err != nil {
-			return parsedSettings{}, errInvalidSettings
-		}
-	}
-	if sRaw, ok := raw["reason"]; ok {
-		if err := json.Unmarshal(sRaw, &out.fw.Reason); err != nil {
-			return parsedSettings{}, errInvalidSettings
-		}
-	}
-	if out.fw.Schedule.Mode != "off" && out.fw.Since.IsZero() {
-		return parsedSettings{}, errInvalidSettings
-	}
-	switch out.fw.Reason {
-	case "", "nonvme", "network", "signature", "failed":
-	case "missing", "unknown", "timeout", "protected":
-		out.fw.Reason = "" // bis v1.6.4 mit fwupdmgr
-	default:
-		return parsedSettings{}, errInvalidSettings
 	}
 
 	if vRaw, ok := raw["lang"]; ok {
@@ -329,11 +283,11 @@ func parseSettingsMap(raw map[string]json.RawMessage) (parsedSettings, error) {
 
 func readSettingsFile(path string) (parsedSettings, bool, error) {
 	if path == "" {
-		return parsedSettings{raw: map[string]json.RawMessage{}, fw: firmwareSettings{Schedule: firmwareSchedule{Mode: "off"}}}, false, errors.New("no home directory")
+		return parsedSettings{raw: map[string]json.RawMessage{}}, false, errors.New("no home directory")
 	}
 	fi, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return parsedSettings{raw: map[string]json.RawMessage{}, fw: firmwareSettings{Schedule: firmwareSchedule{Mode: "off"}}}, false, nil
+		return parsedSettings{raw: map[string]json.RawMessage{}}, false, nil
 	}
 	if err != nil {
 		return parsedSettings{}, false, err
@@ -413,9 +367,9 @@ func marshalRaw(v any) (json.RawMessage, error) {
 	return json.RawMessage(b), nil
 }
 
-// settingsStore verwaltet ~/.config/lildashboard/settings.json für Firmware-Plan,
-// geteilte Bedienvorlieben und Sitzungsdauer. Alle Änderungen lesen unter Sperre
-// neu ein, behalten unbekannte Felder und ersetzen die Datei atomar mit 0600.
+// settingsStore verwaltet ~/.config/lildashboard/settings.json für geteilte
+// Bedienvorlieben und Sitzungsdauer. Alle Änderungen lesen unter Sperre neu ein,
+// behalten unbekannte Felder und ersetzen die Datei atomar mit 0600.
 type settingsStore struct {
 	path  string
 	audit *auditLog
@@ -428,10 +382,7 @@ type settingsStore struct {
 func newSettingsStore(home string, audit *auditLog) *settingsStore {
 	s := &settingsStore{
 		audit: audit,
-		state: parsedSettings{
-			raw: map[string]json.RawMessage{},
-			fw:  firmwareSettings{Schedule: firmwareSchedule{Mode: "off"}},
-		},
+		state: parsedSettings{raw: map[string]json.RawMessage{}},
 	}
 	if filepath.IsAbs(home) {
 		s.path = filepath.Join(home, ".config/lildashboard/settings.json")
@@ -513,58 +464,6 @@ func (s *settingsStore) update(modify func(cur *parsedSettings) (changed bool, e
 	return after, changed, err
 }
 
-func (s *settingsStore) firmware() (firmwareSettings, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.state.fw, s.storageError
-}
-
-func (s *settingsStore) setFirmware(fw firmwareSettings) error {
-	_, _, err := s.update(func(cur *parsedSettings) (bool, error) {
-		rawSched, err := marshalRaw(fw.Schedule)
-		if err != nil {
-			return false, err
-		}
-		rawSince, err := marshalRaw(fw.Since)
-		if err != nil {
-			return false, err
-		}
-		rawLast, err := marshalRaw(fw.Last)
-		if err != nil {
-			return false, err
-		}
-		rawCat, err := marshalRaw(fw.Catalog)
-		if err != nil {
-			return false, err
-		}
-		cur.raw["schedule"] = rawSched
-		cur.raw["since"] = rawSince
-		cur.raw["last"] = rawLast
-		cur.raw["catalog"] = rawCat
-		if fw.Reason == "" {
-			delete(cur.raw, "reason")
-		} else {
-			r, err := marshalRaw(fw.Reason)
-			if err != nil {
-				return false, err
-			}
-			cur.raw["reason"] = r
-		}
-		if len(fw.Results) == 0 {
-			delete(cur.raw, "results")
-		} else {
-			r, err := marshalRaw(fw.Results)
-			if err != nil {
-				return false, err
-			}
-			cur.raw["results"] = r
-		}
-		cur.fw = fw
-		return true, nil
-	})
-	return err
-}
-
 func (s *settingsStore) ui() uiSettings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -630,23 +529,6 @@ func formatBool(b bool) string {
 		return "on"
 	}
 	return "off"
-}
-
-func formatScheduleSummary(s firmwareSchedule) string {
-	switch s.Mode {
-	case "dailyAt":
-		return "dailyAt " + s.Time
-	case "weekly":
-		parts := make([]string, len(s.Weekdays))
-		for i, d := range s.Weekdays {
-			parts[i] = strconv.Itoa(d)
-		}
-		return "weekly " + strings.Join(parts, ",") + " " + s.Time
-	case "monthly":
-		return "monthly " + strconv.Itoa(s.Day) + " " + s.Time
-	default:
-		return s.Mode
-	}
 }
 
 func (s *settingsStore) applyPatch(patch settingsPatch) (uiSettings, map[string]string, error) {

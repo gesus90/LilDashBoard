@@ -150,6 +150,31 @@ func TestAuditSanitizationNoSecrets(t *testing.T) {
 	}
 }
 
+// Bis v1.8.5 standen auch Änderungen am Firmware-Zeitplan im Protokoll.
+func TestAuditSkipsOldFirmwareEntries(t *testing.T) {
+	home := t.TempDir()
+	a, err := openAudit(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.close()
+	a.record(auditEvent{Event: "chat.login", Scope: "chat", Outcome: "ok"})
+	old := `{"time":"2027-01-01T09:00:00.000Z","event":"settings.changed","scope":"firmware","outcome":"ok","changes":{"firmware.schedule":"off -> daily"}}` + "\n"
+	f, err := os.OpenFile(a.path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(old)
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.record(auditEvent{Event: "chat.logout", Scope: "chat", Outcome: "ok"})
+	if got := a.recent(10); len(got) != 2 || got[0].Event != "chat.logout" || got[1].Event != "chat.login" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
 func TestAuditLogHTTPSecurity(t *testing.T) {
 	home := t.TempDir()
 	audit, err := openAudit(home)
@@ -169,7 +194,7 @@ func TestAuditLogHTTPSecurity(t *testing.T) {
 	}
 	defer chat.close()
 	term := &terminalServer{auth: auth, command: func(string) *exec.Cmd { return exec.Command("true") }}
-	h := newHandler(&collector{}, newFirmwareWithStore(t.Context(), st, audit, noCheck), nil, term, chat)
+	h := newHandler(&collector{}, st, nil, term, chat)
 
 	// Unauthenticated -> 401.
 	wUnauth := httptest.NewRecorder()
@@ -231,7 +256,7 @@ func TestAuditLogHTTPSecurity(t *testing.T) {
 	auth2, _ := openAuthWithStores(home2, false, true, st2, audit2)
 	defer auth2.close()
 	term2 := &terminalServer{auth: auth2, command: func(string) *exec.Cmd { return exec.Command("true") }}
-	h2 := newHandler(&collector{}, newFirmwareWithStore(t.Context(), st2, audit2, noCheck), nil, term2, nil)
+	h2 := newHandler(&collector{}, st2, nil, term2, nil)
 	wT2 := httptest.NewRecorder()
 	auth2.issueOrReuseTerminal(wT2, terminalRequest("/api/terminal/sessions"))
 	rT2 := terminalRequest("/api/log")
@@ -273,8 +298,7 @@ func TestAuditLogIntegrationLifecycle(t *testing.T) {
 	}}
 	auth.addRevokeHook(term.revokeSessions)
 	chat.migrateSSH = term.migrateOwner
-	fw := newFirmwareWithStore(t.Context(), st, audit, noCheck)
-	h := newHandler(&collector{}, fw, nil, term, chat)
+	h := newHandler(&collector{}, st, nil, term, chat)
 
 	do := func(method, path, body string, ck *http.Cookie) *httptest.ResponseRecorder {
 		r := terminalRequest(path)
@@ -302,12 +326,9 @@ func TestAuditLogIntegrationLifecycle(t *testing.T) {
 	}
 	ck := wLogin.Result().Cookies()[0]
 
-	// 3. Settings changes: UI, firmware schedule, session duration.
+	// 3. Settings changes: UI, session duration.
 	if w := do("PUT", "/api/settings", `{"theme":"dark","lang":"de"}`, nil); w.Code != 200 {
 		t.Fatalf("settings put failed: %d", w.Code)
-	}
-	if w := do("PUT", "/api/firmware/schedule", `{"mode":"daily"}`, nil); w.Code != 204 {
-		t.Fatalf("firmware schedule failed: %d", w.Code)
 	}
 	if w := do("PUT", "/api/session/duration", `{"days":30}`, ck); w.Code != 200 {
 		t.Fatalf("duration put failed: %d", w.Code)
@@ -350,7 +371,7 @@ func TestAuditLogIntegrationLifecycle(t *testing.T) {
 	for _, want := range []string{
 		`"chat.login_failed"`, `"chat.login"`, `"chat.logout"`,
 		`"terminal.login_failed"`, `"ssh_auth_or_conn"`, `"terminal.start"`, `"terminal.logout"`, `"closed"`,
-		`"settings.changed"`, `"theme"`, `"lang"`, `"sessionDays"`, `"firmware.schedule"`,
+		`"settings.changed"`, `"theme"`, `"lang"`, `"sessionDays"`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %s in events.jsonl:\n%s", want, text)

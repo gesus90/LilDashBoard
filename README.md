@@ -4,10 +4,10 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.8.5](https://img.shields.io/badge/Version-v1.8.5-178260?style=flat)
+![Version: v1.8.6](https://img.shields.io/badge/Version-v1.8.6-178260?style=flat)
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
-![Go dependencies: 3](https://img.shields.io/badge/Go_dependencies-3-2ed573?style=flat)
+![Go dependencies: 2](https://img.shields.io/badge/Go_dependencies-2-2ed573?style=flat)
 ![UI: 8 languages](https://img.shields.io/badge/UI-8_languages-4b5d86?style=flat)
 
 LilDashBoard is a small dashboard for your Linux server. It is a single program that serves one web page for desktop, tablet and phone.
@@ -15,7 +15,7 @@ LilDashBoard is a small dashboard for your Linux server. It is a single program 
 - CPU, RAM, disks, temperature, network and uptime
 - System view: load, clock and temperature per core, CPU details, RAM breakdown, modules and timings
 - Process view: all processes with CPU, RAM, status, threads and uptime, sortable and searchable
-- Linux RAID groups and individual drives with SMART health, sector counts, temperature, wear and firmware
+- Linux RAID groups and individual drives with SMART health, sector counts, temperature, wear and firmware version
 - Space per file type on each drive: media, programs, archives, source code, documents and databases
 - Status of your own services
 - Optional web terminal with a local SSH login
@@ -57,7 +57,7 @@ Open `http://<your-server>:6067` in the browser. That's it.
 If an update is slow or fails, a yellow dot marks the delay. After 15 seconds without a successful update, the dashboard dims the readings and shows their age. It checks again as soon as you return to the tab or reconnect.
 
 > [!WARNING]
-> The dashboard itself has no login. Anyone who can reach the page can see your server data, including process names, users and the space per file type, run a firmware check and change the shared schedule. Use it only on a trusted network or VPN.
+> The dashboard itself has no login. Anyone who can reach the page can see your server data, including process names, users and the space per file type, and change the shared language and appearance. Use it only on a trusted network or VPN.
 
 ## Web terminal
 
@@ -171,22 +171,11 @@ Both views share a one-minute cache. The unprivileged server reads sysfs, `/proc
 
 For the SATA health verdict, including SATA behind a SAS HBA, install the [optional SMART timer](contrib/smart/). Attribute logs alone can supply sector counts. Missing measurements show as `—`. Check the age of the last reading, especially during standby.
 
-### Firmware checks
-
-**Check now** compares your NVMe drives with the firmware catalog of the [Linux Vendor Firmware Service](https://fwupd.org/) (LVFS). You do not need `fwupdmgr`. LilDashBoard never downloads or flashes firmware.
-
-- **Network:** The only source is `https://cdn.fwupd.org/downloads/firmware.xml.zst` with its signature file, about 2 MB. Nothing is loaded until you start or schedule a check. The request names LilDashBoard and its version, but sends no drive data or serial numbers. An unchanged catalog comes from `~/.cache/lildashboard/lvfs.json`. Start with `-firmware off` to disable the check.
-- **Signature:** The catalog only counts if its RSA signature leads to the built-in LVFS certificate and it is not older than the last one.
-- **Results:** “Update found”, “No update in the catalog” or “Cannot determine”. None of them proves that your firmware is the latest. Most entries are for drives that Dell and Lenovo ship in their own computers, so retail drives are usually missing.
-- **Limits:** SATA drives are not in the catalog. Dell drives carry an identifier that only root can read, so they stay “Cannot determine”, just like entries with conditions that LilDashBoard cannot check.
-
-The check reads what the kernel already knows about NVMe drives. It does not touch HDDs, so they stay asleep.
-
-Under **Settings**, choose off (default), daily at 09:00, a custom daily time, selected weekdays or a monthly day from 1 to 28. Times follow the server clock. A skipped clock time runs at the first valid minute and a repeated time runs once. Missed checks catch up once. All checks share a one-hour cooldown. The server stores the schedule and cached result in `~/.config/lildashboard/settings.json`.
+Each disk also shows its installed firmware version. LilDashBoard does not check for firmware updates.
 
 ### Shared settings and activity log
 
-Language, appearance, process sorting/kernel toggle, terminal font (`Dots`/`Mono`), firmware schedule and session duration are stored together in `~/.config/lildashboard/settings.json` (mode `0600`, atomic writes with file locking, preserving unknown fields and never overwriting a corrupt file). Existing browser values and the v1.8.2 session duration in `sessions.json` migrate automatically while the server file does not yet have those keys. Tab-specific restore state (`sessionStorage` IDs for the last open LilChat conversation and SSH session) stays local in each browser tab.
+Language, appearance, process sorting/kernel toggle, terminal font (`Dots`/`Mono`) and session duration are stored together in `~/.config/lildashboard/settings.json` (mode `0600`, atomic writes with file locking, preserving unknown fields and never overwriting a corrupt file). Existing browser values and the v1.8.2 session duration in `sessions.json` migrate automatically while the server file does not yet have those keys. Tab-specific restore state (`sessionStorage` IDs for the last open LilChat conversation and SSH session) stays local in each browser tab.
 
 When `-chat` or `-terminal` is enabled, LilDashBoard appends logins, failed attempts, logouts, expirations and setting changes to `~/.local/share/lildashboard/log/events.jsonl` (mode `0600`, rotated at 256 KiB with up to 3 backups). Passwords, tokens, one-time codes, keys, usernames and chat or terminal contents are never logged. The log viewer under **Settings** is only accessible while signed in (with `-chat` enabled, a LilChat login is required).
 
@@ -245,9 +234,10 @@ This writes a static demo to the folder `demo`. It runs on any web host and loop
 | `-zai` | `~/.config/lildashboard/zai.key` | Path to the Z.AI key file or `off`. You can also set `LILDASHBOARD_ZAI` |
 | `-openrouter` | `~/.config/lildashboard/openrouter.key` | File with your OpenRouter key |
 | `-filetypes` | `ssd` | Count file types on `ssd` drives only, on `all` local drives (wakes sleeping HDDs) or `off` |
-| `-firmware` | `lvfs` | Firmware check against the LVFS catalog or `off` |
 | `-demo` | none | Write the static demo to this folder and exit |
 | `-version` | none | Print the version and exit |
+
+Up to v1.8.5, LilDashBoard could check drive firmware against an online catalog. Start commands with `-firmware` still work, the option is ignored. The old keys in `settings.json` are ignored too, and you can delete the cached catalog `~/.cache/lildashboard/lvfs.json`.
 
 ## Licenses
 
@@ -255,4 +245,4 @@ LilDashBoard is released under the [MIT License](LICENSE). The parts below keep 
 
 The Chinese and Japanese characters are a subset of [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font), licensed under the [SIL Open Font License 1.1](fonts/OFL.txt).
 
-Include [licenses/](licenses/) when distributing binaries. It covers [klauspost/compress](https://github.com/klauspost/compress), [creack/pty](https://github.com/creack/pty), [gorilla/websocket](https://github.com/gorilla/websocket) and the bundled [xterm.js](https://github.com/xtermjs/xterm.js) packages (`@xterm/xterm` 6.0.0 and `@xterm/addon-fit` 0.11.0). The certificate in `lvfs/` comes from [fwupd](https://github.com/fwupd/fwupd).
+Include [licenses/](licenses/) when distributing binaries. It covers [creack/pty](https://github.com/creack/pty), [gorilla/websocket](https://github.com/gorilla/websocket) and the bundled [xterm.js](https://github.com/xtermjs/xterm.js) packages (`@xterm/xterm` 6.0.0 and `@xterm/addon-fit` 0.11.0).

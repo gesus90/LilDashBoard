@@ -101,13 +101,38 @@ func TestTerminalAccess(t *testing.T) {
 	}
 }
 
+func TestSameOrigin(t *testing.T) {
+	const own = "http://localhost:12000"
+	request := func(origin string) *http.Request {
+		r := httptest.NewRequest(http.MethodPut, own+"/api/settings", nil)
+		r.Header.Set("Origin", origin)
+		return r
+	}
+	if !sameOrigin(request(own)) {
+		t.Error("own origin denied")
+	}
+	for _, origin := range []string{"", "null", own + "/", "https://localhost:12000", "http://localhost:12001",
+		"http://localhost:", "http://user@localhost:12000", "http://example.org"} {
+		r := request(origin)
+		r.Header.Set("X-Forwarded-Host", "example.org")
+		if sameOrigin(r) {
+			t.Errorf("accepted %q", origin)
+		}
+	}
+	twice := request(own)
+	twice.Header.Add("Origin", own)
+	if sameOrigin(twice) {
+		t.Error("accepted two origins")
+	}
+}
+
 func TestTerminalOptionalAndDemo(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		var s *terminalServer
 		if enabled {
 			s = &terminalServer{}
 		}
-		h := newHandler(&collector{}, &firmwareService{}, nil, s, nil)
+		h := newHandler(&collector{}, nil, nil, s, nil)
 		for _, path := range []string{"/", "/terminal.html", "/api/terminal"} {
 			for _, proxy := range []bool{false, true} {
 				r := terminalRequest(path)
@@ -334,7 +359,7 @@ func TestTerminalProtocol(t *testing.T) {
 		t.Error("unexpected process launch")
 		return exec.Command("false")
 	}}
-	srv := httptest.NewServer(newHandler(&collector{}, &firmwareService{}, nil, s, nil))
+	srv := httptest.NewServer(newHandler(&collector{}, nil, nil, s, nil))
 	defer srv.Close()
 	defer s.close()
 	for _, body := range []string{
@@ -379,7 +404,7 @@ func TestTerminalPTY(t *testing.T) {
 				child = exec.Command("sh", "-c", "stty raw -echo && stty size && read line && stty size && exec cat")
 				return child
 			}}
-			srv := httptest.NewServer(newHandler(&collector{}, &firmwareService{}, nil, s, nil))
+			srv := httptest.NewServer(newHandler(&collector{}, nil, nil, s, nil))
 			defer srv.Close()
 			defer s.close()
 			info, cookie := startTerminalTest(t, srv.URL, "user-1", 80, 24, nil)

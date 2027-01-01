@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -27,7 +26,7 @@ func TestSettingsLoadAndUnknownFields(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
-	// Legacy v1.6.4 firmware fields plus unknown user/future fields.
+	// Firmware-Schlüssel aus v1.8.5 und unbekannte Felder.
 	initial := `{
   "schedule": {"mode": "daily"},
   "since": "2027-01-01T08:00:00Z",
@@ -45,12 +44,7 @@ func TestSettingsLoadAndUnknownFields(t *testing.T) {
 	if st.hasStorageError() {
 		t.Fatal("unexpected storage error on valid legacy file")
 	}
-	fw, storageErr := st.firmware()
-	if storageErr || fw.Schedule.Mode != "daily" || fw.Reason != "" || fw.Results["nvme0n1"] != "update" {
-		t.Fatalf("unexpected firmware state: %+v err=%v", fw, storageErr)
-	}
-
-	// UI patch preserves firmware and unknown fields and enforces 0600.
+	// UI patch preserves unknown fields and enforces 0600.
 	lang, theme := "de", "dark"
 	proc := processPrefs{By: "ram", Dir: -1, Kernel: false}
 	term := terminalPrefs{Mono: true}
@@ -61,11 +55,6 @@ func TestSettingsLoadAndUnknownFields(t *testing.T) {
 	// Session duration update preserves everything else.
 	if _, _, err := st.setSessionDays(30); err != nil {
 		t.Fatal(err)
-	}
-	// Firmware update preserves UI prefs, sessionDays, and unknown fields.
-	fwSvc := newFirmwareWithStore(context.Background(), st, audit, noCheck)
-	if !fwSvc.change(firmwareSchedule{Mode: "weekly", Time: "09:30", Weekdays: []int{3, 5}}) {
-		t.Fatal("firmware change failed")
 	}
 
 	fi, err := os.Stat(path)
@@ -86,12 +75,40 @@ func TestSettingsLoadAndUnknownFields(t *testing.T) {
 	if string(m["sessionDays"]) != "30" || string(m["lang"]) != `"de"` || string(m["theme"]) != `"dark"` {
 		t.Fatalf("new fields missing: %s", raw)
 	}
-	if !strings.Contains(string(m["schedule"]), `"weekly"`) || !strings.Contains(string(m["results"]), `"update"`) {
-		t.Fatalf("firmware fields lost: %s", raw)
+	if !strings.Contains(string(m["schedule"]), `"daily"`) || !strings.Contains(string(m["results"]), `"update"`) {
+		t.Fatalf("old firmware fields lost: %s", raw)
 	}
 	tmp, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".settings.json-*"))
 	if len(tmp) != 0 {
 		t.Fatalf("orphan temp files: %v", tmp)
+	}
+}
+
+// Was v1.8.5 bei den Firmware-Schlüsseln als defekt abgelehnt hätte, stört nicht mehr.
+func TestSettingsIgnoresOldFirmwareKeys(t *testing.T) {
+	for _, old := range []string{
+		`"schedule":{"mode":"daily"}`, `"schedule":"often"`, `"since":"x","last":5`,
+		`"reason":"bogus"`, `"results":[1]`, `"catalog":null`,
+	} {
+		home := t.TempDir()
+		path := filepath.Join(home, ".config/lildashboard/settings.json")
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(`{"version":1,"theme":"dark",`+old+`}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		st := newSettingsStore(home, nil)
+		if ui := st.ui(); ui.StorageError || ui.Theme == nil || *ui.Theme != "dark" {
+			t.Fatalf("%s: settings not loaded", old)
+		}
+		lang := "de"
+		if _, _, err := st.applyPatch(settingsPatch{Lang: &lang}); err != nil {
+			t.Fatalf("%s: %v", old, err)
+		}
+		if _, _, err := readSettingsFile(path); err != nil {
+			t.Fatalf("%s: %v", old, err)
+		}
 	}
 }
 
@@ -111,7 +128,6 @@ func TestSettingsCorruptFileNotOverwritten(t *testing.T) {
 		{"bad_proc_dir", `{"processes":{"by":"cpu","dir":2,"kernel":true}}`},
 		{"bad_term", `{"terminal":{"mono":"yes"}}`},
 		{"bad_days", `{"sessionDays":999}`},
-		{"bad_schedule_missing_since", `{"schedule":{"mode":"daily"}}`},
 	}
 	for _, tc := range badFiles {
 		t.Run(tc.name, func(t *testing.T) {
@@ -133,10 +149,6 @@ func TestSettingsCorruptFileNotOverwritten(t *testing.T) {
 			}
 			if _, _, err := st.setSessionDays(10); err == nil {
 				t.Fatal("expected setSessionDays to refuse corrupt file")
-			}
-			fw := newFirmwareWithStore(context.Background(), st, nil, noCheck)
-			if fw.change(firmwareSchedule{Mode: "daily"}) {
-				t.Fatal("expected firmware.change to refuse corrupt file")
 			}
 			after, err := os.ReadFile(path)
 			if err != nil || string(after) != tc.body {
@@ -187,7 +199,7 @@ func TestSettingsConcurrentWriters(t *testing.T) {
 
 	// Parallel goroutines sharing one store.
 	var wg sync.WaitGroup
-	wg.Add(6)
+	wg.Add(5)
 	go func() {
 		defer wg.Done()
 		for _, v := range []string{"en", "de", "fr", "es", "de"} {
@@ -232,18 +244,6 @@ func TestSettingsConcurrentWriters(t *testing.T) {
 			}
 		}
 	}()
-	go func() {
-		defer wg.Done()
-		for _, m := range []string{"off", "daily", "off", "daily"} {
-			fw := firmwareSettings{Schedule: firmwareSchedule{Mode: m}}
-			if m != "off" {
-				fw.Since = time.Now()
-			}
-			if err := st.setFirmware(fw); err != nil {
-				t.Errorf("firmware: %v", err)
-			}
-		}
-	}()
 	wg.Wait()
 
 	// Parallel independent store instances simulating separate processes (flock).
@@ -282,8 +282,7 @@ func TestSettingsConcurrentWriters(t *testing.T) {
 		t.Fatalf("lost unknown field: %s", raw)
 	}
 	if parsed.ui.Lang == nil || *parsed.ui.Lang != "it" || parsed.ui.Theme == nil || *parsed.ui.Theme != "dark" ||
-		parsed.ui.Processes == nil || parsed.ui.Terminal == nil || parsed.sessionDays == nil || *parsed.sessionDays != 42 ||
-		parsed.fw.Schedule.Mode != "daily" {
+		parsed.ui.Processes == nil || parsed.ui.Terminal == nil || parsed.sessionDays == nil || *parsed.sessionDays != 42 {
 		t.Fatalf("lost fields under concurrency: %s", raw)
 	}
 }
@@ -296,21 +295,14 @@ func TestSettingsHTTPGuardsAndValidation(t *testing.T) {
 	}
 	defer audit.close()
 	st := newSettingsStore(home, audit)
-	fw := newFirmwareWithStore(context.Background(), st, audit, noCheck)
-	h := makeHandler(&collector{}, fw, nil, nil, nil, "nas.internal")
+	h := makeHandler(&collector{}, st, nil, nil, nil, "nas.internal")
 
 	// Seed internal/private fields that GET /api/settings must NEVER expose.
 	if _, _, err := st.setSessionDays(77); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.setFirmware(firmwareSettings{
-		Schedule: firmwareSchedule{Mode: "daily"},
-		Since:    time.Now(),
-		Results:  map[string]string{"nvme0n1": "SECRET_RESULT"},
-	}); err != nil {
-		t.Fatal(err)
-	}
 	if _, _, err := st.update(func(cur *parsedSettings) (bool, error) {
+		cur.raw["results"] = json.RawMessage(`{"nvme0n1":"SECRET_RESULT"}`)
 		cur.raw["privateExtra"] = json.RawMessage(`"SECRET_UNKNOWN"`)
 		return true, nil
 	}); err != nil {
@@ -384,7 +376,7 @@ func TestSettingsHTTPGuardsAndValidation(t *testing.T) {
 		`{"theme":null}`,
 		`{"lang":"klingon"}`,
 		`{"sessionDays":10}`,
-		`{"schedule":{"mode":"off"}}`,
+		`{"schedule":{"mode":"off"}}`, // Schlüssel bis v1.8.5
 		`{"version":1}`,
 		`{"extra":"x"}`,
 		`{"processes":{"by":"cpu","dir":1}}`,
@@ -454,7 +446,7 @@ func TestSettingsHTTPGuardsAndValidation(t *testing.T) {
 }
 
 func TestSettingsSessionDaysMigration(t *testing.T) {
-	// Case 1: Migrate days=30 from sessions.json to settings.json, preserving firmware & unknown fields.
+	// Case 1: Migrate days=30 from sessions.json to settings.json, preserving old & unknown fields.
 	t.Run("migrate_and_preserve", func(t *testing.T) {
 		home := t.TempDir()
 		audit, err := openAudit(home)
