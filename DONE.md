@@ -235,3 +235,14 @@ Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
 - Geprüft: gofmt, go vet, go test -race, auch mit Go 1.25, Builds für amd64 und arm64, arm64-Tests unter QEMU, echter Katalogabruf, Headless-Chrome in acht Sprachen von 320 bis 1440 px.
 - Offen: nicht gepusht, nicht deployt. Kein Vergleich mit einem laufenden fwupd und kein echtes Laufwerk mit Treffer. Firefox, Safari und echte Handys ungeprüft.
 - Abnahme und Deployment (Mokona): Diff, gofmt, go vet, go test -race, Build und Screenshots geprüft. Ausrollen von v1.6.5 (Dienst, Tag, Demo, NAS) im Anschluss, ersetzt den Punkt "nicht gepusht, nicht deployt" oben.
+
+## 2027-01-01 – v1.6.6 Aktive RAM-Timings (Claude)
+
+- Der Helfer in `contrib/spd` kann jetzt auch die aktiven Timings lesen (`lildashboard-spd active`, eigener Dienst `lildashboard-timings`): MCHBAR aus der PCI-Konfiguration, dann ein fester Satz Register über `/dev/mem`, alles O_RDONLY und PROT_READ. Ausgabe nur Zahlen nach `/run/lildashboard-timings/active.json`. Der SPD-Dienst behält seine Rechte (keine Capabilities, keine Geräte).
+- Unterstützt: Coffee Lake (Core 8./9. Generation, DDR4) nach Intel 337345 und Raptor Lake (Core 13./14. Generation, Core 200H) nach Intel 743844, 743846 und 764981, erkannt an der Kennung der Host Bridge. Andere CPUs lehnt der Helfer ab.
+- Mobile CPUs wechseln im Betrieb Speichertakt und Timings (5200 und 2400 MT/s gemessen). Der Helfer misst drei Sekunden, wertet nur zweimal gleich gelesene Register und nimmt den höchsten Takt.
+- Die Seite zeigt "aktiv" vor "SPD-Profil", aber nur wenn Typ und Takt zum BIOS passen. Abweichende Kanäle stehen einzeln da. LPDDR5 zählt in WCK-Takten, das steht dabei.
+- Gemessen: homenas 18-22-22-42 bei 2666 MT/s (beide Kanäle), testserver 60-48-48-112 WCK-Takte bei 5200 MT/s (alle vier Kanäle).
+- Geprüft: gofmt, go vet, go test -race, auch mit Go 1.25, Builds für amd64 und arm64, Tests mit den gemessenen Registern, auch im Systemaufruf-Filter des Dienstes. Headless-Chrome in acht Sprachen von 320 bis 2560 px, übrige Ansichten bildgleich mit v1.6.5.
+- Offen: nicht gepusht, nicht deployt, Dienst nirgends installiert. Mit sudo lief je Rechner einmal ein temporäres Lesebinary mit demselben Zugriff, nicht der fertige Dienst. DDR5, DDR4 und LPDDR4x auf Raptor Lake sind nur nach Datenblatt umgesetzt. Firefox, Safari und echte Handys ungeprüft.
+- Abnahme und Deployment (Mokona): Diff (nur lesender /dev/mem-Zugriff, feste Register, keine Geheimnisse), gofmt, go vet, go test -race, Build und Screenshots geprüft. Ausrollen von v1.6.6 (Dienst, Tag, Demo, NAS, Timing-Dienst) im Anschluss, ersetzt den Punkt "nicht gepusht, nicht deployt" oben.

@@ -46,15 +46,15 @@ var (
 func TestDecode(t *testing.T) {
 	for _, c := range []struct {
 		raw  []byte
-		want spd.Profile
+		want spd.Timings
 	}{
-		{ddr4(nil), spd.Profile{Type: "DDR4", Speed: 3200, CL: 22, RCD: 22, RP: 22, RAS: 52, Count: 1}},
-		{ddr4(map[int]byte{18: 6}), spd.Profile{Type: "DDR4", Speed: 2666, CL: 19, RCD: 19, RP: 19, RAS: 43, Count: 1}},
+		{ddr4(nil), spd.Timings{Type: "DDR4", Speed: 3200, CL: 22, RCD: 22, RP: 22, RAS: 52, Count: 1}},
+		{ddr4(map[int]byte{18: 6}), spd.Timings{Type: "DDR4", Speed: 2666, CL: 19, RCD: 19, RP: 19, RAS: 43, Count: 1}},
 		// 0,938 ns und 14,06 ns brauchen die Korrektur in ps, CL 15 hat nur Bit 8.
 		{ddr4(map[int]byte{18: 8, 125: 0xc2, 24: 113, 123: 0xbf, 25: 113, 122: 0xbf, 26: 113, 121: 0xbf, 28: 0x08}),
-			spd.Profile{Type: "DDR4", Speed: 2133, CL: 15, RCD: 15, RP: 15, RAS: 36, Count: 1}},
-		{ddr5At4800, spd.Profile{Type: "DDR5", Speed: 4800, CL: 40, RCD: 39, RP: 39, RAS: 77, Count: 1}},
-		{ddr5At5600, spd.Profile{Type: "DDR5", Speed: 5600, CL: 46, RCD: 45, RP: 45, RAS: 90, Count: 1}},
+			spd.Timings{Type: "DDR4", Speed: 2133, CL: 15, RCD: 15, RP: 15, RAS: 36, Count: 1}},
+		{ddr5At4800, spd.Timings{Type: "DDR5", Speed: 4800, CL: 40, RCD: 39, RP: 39, RAS: 77, Count: 1}},
+		{ddr5At5600, spd.Timings{Type: "DDR5", Speed: 5600, CL: 46, RCD: 45, RP: 45, RAS: 90, Count: 1}},
 	} {
 		if got, err := decode(c.raw); err != nil || got != c.want {
 			t.Errorf("%+v %v, erwartet %+v", got, err, c.want)

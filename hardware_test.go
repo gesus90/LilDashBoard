@@ -274,7 +274,7 @@ E:#MODULE_PRODUCT_ID=SECRET
 		t.Errorf("%+v", board)
 	}
 	b, err := json.Marshal(snapshot{Modules: list, Board: board})
-	if err != nil || strings.Contains(string(b), "SECRET") || !strings.Contains(string(b), `"board":{"slots":null,"filled":null,"channels":8,"timings":null}`) {
+	if err != nil || strings.Contains(string(b), "SECRET") || !strings.Contains(string(b), `"board":{"slots":null,"filled":null,"channels":8,"timings":null,"active":null}`) {
 		t.Errorf("%s %v", b, err)
 	}
 }
@@ -341,19 +341,24 @@ func TestChannels(t *testing.T) {
 	}
 }
 
-func TestTimings(t *testing.T) {
+// report legt eine Datei des optionalen Helfers an.
+func report(t *testing.T, name, text string) (root string) {
+	root = t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(root+name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root+name, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func TestProfiles(t *testing.T) {
 	list := []memModule{{Type: "DDR5"}, {Type: "DDR5"}}
 	profile := `{"type":"DDR5","speed":5600,"cl":46,"rcd":45,"rp":45,"ras":90,"count":%d}`
 	two := fmt.Sprintf(`{"profiles":[`+profile+`]}`, 2)
 	read := func(text string, list []memModule) int {
-		root := t.TempDir()
-		if err := os.MkdirAll(root+"/run/lildashboard-spd", 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(root+"/run/lildashboard-spd/profiles.json", []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return len(readTimings(root, list))
+		return len(readProfiles(report(t, "/run/lildashboard-spd/profiles.json", text), list))
 	}
 	if read(two, list) != 1 || read(fmt.Sprintf(`{"profiles":[`+profile+`,`+strings.Replace(profile, "46", "40", 1)+`]}`, 1, 1), list) != 2 {
 		t.Error("gültige Profile fehlen")
@@ -372,7 +377,34 @@ func TestTimings(t *testing.T) {
 			t.Error(name)
 		}
 	}
-	if readTimings(t.TempDir(), list) != nil {
+	if readProfiles(t.TempDir(), list) != nil {
+		t.Error("ohne Datei")
+	}
+}
+
+func TestActiveTimings(t *testing.T) {
+	list := []memModule{{Type: "DDR4", Speed: 2667}, {Type: "DDR4", Speed: 2666}}
+	active := `{"type":"DDR4","speed":2666,"cl":18,"rcd":22,"rp":22,"ras":42,"count":2}`
+	read := func(text string, list []memModule) int {
+		return len(readActive(report(t, "/run/lildashboard-timings/active.json", `{"active":[`+text+`]}`), list))
+	}
+	if read(active, list) != 1 || read(active+","+strings.Replace(active, "18", "19", 1), list) != 2 {
+		t.Error("gültige Timings fehlen")
+	}
+	for name, n := range map[string]int{
+		"leer":             read("", list),
+		"anderer Takt":     read(active, []memModule{{Type: "DDR4", Speed: 2666}, {Type: "DDR4", Speed: 2400}}),
+		"Takt unbekannt":   read(active, []memModule{{Type: "DDR4", Speed: none}}),
+		"falscher Typ":     read(active, []memModule{{Type: "DDR5", Speed: 2666}}),
+		"keine Module":     read(active, nil),
+		"unmögliche Takte": read(strings.Replace(active, "18", "1", 1), list),
+		"ohne Takt":        read(strings.Replace(active, "2666", "0", 1), list),
+	} {
+		if n != 0 {
+			t.Error(name)
+		}
+	}
+	if readActive(t.TempDir(), list) != nil {
 		t.Error("ohne Datei")
 	}
 }

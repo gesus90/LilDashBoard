@@ -1,0 +1,45 @@
+[Unit]
+Description=Read active memory timings for LilDashBoard
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/libexec/lildashboard-spd active
+RuntimeDirectory=lildashboard-timings
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=30
+StandardInput=null
+LimitCORE=0
+# The only device it can open, and only for reading.
+DevicePolicy=closed
+DeviceAllow=/dev/mem r
+# The kernel asks for SYS_RAWIO to open /dev/mem and for SYS_ADMIN to show the address
+# of the memory controller. The system call filter keeps both from doing anything else.
+CapabilityBoundingSet=CAP_SYS_RAWIO CAP_SYS_ADMIN
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @network-io @ipc @keyring
+SystemCallErrorNumber=EPERM
+NoNewPrivileges=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=none
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

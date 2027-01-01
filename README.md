@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.6.5](https://img.shields.io/badge/Version-v1.6.5-178260?style=flat)
+![Version: v1.6.6](https://img.shields.io/badge/Version-v1.6.6-178260?style=flat)
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Dependencies: 1](https://img.shields.io/badge/Dependencies-1-2ed573?style=flat)
@@ -120,7 +120,7 @@ Everything is read without root from `/proc`, `/sys` and the udev database. What
 - RAM modules come from the firmware tables that udev reads at boot. They are often missing in virtual machines and containers. Mixed modules show every value, for example `5600 / 4800 MT/s`.
 - RAM voltage is often missing: udev rounds both 1.1 V and 1.2 V to `1`, so LilDashBoard shows `—` instead.
 - Channels are counted only if the firmware names them.
-- RAM timings need the [optional SPD reader](contrib/spd/) and DDR4 or DDR5 modules. They are the JEDEC profile stored in the module, not the active timings.
+- RAM timings need an [optional helper](contrib/spd/) that runs as root. It reads the active timings from the memory controller of some Intel CPUs through `/dev/mem`, or the JEDEC profile stored in the modules. The page labels them “active” or “SPD profile”. Read the security notes before installing it.
 
 Serial numbers, asset tags and part numbers of the modules are never sent to the browser.
 

@@ -57,7 +57,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.6.5"
+var version = "1.6.6"
 
 // ---------------------------------------------------------------- Werte
 
@@ -1381,7 +1381,10 @@ func (c *collector) runSlow(ctx context.Context) {
 				modules, board = parseModules(readString(udevDMI))
 			}
 			if board.Timings == nil {
-				board.Timings = readTimings("", modules)
+				board.Timings = readProfiles("", modules)
+			}
+			if board.Active == nil {
+				board.Active = readActive("", modules)
 			}
 		}
 		c.mu.Lock()
@@ -4273,13 +4276,20 @@ const scriptJS = `
     var ecc = n && list.every(function (m) { return m.ecc; }) ? ' ECC' : '', clockNow = mix('speed', null, '\u00a0MT/s');
     setText(lines[0], n ? items(size(sum(list.map(function (m) { return m.size; }))), mix('type') + ecc, clockNow === '—' ? t('clock') + ' —' : clockNow)
       : items(t('mods.size') + ' —', t('mods.type') + ' —', t('clock') + ' —'));
-    // Die Timings stammen aus dem Profil im Modul, nicht aus dem laufenden Betrieb.
-    var profiles = board.timings || [];
-    setText(lines[1], !profiles.length ? t('mods.timings') + ' —' : profiles.map(function (p) {
-      return items((profiles.length > 1 ? p.count + ' × ' : '') + [p.cl, p.rcd, p.rp, p.ras].join('-'), t('mods.profile', { rate: p.speed + ' MT/s' }));
+    // Aktive Timings aus dem Speichercontroller haben Vorrang. Ohne sie bleibt das Profil,
+    // das nur sagt, was ein Modul über sich angibt.
+    var active = board.active || [], timings = active.length ? active : board.timings || [], notes = [];
+    setText(lines[1], !timings.length ? t('mods.timings') + ' —' : timings.map(function (p) {
+      return items((timings.length > 1 ? p.count + ' × ' : '') + [p.cl, p.rcd, p.rp, p.ras].join('-'),
+        active.length ? t('mods.active') : t('mods.profile', { rate: p.speed + ' MT/s' }));
     }).join('\n'));
-    lines[2].hidden = n > 0 && !profiles.length;
-    setText(lines[2], n ? t('mods.passive') : t('mods.none'));
+    if (!n) notes.push(t('mods.none'));
+    else if (active.length) {
+      if (active.length > 1) notes.push(t('mods.split'));
+      if (active[0].type === 'LPDDR5') notes.push(t('mods.wck'));
+    } else if (timings.length) notes.push(t('mods.passive'));
+    lines[2].hidden = !notes.length;
+    setText(lines[2], notes.join('\n'));
 
     facts(dl, [
       [t('modules'), sizes.map(function (s) { return joined(list.filter(function (m) { return m.size === s; }).length + ' × ' + size(s)); }).join(' + ') || '—'],

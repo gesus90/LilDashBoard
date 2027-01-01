@@ -1,8 +1,9 @@
 // Optionaler systemd-Dienst. Separat bauen, niemals Teil des Webservers.
 //
-// Liest je Speichermodul die ersten 128 Byte des SPD aus Dateien, die der Kernel
-// bereitstellt, und schreibt nur das JEDEC-Profil nach /run. Weder /dev/i2c-* noch
-// irgendeine Datei unter /sys wird zum Schreiben geöffnet.
+// Ohne Argument liest er je Speichermodul die ersten 128 Byte des SPD aus Dateien, die der
+// Kernel bereitstellt, und schreibt nur das JEDEC-Profil nach /run. Weder /dev/i2c-* noch
+// irgendeine Datei unter /sys wird zum Schreiben geöffnet. Mit "active" liest er die
+// aktiven Timings aus dem Speichercontroller, siehe active.go.
 package main
 
 import (
@@ -32,7 +33,16 @@ var sources = []string{
 const firstPage = 128
 
 func main() {
-	if err := run(sources, output); err != nil {
+	var err error
+	switch {
+	case len(os.Args) == 1:
+		err = run(sources, output)
+	case len(os.Args) == 2 && os.Args[1] == "active":
+		err = runActive(hostBridge, physicalMemory, activeOutput, watch)
+	default:
+		err = errors.New("usage: lildashboard-spd [active]")
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -44,39 +54,54 @@ func run(patterns []string, output string) error {
 		found, _ := filepath.Glob(p)
 		files = append(files, found...)
 	}
-	// Eine Datei aus einem früheren Lauf soll nicht stehen bleiben.
-	if err := os.Remove(output); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := discard(output); err != nil {
 		return err
 	}
 	if len(files) == 0 {
 		return errors.New("no SPD found: the kernel offers no ee1004 or spd5118 device")
 	}
-	var report spd.Report
+	var list []spd.Timings
 	for _, name := range files {
 		p, err := read(name)
 		if err != nil { // ohne dieses Modul wäre das Bild unvollständig
 			return fmt.Errorf("%s: %w", filepath.Base(filepath.Dir(name)), err)
 		}
-		same := slices.IndexFunc(report.Profiles, func(q spd.Profile) bool { q.Count = p.Count; return q == p })
-		if same >= 0 {
-			report.Profiles[same].Count++
-		} else {
-			report.Profiles = append(report.Profiles, p)
-		}
+		list = append(list, p)
 	}
-	sort.SliceStable(report.Profiles, func(i, j int) bool { return report.Profiles[i].Count > report.Profiles[j].Count })
-	return publish(output, report)
+	return publish(output, spd.Report{Profiles: merge(list)})
 }
 
-func read(name string) (spd.Profile, error) {
+// merge zählt gleiche Einträge zusammen, der häufigste steht vorn.
+func merge(list []spd.Timings) (out []spd.Timings) {
+	for _, t := range list {
+		same := slices.IndexFunc(out, func(o spd.Timings) bool { o.Count = t.Count; return o == t })
+		if same >= 0 {
+			out[same].Count += t.Count
+		} else {
+			out = append(out, t)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Count > out[j].Count })
+	return out
+}
+
+// discard entfernt die Datei eines früheren Laufs, sie soll bei einem Fehler nicht stehen bleiben.
+func discard(name string) error {
+	if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func read(name string) (spd.Timings, error) {
 	f, err := os.Open(name) // nur lesend
 	if err != nil {
-		return spd.Profile{}, errors.New("not readable")
+		return spd.Timings{}, errors.New("not readable")
 	}
 	defer f.Close()
 	b := make([]byte, firstPage)
 	if _, err := io.ReadFull(f, b); err != nil {
-		return spd.Profile{}, errors.New("read failed")
+		return spd.Timings{}, errors.New("read failed")
 	}
 	return decode(b)
 }
@@ -85,9 +110,9 @@ var errFormat = errors.New("unknown format or implausible values")
 
 // decode liest das JEDEC-Profil. Byte 2 nennt den Speichertyp, LPDDR und ältere
 // Speicher haben dort andere Werte und einen anderen Aufbau.
-func decode(b []byte) (spd.Profile, error) {
+func decode(b []byte) (spd.Timings, error) {
 	if len(b) < firstPage || b[1]>>4 != 1 { // nur Fassung 1.x ist bekannt
-		return spd.Profile{}, errFormat
+		return spd.Timings{}, errFormat
 	}
 	switch b[2] {
 	case 0x0c:
@@ -95,14 +120,14 @@ func decode(b []byte) (spd.Profile, error) {
 	case 0x12:
 		return decodeDDR5(b)
 	}
-	return spd.Profile{}, errFormat
+	return spd.Timings{}, errFormat
 }
 
 // decodeDDR4 folgt JEDEC 21-C Anhang L: Zeiten in Schritten von 125 ps, dazu eine
 // Korrektur in ps. Die Prüfsumme deckt alle gelesenen Werte ab.
-func decodeDDR4(b []byte) (spd.Profile, error) {
+func decodeDDR4(b []byte) (spd.Timings, error) {
 	if b[17] != 0 || crc16(b[:126]) != binary.LittleEndian.Uint16(b[126:]) {
-		return spd.Profile{}, errFormat
+		return spd.Timings{}, errFormat
 	}
 	time := func(coarse, fine int) int { return int(b[coarse])*125 + int(int8(b[fine])) }
 	lowest := 7
@@ -119,7 +144,7 @@ func decodeDDR4(b []byte) (spd.Profile, error) {
 
 // decodeDDR5 folgt JESD400-5: Zeiten in ps. Die Prüfsumme gilt dort für den ganzen
 // Speicher, auf der ersten Seite bleiben die Plausibilitätsprüfungen von profile.
-func decodeDDR5(b []byte) (spd.Profile, error) {
+func decodeDDR5(b []byte) (spd.Timings, error) {
 	time := func(at int) int { return int(binary.LittleEndian.Uint16(b[at:])) }
 	var mask uint64
 	for i, v := range b[24:29] {
@@ -142,13 +167,13 @@ type timings struct {
 	lowest, step                   int
 }
 
-func (t timings) profile() (spd.Profile, error) {
+func (t timings) profile() (spd.Timings, error) {
 	in := func(v, low, high int) bool { return v >= low && v <= high }
 	if !in(t.tCK, 200, 1300) || !in(t.tAA, 9000, 30000) || !in(t.tRCD, 9000, 30000) || !in(t.tRP, 9000, 30000) ||
 		!in(t.tRAS, 20000, 50000) || t.tRC <= t.tRAS || t.tRC > (t.tRAS+t.tRP)*11/10 {
-		return spd.Profile{}, errFormat
+		return spd.Timings{}, errFormat
 	}
-	p := spd.Profile{Type: t.kind, RCD: t.clocks(t.tRCD), RP: t.clocks(t.tRP), RAS: t.clocks(t.tRAS), Count: 1}
+	p := spd.Timings{Type: t.kind, RCD: t.clocks(t.tRCD), RP: t.clocks(t.tRP), RAS: t.clocks(t.tRAS), Count: 1}
 	for _, s := range spd.Speeds[t.kind] { // 0,938 ns sind 2133 und nicht 2132 MT/s
 		if exact := 2000000 / t.tCK; in(exact, s-s/200, s+s/200) {
 			p.Speed = s
@@ -160,8 +185,8 @@ func (t timings) profile() (spd.Profile, error) {
 			p.CL = cl
 		}
 	}
-	if !p.Valid() {
-		return spd.Profile{}, errFormat
+	if !p.ValidProfile() {
+		return spd.Timings{}, errFormat
 	}
 	return p, nil
 }
@@ -190,7 +215,7 @@ func crc16(b []byte) (crc uint16) {
 }
 
 func publish(name string, r spd.Report) error {
-	f, err := os.CreateTemp(filepath.Dir(name), ".profiles-")
+	f, err := os.CreateTemp(filepath.Dir(name), ".timings-")
 	if err != nil {
 		return err
 	}

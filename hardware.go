@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -559,7 +560,8 @@ type memBoard struct {
 	Slots    num           `json:"slots"`    // Steckplätze, auch leere
 	Filled   num           `json:"filled"`   // davon belegt
 	Channels num           `json:"channels"` // Kanäle, an denen Module hängen
-	Timings  []spd.Profile `json:"timings"`  // null = nicht lesbar
+	Timings  []spd.Timings `json:"timings"`  // Profile der Module, null = nicht lesbar
+	Active   []spd.Timings `json:"active"`   // aktive Timings des Speichercontrollers, null = nicht lesbar
 }
 
 // udevDMI schreibt udev beim Systemstart aus den DMI-Tabellen, die selbst nur root lesen darf.
@@ -694,23 +696,27 @@ func channels(slots, banks []string) num {
 	return num(len(found))
 }
 
-// readTimings liest, was der optionale Helfer aus contrib/spd hinterlegt hat. Der Server
-// selbst greift nie auf die Module zu. Nur wenn die Profile zu Zahl und Typ der Module
-// passen, gelten sie für den ganzen Speicher.
-func readTimings(root string, list []memModule) []spd.Profile {
-	f, err := os.Open(root + "/run/lildashboard-spd/profiles.json")
+// readReport liest, was der optionale Helfer aus contrib/spd hinterlegt hat. Der Server
+// selbst greift nie auf Module oder Speichercontroller zu.
+func readReport(name string) (r spd.Report) {
+	f, err := os.Open(name)
 	if err != nil {
-		return nil
+		return r
 	}
 	defer f.Close()
-	var r spd.Report
 	b, err := io.ReadAll(io.LimitReader(f, 1<<16+1))
 	if err != nil || len(b) > 1<<16 || json.Unmarshal(b, &r) != nil {
-		return nil
+		return spd.Report{}
 	}
-	count := 0
-	for _, p := range r.Profiles {
-		if !p.Valid() || slices.ContainsFunc(list, func(m memModule) bool { return m.Type != p.Type }) {
+	return r
+}
+
+// readProfiles liefert die Profile der Module. Nur wenn sie zu Zahl und Typ der Module
+// passen, gelten sie für den ganzen Speicher.
+func readProfiles(root string, list []memModule) []spd.Timings {
+	profiles, count := readReport(root+"/run/lildashboard-spd/profiles.json").Profiles, 0
+	for _, p := range profiles {
+		if !p.ValidProfile() || slices.ContainsFunc(list, func(m memModule) bool { return m.Type != p.Type }) {
 			return nil
 		}
 		count += p.Count
@@ -718,7 +724,23 @@ func readTimings(root string, list []memModule) []spd.Profile {
 	if count == 0 || count != len(list) {
 		return nil
 	}
-	return r.Profiles
+	return profiles
+}
+
+// readActive liefert die aktiven Timings. Typ und Takt müssen zu dem passen, was das BIOS
+// für jedes Modul meldet, bis auf die Rundung (2666 oder 2667).
+func readActive(root string, list []memModule) []spd.Timings {
+	active := readReport(root + "/run/lildashboard-timings/active.json").Active
+	if len(active) == 0 || len(list) == 0 {
+		return nil
+	}
+	for _, a := range active {
+		fits := func(m memModule) bool { return m.Type == a.Type && math.Abs(float64(m.Speed)-float64(a.Speed)) < 10 }
+		if !a.ValidActive() || slices.ContainsFunc(list, func(m memModule) bool { return !fits(m) }) {
+			return nil
+		}
+	}
+	return active
 }
 
 // slotNames kürzt Steckplätze auf zwei bis drei Zeichen, etwa "Controller0-ChannelA" auf
