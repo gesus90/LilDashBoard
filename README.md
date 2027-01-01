@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.7.0](https://img.shields.io/badge/Version-v1.7.0-178260?style=flat)
+![Version: v1.8.0](https://img.shields.io/badge/Version-v1.8.0-178260?style=flat)
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Go dependencies: 3](https://img.shields.io/badge/Go_dependencies-3-2ed573?style=flat)
@@ -19,6 +19,7 @@ LilDashBoard is a small dashboard for your Linux server. It is a single program 
 - Space per file type on each drive: media, programs, archives, source code, documents and databases
 - Status of your own services
 - Optional web terminal with a local SSH login
+- LilChat with OpenCode sessions, live model selection and tool approvals
 - AI usage of Codex, Claude, Gemini, Z.AI and OpenRouter
 - Light and dark theme
 - Eight languages
@@ -68,6 +69,16 @@ The terminal is off by default. Start with `-terminal` on a trusted private netw
 Connect directly to the listening IP or use `localhost` on the server. Only loopback, private addresses and the [shared address range used by Tailscale](https://tailscale.com/docs/concepts/tailscale-ip-addresses) qualify. SSH sees a local connection, so check your loopback login policy. The limit is two sessions per address and four in total. Each start permits one password attempt. Five starts per address and 30 total are allowed in five minutes, including successful logins.
 
 Use Ctrl+Shift+C/V or the clipboard buttons. The buttons may need HTTPS and browser permission. On touchscreens, tap Ctrl before a letter. Leaving the view, closing the tab or 15 minutes without input ends the session.
+
+## LilChat
+
+LilChat appears in the navigation even when disabled. To enable it, install [OpenCode](https://opencode.ai/) on the server and start `./lildashboard -chat` in the directory you want to work in. Use HTTPS or Tailscale. The terminal's direct network, host, origin and login attempt restrictions apply. As the dashboard user, read the single-use code locally or over SSH with `cat ~/.local/share/lildashboard/chat/login` and enter it in LilChat.
+
+**OpenCode runs with the dashboard user's permissions.** Only approve commands and file access you trust. YOLO is off by default and applies to one message. The selected provider receives your prompt and may receive file contents and tool output. One chat connection is allowed at a time. Leaving the view or 15 minutes without input ends the connection and renews the code.
+
+LilChat starts a password-protected loopback `opencode serve` after login. Sessions are separate per working directory under `~/.local/share/lildashboard/chat/`. Models come from OpenCode Zen, OpenRouter and Z.AI Coding Plan. The last two use the existing key files below via the child environment. The global OpenCode configuration and login are left alone.
+
+Choose a model below the message box. The provider and model appear above the session list, or in the chat header on smaller screens. Opening a session restores its saved selection. Each session shows the provider reported by OpenCode. A neutral speech bubble marks an unknown provider. If the saved model is missing or unavailable, choose a model before sending.
 
 ## Run as a service
 
@@ -204,7 +215,7 @@ The texts are in `lang/`. After changing Chinese or Japanese texts, `go test` te
 ./lildashboard -demo demo
 ```
 
-This writes a static demo to the folder `demo`. It runs on any web host and loops an invented three-minute recording. Type `help` in the simulated terminal to try nine commands. They run entirely in the browser with made-up results and no shell connection. The demo reads no server data and saves no preferences.
+This writes a static demo to the folder `demo`. It runs on any web host and loops an invented three-minute recording. Type `help` in the simulated terminal to try nine commands. They run entirely in the browser with made-up results and no shell connection. LilChat simulates a conversation and tool requests in memory. The demo reads no server data and saves no preferences.
 
 ## Options
 
@@ -213,10 +224,11 @@ This writes a static demo to the folder `demo`. It runs on any web host and loop
 | `-addr` | `:6067` | Address and port, for example `:8080` |
 | `-services` | none | File with your services |
 | `-cert`, `-key` | none | TLS certificate and key (PEM) for HTTPS, always both |
+| `-chat` | off | Enable private LilChat with OpenCode |
 | `-terminal` | off | Enable the private web terminal |
 | `-terminal-port` | `22` | SSH port on IPv4 loopback |
 | `-terminal-host-key` | `/etc/ssh/ssh_host_ed25519_key.pub` | Trusted public host key, read at startup |
-| `-terminal-host` | none | Also allow one exact, trusted DNS name for direct access |
+| `-terminal-host` | none | Also allow one exact, trusted DNS name for direct terminal and chat access |
 | `-agy`, `-codex` | `agy`, `codex` | Name or path of the program |
 | `-claude` | `~/.claude/.credentials.json` | Claude Code login, read only |
 | `-zai` | `~/.config/lildashboard/zai.key` | Path to the Z.AI key file or `off`. You can also set `LILDASHBOARD_ZAI` |

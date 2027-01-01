@@ -29,18 +29,25 @@ var (
 	tailnetIPv4  = netip.MustParsePrefix("100.64.0.0/10")
 )
 
+func validatePrivateHost(host string) error {
+	if host != "" {
+		for _, label := range strings.Split(host, ".") {
+			if len(host) > 253 || !terminalDNS.MatchString(label) {
+				return errors.New("expected a DNS name for -terminal-host")
+			}
+		}
+	}
+	return nil
+}
+
 // Der Browser kann weder das SSH-Ziel noch das Programm oder dessen Optionen
 // wählen. Den öffentlichen Hostschlüssel lokal lesen, nie vom Netz übernehmen.
 func newTerminal(port int, publicKey, host string) (*terminalServer, error) {
 	if port < 1 || port > 65535 {
 		return nil, errors.New("invalid terminal SSH port")
 	}
-	if host != "" {
-		for _, label := range strings.Split(host, ".") {
-			if len(host) > 253 || !terminalDNS.MatchString(label) {
-				return nil, errors.New("expected a DNS name for -terminal-host")
-			}
-		}
+	if err := validatePrivateHost(host); err != nil {
+		return nil, err
 	}
 	ssh, err := exec.LookPath("ssh")
 	if err != nil {
@@ -212,22 +219,31 @@ func (size terminalSize) winsize() *pty.Winsize {
 	return &pty.Winsize{Cols: size.Cols, Rows: size.Rows}
 }
 
-func (s *terminalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (s *terminalServer) upgrade(w http.ResponseWriter, r *http.Request, path string) *websocket.Conn {
 	ip, ok := s.peer(r)
-	if !ok || !sameOrigin(r) || len(r.Header.Values("Sec-Fetch-Site")) > 1 || r.URL.RequestURI() != "/api/terminal" {
-		http.Error(w, "terminal unavailable", http.StatusForbidden)
-		return
+	if !ok || !sameOrigin(r) || len(r.Header.Values("Sec-Fetch-Site")) > 1 || r.URL.RequestURI() != path {
+		http.Error(w, "access denied", http.StatusForbidden)
+		return nil
 	}
 	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second, CheckOrigin: sameOrigin}
 	ws, err := up.Upgrade(w, r, nil)
 	if err != nil {
+		return nil
+	}
+	if !s.admit(ws, ip, time.Now()) {
+		finishTerminal(ws, websocket.CloseTryAgainLater)
+		ws.Close()
+		return nil
+	}
+	return ws
+}
+
+func (s *terminalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	ws := s.upgrade(w, r, "/api/terminal")
+	if ws == nil {
 		return
 	}
 	defer ws.Close()
-	if !s.admit(ws, ip, time.Now()) {
-		finishTerminal(ws, websocket.CloseTryAgainLater)
-		return
-	}
 	defer s.release(ws)
 	ws.SetReadLimit(512)
 	ws.SetReadDeadline(time.Now().Add(10 * time.Second))

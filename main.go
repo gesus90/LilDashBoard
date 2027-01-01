@@ -57,7 +57,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.7.0"
+var version = "1.8.0"
 
 // ---------------------------------------------------------------- Werte
 
@@ -1523,7 +1523,7 @@ func cspHash(s string) string {
 // buildPage setzt die Seite zusammen, dazu die Richtlinie, was sie laden darf: nur
 // genau dieses CSS und JavaScript, nichts von außen. In der Demo steht beides in
 // der Datei, und statt des Servers liefert demoJS die Werte.
-func buildPage(demo, withTerminal bool) (page []byte, csp string) {
+func buildPage(demo, withTerminal bool, mode chatMode) (page []byte, csp string) {
 	dataURI := func(mime string, data []byte) string {
 		return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
 	}
@@ -1538,6 +1538,10 @@ func buildPage(demo, withTerminal bool) (page []byte, csp string) {
 		"/*LOGO-LIGHT*/", svg(logoSVG(logoLight, 1)), "/*LOGO-DARK*/", svg(logoSVG(logoDark, 1)),
 		"/*ICON-LIGHT*/", svg(logoSVG(logoLight, faviconGrow)), "/*ICON-DARK*/", svg(logoSVG(logoDark, faviconGrow)))...)
 	base, css, js := pageHTML, styleCSS, scriptJS
+	chatHTML, chatJS := chatPage(mode, demo)
+	base = strings.Replace(base, "<!--CHAT-->", chatHTML, 1)
+	js = strings.Replace(js, "/*CHAT-CODE*/", chatJS, 1)
+	css += chatCSS
 	frame := ""
 	if withTerminal || demo {
 		base = strings.Replace(base, "<!--TERMINAL-NAV-->", terminalNav, 1)
@@ -1570,21 +1574,34 @@ func buildPage(demo, withTerminal bool) (page []byte, csp string) {
 	return page, csp
 }
 
-func newHandler(c *collector, fw *firmwareService, types *typeCounter, terminal *terminalServer) http.Handler {
-	defaultPage, defaultCSP := buildPage(false, false)
+func newHandler(c *collector, fw *firmwareService, types *typeCounter, terminal *terminalServer, chat *chatServer) http.Handler {
+	mode := chatDisabled
+	if chat != nil {
+		mode = chatBlocked
+	}
+	defaultPage, defaultCSP := buildPage(false, false, mode)
 	mux := http.NewServeMux()
-	var ttyPage []byte
-	var ttyCSP string
+	var privatePage []byte
+	var privateCSP string
+	var gate *terminalServer
+	if chat != nil {
+		mode = chatLive
+		gate = &chat.gate
+		mux.Handle("GET /api/chat", chat)
+	}
 	if terminal != nil {
-		ttyPage, ttyCSP = buildPage(false, true)
+		gate = terminal
 		mux.Handle("GET /api/terminal", terminal)
 		mux.Handle("GET /terminal.html", terminal.renderer())
 	}
+	if gate != nil {
+		privatePage, privateCSP = buildPage(false, terminal != nil, mode)
+	}
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		page, csp := defaultPage, defaultCSP
-		if terminal != nil {
-			if _, allowed := terminal.peer(r); allowed {
-				page, csp = ttyPage, ttyCSP
+		if gate != nil {
+			if _, allowed := gate.peer(r); allowed {
+				page, csp = privatePage, privateCSP
 			}
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -1661,10 +1678,11 @@ func run() error {
 	router := flag.String("openrouter", env("OPENROUTER", home+"/.config/lildashboard/openrouter.key"), "`file` with the OpenRouter key; \"off\" disables it")
 	count := flag.String("filetypes", "ssd", "count space per file type on \"ssd\" drives, on \"all\" local drives (wakes sleeping HDDs) or \"off\"")
 	firmware := flag.String("firmware", "lvfs", "firmware check against the \"lvfs\" catalog, which it downloads when you run or schedule a check, or \"off\"")
+	enableChat := flag.Bool("chat", false, "enable private LilChat with OpenCode (use HTTPS or Tailscale)")
 	enableTerminal := flag.Bool("terminal", false, "enable the private web terminal (use HTTPS or Tailscale)")
 	sshPort := flag.Int("terminal-port", 22, "local SSH port for -terminal")
 	hostKey := flag.String("terminal-host-key", "/etc/ssh/ssh_host_ed25519_key.pub", "trusted public SSH host key file for -terminal")
-	terminalHost := flag.String("terminal-host", "", "also allow this exact DNS name for direct terminal access")
+	terminalHost := flag.String("terminal-host", "", "also allow this exact DNS name for direct terminal and chat access")
 	demo := flag.String("demo", "", "write a static demo with made-up values to this `directory` and exit")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -1686,6 +1704,18 @@ func run() error {
 	}
 	if *firmware != "lvfs" && *firmware != "off" {
 		return errors.New("-firmware must be lvfs or off")
+	}
+	var chat *chatServer
+	if *enableChat {
+		var err error
+		chat, err = newChat(*terminalHost, home, *router, *zai)
+		if err != nil {
+			return fmt.Errorf("chat: %w", err)
+		}
+		defer chat.close()
+		if *cert == "" {
+			log.Print("Warning: HTTP sends chat login and messages in clear text. Use HTTPS or Tailscale.")
+		}
 	}
 	var terminal *terminalServer
 	if *enableTerminal {
@@ -1742,7 +1772,7 @@ func run() error {
 		types = newTypeCounter(ctx, *count == "all")
 	}
 	server := &http.Server{
-		Handler:           newHandler(c, fw, types, terminal),
+		Handler:           newHandler(c, fw, types, terminal, chat),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -2048,6 +2078,8 @@ const dotTails = `
 // und elf Reihen hoch, also so hoch wie eine Textzeile und überall gleich groß.
 // In Seite, CSS und JavaScript steht dafür der Name als Platzhalter, etwa /*chip*/.
 const dotIcons = `
+bubble ..#######.. .#.......#. #.........# #..#.#.#..# #.........# .#.......#. ..#######.. ....#...... ...#....... ..#........ ...........
+zen ########### #.........# #.#######.# #.#.....#.# #.#.....#.# #.#.....#.# #.#.....#.# #.#.....#.# #.#######.# #.........# ###########
 expand #####.##### #.........# #.........# #.........# #.........# ........... #.........# #.........# #.........# #.........# #####.#####
 shrink ....#.#.... ....#.#.... ....#.#.... ....#.#.... #####.##### ........... #####.##### ....#.#.... ....#.#.... ....#.#.... ....#.#....
 prompt ........... ########### #.........# #.#.......# #..#......# #...#.....# #..#......# #.#..####.# #.........# ########### ...........
@@ -2366,6 +2398,7 @@ const pageHTML = `<!doctype html>
 <a href="#processes" data-t-tip="processes"><i class="ic" aria-hidden="true">/*list*/</i><span data-t="processes"></span></a>
 <a href="#drives" data-t-tip="drives"><i class="ic" aria-hidden="true">/*drives*/</i><span data-t="drives"></span></a>
 <a href="#usage" data-t-tip="usage"><i class="ic" aria-hidden="true">/*usage*/</i><span data-t="usage"></span></a>
+<a href="#chat" data-t-tip="chat"><i class="ic" aria-hidden="true">/*bubble*/</i><span data-t="chat"></span></a>
 <!--TERMINAL-NAV--><a href="#settings" data-t-tip="settings"><i class="ic" aria-hidden="true">/*gear*/</i><span data-t="settings"></span></a>
 </nav>
 <main id="main">
@@ -2406,7 +2439,7 @@ const pageHTML = `<!doctype html>
 <p id="types-hint" hidden><span data-t="types.hint"></span> <span data-t="types.option"></span></p>
 </div>
 <div class="row usage" id="usage" hidden></div>
-<!--TERMINAL--><div id="settings" hidden>
+<!--CHAT--><!--TERMINAL--><div id="settings" hidden>
 <section id="fw-settings" class="card firmware">
 <div class="fw-head"><h2 data-t="fw.title"></h2><a href="#drives" data-t="drives"></a></div>
 <dl class="fw-times"></dl>
@@ -5477,6 +5510,7 @@ const scriptJS = `
     pitch();
     var d = data;
     if (line) { switchView(); title(); }
+    if (view === 'chat') { if (chat) chat.draw(); return; }
     if (view === 'terminal') { terminal.draw(); return; }
     if (view === 'drives') { drawDrives(); drawFirmware(); return; }
     if (view === 'settings') { drawLooks(); drawFirmware(); return; }
@@ -5612,18 +5646,20 @@ const scriptJS = `
     poll();
   }
 
-  var terminal;
+  var terminal, chat;
+  /*CHAT-CODE*/
   /*TERMINAL-CODE*/
 
   // Ansichten, gewählt über die Adresse. Ohne oder mit fremdem Anker gilt
   // das Dashboard, ebenso #usage, wenn alle Anbieter abgeschaltet sind.
-  var VIEWS = ['dashboard', 'system', 'processes', 'drives', 'usage', 'settings'], view = '';
+  var VIEWS = ['dashboard', 'system', 'processes', 'drives', 'usage', 'chat', 'settings'], view = '';
   function switchView() {
     var on = !data || !!data.usage, next = location.hash.slice(1);
     if (VIEWS.indexOf(next) < 0 || (next === 'usage' && !on)) next = 'dashboard';
     document.querySelector('nav a[href="#usage"]').hidden = !on;
     if (next !== view) {
       if (view === 'terminal') terminal.leave();
+      if (view === 'chat' && chat) chat.leave();
       view = next;
       stopDrives();
       loadDrives();
@@ -5633,7 +5669,7 @@ const scriptJS = `
       endHover();
       $('main').dataset.view = view;
       VIEWS.forEach(function (id) { $(id).hidden = id !== view; });
-      document.querySelector('.scale').hidden = view === 'settings' || view === 'drives' || view === 'terminal';
+      document.querySelector('.scale').hidden = view === 'settings' || view === 'drives' || view === 'terminal' || view === 'chat';
       document.querySelectorAll('nav a').forEach(function (a) {
         if (a.hash === '#' + view) a.setAttribute('aria-current', 'page');
         else a.removeAttribute('aria-current');
@@ -5641,7 +5677,7 @@ const scriptJS = `
     }
     setText(document.querySelector('h1'), t(view));
     // Der Name des Servers steht in einem eigenen Feld, er folgt nicht der Sprache.
-    var live = view === 'system' || view === 'processes', own = !demo && (view === 'dashboard' || view === 'drives' || view === 'terminal' || live), rest = '';
+    var live = view === 'system' || view === 'processes', own = !demo && (view === 'dashboard' || view === 'drives' || view === 'terminal' || view === 'chat' || live), rest = '';
     if (demo) rest = t('demo');
     else if (live && data) rest = '\u00a0· ' + t('asof', { time: moment(data.history.now) });
     else if (view === 'usage') rest = t('asof', { time: usageTime() });
@@ -5663,6 +5699,10 @@ const scriptJS = `
     line = $('cursor');
     buildTasks();
     buildFirmware();
+    if ($('chat-panel')) {
+      chat = buildChat();
+      addEventListener('pagehide', chat.leave);
+    }
     if ($('terminal')) {
       VIEWS.push('terminal');
       terminal = buildTerminal();

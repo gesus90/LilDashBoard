@@ -1,0 +1,78 @@
+    // Nur Speicher im Browser. Eigene Beispieldaten, keine Live-Modelle.
+    var records = new Map(), serial = 0, timer;
+    function disconnect() {}
+    function sample(title, selection, age) {
+      var s = { id: String(++serial), title: title, metadata: { pinned: false },
+        time: { updated: Date.now() - age }, model: selection, history: [] };
+      records.set(s.id, s);
+      return s;
+    }
+    function entry(role, text) {
+      return { info: { role: role }, parts: [{ type: 'text', id: String(++serial), text: text }] };
+    }
+    function listing() { receive('sessions', Array.from(records.values())); }
+    function open(s) {
+      receive('history', { id: s.id, messages: s.history });
+      if (s.ask) {
+        busy = true;
+        receive('ask', { id: s.id, permission: 'bash', patterns: ['systemctl --user is-active lildashboard'] });
+        recent();
+      }
+    }
+    function send(cmd) {
+      if (cmd.ids) {
+        cmd.ids.forEach(function (id) { send({ action: cmd.action, id: id }); });
+        return;
+      }
+      var s = records.get(cmd.id || current);
+      if (cmd.action === 'send') {
+        var selection = { id: cmd.model, providerID: cmd.provider, variant: cmd.variant };
+        if (!s) s = sample(cmd.text.slice(0, 60), selection, 0);
+        else s.model = selection;
+        s.time.updated = Date.now();
+        s.history.push(entry('user', cmd.text));
+        listing();
+        receive('started', s.id);
+        timer = setTimeout(function () { s.history.push(entry('assistant', label('demo'))); if (current === s.id) open(s); }, 1000);
+        return;
+      }
+      if (!s) return;
+      switch (cmd.action) {
+        case 'open': open(s); return;
+        case 'allow': case 'reject': case 'abort':
+          clearTimeout(timer);
+          s.ask = false;
+          s.history.push(entry('assistant', label(cmd.action === 'allow' ? 'demo' : 'aborted')));
+          open(s);
+          return;
+        case 'pin': case 'unpin': s.metadata.pinned = cmd.action === 'pin'; break;
+        case 'rename': s.title = cmd.text; break;
+        case 'archive': case 'restore': s.time.archived = cmd.action === 'archive' ? Date.now() : 0; break;
+        case 'delete': records.delete(s.id); break;
+        case 'fork':
+          var fork = sample(s.title + ' (2)', s.model, 0);
+          fork.history = s.history.slice();
+          listing();
+          open(fork);
+          return;
+      }
+      listing();
+    }
+    var samples = Object.keys(names).map(function (id, index) {
+      return { id: id, models: ['mini', 'flash', 'pro'].map(function (size) {
+        return { id: 'demo-' + size + '-' + (index + 1), name: 'Demo', variants: ['low', 'medium', 'high'] };
+      }) };
+    });
+    receive('ready', { providers: samples, folder: '~/Repo/LilDashBoard' });
+    var first = sample(label('example'), { id: 'demo-mini-1', providerID: 'opencode' }, 0);
+    first.history = [entry('user', label('example')), entry('assistant', label('check'))];
+    first.history[1].parts.push({ type: 'tool', id: 'demo', tool: 'bash', state: {
+      input: { command: 'hostname' }, status: 'completed', output: data && data.host || 'demo' } });
+    first.ask = true;
+    ['drives', 'usage', 'processes', 'system'].forEach(function (key, i) {
+      var p = samples[(i + 1) % samples.length];
+      var s = sample(t(key), { id: p.models[1].id, providerID: p.id }, (i + 1) * 27000000);
+      s.history.push(entry('user', t(key)), entry('assistant', label('demo')));
+    });
+    listing();
+    open(first);

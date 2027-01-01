@@ -98,7 +98,7 @@ func TestFirmwareOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	f = newFirmware(context.Background(), home, nil)
-	h := newHandler(&collector{}, f, nil, nil)
+	h := newHandler(&collector{}, f, nil, nil, nil)
 	if _, checked := f.results(); checked || f.start(time.Now(), false) || f.start(time.Now(), true) {
 		t.Error("still active")
 	}
@@ -131,7 +131,7 @@ func TestOldSettings(t *testing.T) {
 func TestFirmwareRoutes(t *testing.T) {
 	home := t.TempDir()
 	f := newFirmware(context.Background(), home, noCheck)
-	h := newHandler(&collector{}, f, nil, nil)
+	h := newHandler(&collector{}, f, nil, nil, nil)
 	const daily = `{"mode":"daily"}`
 	for _, tc := range []struct {
 		method, path, body string
@@ -209,7 +209,7 @@ func waitForCheck(t *testing.T, f *firmwareService) {
 func TestCheckSharedAndLimited(t *testing.T) {
 	home := t.TempDir()
 	f := newFirmware(context.Background(), home, noCheck)
-	h := newHandler(&collector{}, f, nil, nil)
+	h := newHandler(&collector{}, f, nil, nil, nil)
 	release := make(chan struct{})
 	var calls atomic.Int32
 	signed := time.Now().Add(-time.Hour).Truncate(time.Second)

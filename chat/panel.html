@@ -1,0 +1,56 @@
+<div id="chat-panel" hidden>
+  <aside id="chat-left">
+    <div class="chat-provider" id="chat-provider" aria-live="polite"></div>
+    <button class="chat-on" id="chat-new" data-t="chat.new"></button>
+    <div id="chat-recent"></div>
+    <div class="chat-links">
+      <button id="chat-manage" data-t="chat.sessions"></button>
+      <button id="chat-info" data-t="usage"></button>
+      <a id="chat-terminal" href="#terminal" data-t="terminal"></a>
+      <button id="chat-close" data-t="term.close"></button>
+    </div>
+  </aside>
+  <div id="chat-center">
+    <div id="chat-feed" tabindex="0" role="log" data-t-label="chat">
+      <div id="chat-empty"><i class="ic" aria-hidden="true">/*bubble*/</i><span data-t="chat.empty"></span><div id="chat-choices"></div></div>
+      <div id="chat-messages"></div>
+      <div id="chat-asks"></div>
+      <div id="chat-thinking" hidden><i></i><i></i><i></i><span></span></div>
+    </div>
+    <div id="chat-compose">
+      <p id="chat-error" role="status"></p>
+      <div class="chat-input">
+        <textarea id="chat-text" rows="1" maxlength="12000" data-t-label="chat.message"></textarea>
+        <div class="chat-options">
+          <button id="chat-model" aria-haspopup="dialog"></button>
+          <button id="chat-level" aria-haspopup="dialog"></button>
+          <button id="chat-yolo" aria-pressed="false"></button>
+          <span id="chat-host"></span>
+          <button id="chat-send" class="chat-go" data-t="chat.send"></button>
+          <button id="chat-stop" class="chat-stop" data-t="chat.stop" hidden></button>
+        </div>
+      </div>
+    </div>
+    <dialog id="chat-picker" data-t-label="chat.model">
+      <div class="chat-search"><input type="search" id="chat-q" data-t-label="chat.model"><button data-t-label="chat.close" class="chat-x">×</button></div>
+      <div id="chat-rail"></div><div id="chat-models"></div>
+      <div id="chat-variants"></div>
+    </dialog>
+    <dialog id="chat-manager" data-t-label="chat.sessions">
+      <div class="chat-search">
+        <b data-t="chat.sessions"></b><div class="chat-provider"></div>
+        <button class="chat-on" id="chat-create" data-t="chat.new"></button>
+        <button data-t-label="chat.close" class="chat-x">×</button>
+      </div>
+      <div class="chat-search"><input type="search" id="chat-filter" data-t-label="search"><button id="chat-active"></button><button id="chat-archive"></button></div>
+      <div id="chat-list"></div>
+      <div id="chat-bulk" class="chat-actions"></div>
+    </dialog>
+  </div>
+  <aside id="chat-right">
+    <div class="chat-search"><span data-t="usage"></span><button class="chat-x" data-t-label="chat.close">×</button></div>
+    <div id="chat-usage"></div>
+    <small data-t="chat.folder"></small><div class="chat-box" id="chat-folder"></div>
+    <small data-t="chat.machine"></small><div id="chat-machine"></div>
+  </aside>
+</div>

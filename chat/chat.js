@@ -1,0 +1,510 @@
+  function buildChat() {
+    var panel = $('chat-panel'), feed = $('chat-feed'), messages = $('chat-messages'), asks = $('chat-asks');
+    var input = $('chat-text'), manager = $('chat-manager'), picker = $('chat-picker'), info = $('chat-right');
+    var headers = panel.querySelectorAll('.chat-provider');
+    var providers = [], provider, model, level = '', yolo = false, sessions = [], current = '', archive = false;
+    var parts = new Map(), busy = false, sending = false, locale, usageStamp, host;
+    var names = { opencode: 'OpenCode Zen', 'zai-coding-plan': 'Z.AI', openrouter: 'OpenRouter' };
+    function label(key) { return t('chat.' + key); }
+    function button(text, fn, cls) {
+      var b = el('button', cls, text);
+      b.type = 'button';
+      b.onclick = fn;
+      return b;
+    }
+    function icon(glyph) {
+      var i = el('i', 'ic', glyph || '/*bubble*/');
+      i.setAttribute('aria-hidden', 'true');
+      return i;
+    }
+    function providerName(id) {
+      return Object.hasOwn(names, id) ? names[id] : label('unknown');
+    }
+    function logo(id) {
+      if (id === 'opencode') return icon('/*zen*/');
+      if (id !== 'openrouter' && id !== 'zai-coding-plan') {
+        var neutral = icon();
+        neutral.classList.add('chat-unknown');
+        return neutral;
+      }
+      var i = el('span');
+      // Nur die eingebetteten, statischen SVGs einsetzen.
+      i.innerHTML = PROVIDERS[id === 'openrouter' ? 'openrouter' : 'zai'][1];
+      if (id === 'openrouter') i.firstChild.classList.add('chat-router');
+      return i.firstChild;
+    }
+    function selected() { return sessions.find(function (s) { return s.id === current; }); }
+    function providerHeader(session) {
+      // Auch nicht mehr angebotene Modelle in alten Sessions benennen.
+      var saved = session && session.model;
+      var id = provider ? provider.id : saved && saved.providerID;
+      var name = providerName(id), choice = model ? model.id : (saved && saved.id) || label('model');
+      var title = name + ' · ' + choice;
+      headers.forEach(function (head) {
+        if (head.title === title) return;
+        var line = el('span');
+        line.append(el('b', '', name), el('small', '', choice));
+        head.replaceChildren(logo(id), line);
+        head.title = title;
+      });
+    }
+    function controls() {
+      var session = selected(), readOnly = !!(session && session.time.archived);
+      providerHeader(session);
+      $('chat-send').hidden = busy;
+      $('chat-stop').hidden = !busy;
+      $('chat-send').disabled = sending || readOnly || !model || !input.value.trim();
+      input.disabled = readOnly;
+      $('chat-new').disabled = $('chat-manage').disabled = busy && !demo || sending;
+      $('chat-model').disabled = $('chat-level').disabled = busy && !demo || sending || readOnly;
+      $('chat-yolo').disabled = busy || sending || readOnly;
+      $('chat-model').replaceChildren();
+      if (model) $('chat-model').append(logo(provider.id));
+      $('chat-model').append(el('span', '', model ? model.id : label('model')));
+      $('chat-model').title = model ? names[provider.id] + ' · ' + model.id : label('model');
+      setText($('chat-level'), level || label('default'));
+      $('chat-yolo').setAttribute('aria-pressed', String(yolo));
+      setText($('chat-yolo'), 'YOLO ' + (yolo ? label('on') : t('fw.off')));
+      input.placeholder = readOnly ? label('archive') : label('message') + ' …';
+      $('chat-empty').hidden = !!messages.childElementCount || busy;
+      var choices = $('chat-choices');
+      if (!$('chat-empty').hidden) {
+        choices.replaceChildren();
+        providers.forEach(function (p) {
+          var b = button('', function () { showModels(p); }, provider === p ? 'chat-on' : '');
+          b.append(logo(p.id), el('span', '', names[p.id]), el('small', '', p.models.length));
+          choices.append(b);
+          if (p.reason) choices.append(el('small', '', names[p.id] + ' · ' + label(p.reason)));
+        });
+      }
+      $('chat-thinking').hidden = !busy;
+      setText($('chat-thinking').lastChild, asks.childElementCount ? label('waiting') : t('code.running'));
+    }
+
+    // Modell- und Varianten-IDs kommen ausschließlich aus der Serverantwort.
+    function variants() {
+      var box = $('chat-variants');
+      box.replaceChildren(el('small', '', label('effort')));
+      if (!model) return;
+      [''].concat(model.variants).forEach(function (v) {
+        box.append(button(v || label('default'), function () {
+          level = v;
+          controls();
+          variants();
+        }, level === v ? 'chat-on' : ''));
+      });
+    }
+    function models() {
+      var q = $('chat-q').value.trim().toLowerCase(), rail = $('chat-rail'), list = $('chat-models');
+      rail.replaceChildren();
+      list.replaceChildren();
+      providers.forEach(function (p) {
+        var matches = p.models.filter(function (m) {
+          return [names[p.id], m.name, m.id].join(' ').toLowerCase().includes(q);
+        });
+        var group = el('div'), head = el('div', 'chat-group');
+        var link = button('', function () {
+          if (!matches.length && !p.reason) {
+            $('chat-q').value = '';
+            models();
+            rail.children[providers.indexOf(p)].click();
+            return;
+          }
+          group.scrollIntoView({ block: 'start' });
+        }, provider === p ? 'chat-on' : '');
+        link.title = names[p.id];
+        link.setAttribute('aria-label', names[p.id]);
+        link.append(logo(p.id), el('span', '', names[p.id]), el('small', '', matches.length));
+        rail.append(link);
+        if (!matches.length && !p.reason) return;
+        head.append(logo(p.id), el('span', '', names[p.id]), el('small', '', 'OpenCode'));
+        group.append(head);
+        if (p.reason) group.append(el('p', '', label(p.reason)));
+        matches.forEach(function (m) {
+          var b = button(m.id, function () {
+            if (m !== model) level = '';
+            provider = p;
+            model = m;
+            controls();
+            picker.close();
+          }, model === m ? 'chat-on' : '');
+          b.title = m.name;
+          group.append(b);
+        });
+        list.append(group);
+      });
+      if (!list.childElementCount) list.append(el('p', '', t('task.none')));
+      variants();
+    }
+    function showModels(group) {
+      $('chat-q').value = group ? names[group.id] : '';
+      models();
+      picker.showModal();
+      var active = $('chat-models').querySelector('.chat-on');
+      if (active) active.scrollIntoView({ block: 'center' });
+      $('chat-q').select();
+    }
+    $('chat-model').onclick = $('chat-level').onclick = function () { showModels(); };
+    $('chat-q').oninput = models;
+    $('chat-yolo').onclick = function () {
+      yolo = !yolo && confirm(label('confirm'));
+      controls();
+    };
+
+    // Links die zuletzt benutzten Chats, im Dialog auch Archiv und Aktionen.
+    function sessionButton(s, detail) {
+      var b = button('', function () {
+        manager.close();
+        send({ action: 'open', id: s.id });
+      }, 'chat-session' + (s.id === current ? ' current' + (busy ? ' busy' : '') : ''));
+      var line = el('span'), saved = s.model || {};
+      b.disabled = busy && !demo || sending;
+      var name = providerName(saved.providerID);
+      b.title = [s.title, name, saved.id].filter(Boolean).join(' · ');
+      var sub = el('small', '', [name, detail ? saved.id : host].filter(Boolean).join(' · '));
+      if (detail) sub.append(el('span', '', new Date(s.time.updated).toLocaleString(LOCALE)));
+      line.append(el('b', '', s.title), sub);
+      b.append(logo(saved.providerID), line);
+      return b;
+    }
+    function recent() {
+      var box = $('chat-recent'), last = '', today = new Date().toDateString();
+      box.replaceChildren();
+      sessions.forEach(function (s) {
+        if (s.time.archived) return;
+        var date = new Date(s.time.updated);
+        var name = s.metadata.pinned ? label('pinned') : date.toDateString() === today ? t('today') : date.toLocaleDateString(LOCALE);
+        if (last !== name) box.append(el('small', '', name));
+        last = name;
+        box.append(sessionButton(s, false));
+      });
+    }
+    function bulk() {
+      var ids = Array.from($('chat-list').querySelectorAll('input:checked'), function (box) { return box.value; });
+      var bar = $('chat-bulk');
+      bar.replaceChildren();
+      if (!ids.length) return;
+      var count = t('chat.selected', { n: ids.length });
+      bar.append(el('small', '', count), button(label(archive ? 'restore' : 'archiveOne'), function () {
+        send({ action: archive ? 'restore' : 'archive', ids: ids });
+      }), button(label('delete'), function () {
+        if (confirm(label('delete') + ' · ' + count + '?')) send({ action: 'delete', ids: ids });
+      }, 'chat-danger'));
+    }
+    function manage() {
+      var list = $('chat-list'), query = $('chat-filter').value.toLowerCase();
+      list.replaceChildren();
+      var archived = sessions.filter(function (s) { return s.time.archived; }).length;
+      setText($('chat-active'), label('active') + ' ' + (sessions.length - archived));
+      setText($('chat-archive'), label('archive') + ' ' + archived);
+      $('chat-active').setAttribute('aria-pressed', String(!archive));
+      $('chat-archive').setAttribute('aria-pressed', String(archive));
+      sessions.forEach(function (s) {
+        var saved = s.model || {};
+        if (!!s.time.archived !== archive || ![s.title, providerName(saved.providerID), saved.id].join(' ').toLowerCase().includes(query)) return;
+        var row = el('div'), actions = el('div', 'chat-actions');
+        var check = el('input'), menu = button('···', function () {
+          actions.hidden = !actions.hidden;
+          menu.setAttribute('aria-expanded', String(!actions.hidden));
+        }, 'chat-menu');
+        menu.setAttribute('aria-label', label('actions'));
+        menu.setAttribute('aria-expanded', 'false');
+        actions.hidden = true;
+        check.type = 'checkbox';
+        check.value = s.id;
+        check.setAttribute('aria-label', s.title);
+        check.onchange = bulk;
+        row.append(check, sessionButton(s, true), menu, actions);
+        [s.metadata.pinned ? 'unpin' : 'pin', 'rename', 'fork', archive ? 'restore' : 'archiveOne', 'delete'].forEach(function (key) {
+          actions.append(button(label(key), function () {
+            var cmd = { action: key === 'archiveOne' ? 'archive' : key, id: s.id };
+            if (key === 'rename') {
+              cmd.text = prompt(label(key), s.title);
+              if (!cmd.text || !cmd.text.trim()) return;
+            }
+            if (key === 'delete' && !confirm(label('delete') + ' · ' + s.title + '?')) return;
+            if (key === 'fork') manager.close();
+            send(cmd);
+          }, key === 'delete' ? 'chat-danger' : ''));
+        });
+        list.append(row);
+      });
+      if (!list.childElementCount) list.append(el('small', '', t('task.none')));
+      bulk();
+    }
+    $('chat-manage').onclick = function () {
+      archive = false;
+      $('chat-filter').value = '';
+      manage();
+      manager.showModal();
+    };
+    $('chat-filter').oninput = manage;
+    $('chat-archive').onclick = function () { archive = true; manage(); };
+    $('chat-active').onclick = function () { archive = false; manage(); };
+    $('chat-info').onclick = function () { info.classList.toggle('open'); };
+    info.querySelector('button').onclick = function () { info.classList.remove('open'); };
+    [manager, picker].forEach(function (dialog) {
+      dialog.querySelector('.chat-x').onclick = function () { dialog.close(); };
+      dialog.addEventListener('click', function (e) {
+        var r = dialog.getBoundingClientRect();
+        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close();
+      });
+    });
+    function clearChat() {
+      current = '';
+      busy = sending = yolo = false;
+      parts.clear();
+      messages.replaceChildren();
+      asks.replaceChildren();
+      $('chat-error').textContent = input.value = '';
+      input.style.height = '';
+    }
+    $('chat-new').onclick = $('chat-create').onclick = function () {
+      manager.close();
+      clearChat();
+      recent();
+      controls();
+      input.focus();
+    };
+
+    // Chattext, Werkzeugausgabe und Fragen sind nicht vertrauenswürdig.
+    function reply() {
+      var row = el('div', 'chat-reply'), body = el('div');
+      row.append(icon(), body);
+      messages.append(row);
+      return body;
+    }
+    function renderPart(p, body) {
+      var node = parts.get(p.id);
+      if (!node) {
+        node = el('div');
+        (body || reply()).append(node);
+        parts.set(p.id, node);
+      }
+      if (p.type === 'text') {
+        node.textContent = p.text || '';
+        return;
+      }
+      var s = p.state, title = el('div'), arg = s.input || {};
+      node.className = 'chat-box chat-tool';
+      title.append(el('span', '', arg.command ? '$ ' + arg.command : p.tool + ' ' + (arg.filePath || arg.pattern || s.title || '')),
+        el('b', '', s.status === 'completed' ? label('done') : s.status === 'error' ? label('failed') : t('code.running')));
+      node.replaceChildren(title);
+      if (s.output || s.error) node.append(el('pre', '', s.output || s.error));
+    }
+    function request(r) {
+      var box = el('div', 'chat-box chat-request'), fields = [];
+      box.dataset.id = r.id;
+      if (r.questions) {
+        r.questions.forEach(function (q, i) {
+          var field = el('fieldset');
+          field.append(el('legend', '', q.question));
+          q.options.forEach(function (option) {
+            var row = el('label'), check = el('input');
+            check.type = q.multiple ? 'checkbox' : 'radio';
+            check.name = r.id + '-' + i;
+            check.value = option.label;
+            row.append(check, el('span', '', option.label), el('small', '', ' · ' + option.description));
+            field.append(row);
+          });
+          if (q.custom !== false) {
+            var custom = el('input');
+            custom.type = 'text';
+            custom.placeholder = label('answer');
+            field.append(custom);
+          }
+          fields.push(field);
+          box.append(field);
+        });
+        box.append(button(label('answer'), function () {
+          var answers = fields.map(function (field) {
+            var extra = field.querySelector('input[type=text]');
+            if (extra && extra.value.trim()) return [extra.value.trim()];
+            return Array.from(field.querySelectorAll(':checked'), function (ch) { return ch.value; });
+          });
+          if (answers.every(function (a) { return a.length; })) send({ action: 'answer', id: r.id, answers: answers });
+        }, 'chat-on'));
+      } else {
+        var text = el('div', '', 'OpenCode · ' + r.permission);
+        text.append(el('code', '', (r.patterns || []).join('\n')));
+        box.append(text, button(label('allow'), function () { send({ action: 'allow', id: r.id }); }, 'chat-on'));
+      }
+      box.append(button(label('reject'), function () { send({ action: 'reject', id: r.id }); }));
+      asks.append(box);
+      controls();
+    }
+    function history(d) {
+      var same = current === d.id;
+      var draft = same ? input.value : '', error = same ? $('chat-error').textContent : '';
+      clearChat();
+      if (error && !d.messages.some(function (m) { return m.info.error; })) $('chat-error').textContent = error;
+      current = d.id;
+      input.value = draft;
+      var s = selected(), saved = s && s.model;
+      provider = saved && providers.find(function (p) { return p.id === saved.providerID; });
+      model = provider && provider.models.find(function (m) { return m.id === saved.id; });
+      level = model && model.variants.includes(saved.variant) ? saved.variant : '';
+      d.messages.forEach(function (m) {
+        if (m.info.role === 'user') {
+          messages.append(el('div', 'chat-me', m.parts.map(function (p) { return p.text; }).join('\n')));
+        } else if (m.parts.length || m.info.error) {
+          var body = reply();
+          m.parts.forEach(function (p) { renderPart(p, body); });
+          if (m.info.error) body.append(el('small', '', label(m.info.error.name === 'MessageAbortedError' ? 'aborted' : 'modelError')));
+        }
+      });
+      controls();
+      recent();
+    }
+    var liveReply;
+    function receive(type, d) {
+      var bottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+      switch (type) {
+        case 'ready':
+          providers = d.providers;
+          provider = providers.find(function (p) { return p.models.length; });
+          model = provider && provider.models[0];
+          level = '';
+          $('chat-folder').textContent = d.folder;
+          if (!demo) $('chat-login').hidden = true;
+          panel.hidden = false;
+          draw();
+          controls();
+          break;
+        case 'sessions':
+          sessions = d.sort(function (a, b) { return b.metadata.pinned - a.metadata.pinned || b.time.updated - a.time.updated; });
+          if (current && !selected()) clearChat();
+          recent();
+          if (manager.open) manage();
+          controls();
+          break;
+        case 'history': history(d); bottom = true; break;
+        case 'sessionModel':
+          var session = selected();
+          if (session && session.id === d.id) {
+            session.model = d.model;
+            recent();
+          }
+          break;
+        case 'started':
+          current = d;
+          sending = false;
+          busy = true;
+          liveReply = null;
+          messages.append(el('div', 'chat-me', input.value));
+          input.value = input.style.height = '';
+          input.readOnly = false;
+          $('chat-error').textContent = '';
+          controls();
+          recent();
+          bottom = true;
+          break;
+        case 'part':
+          if (!liveReply) liveReply = reply();
+          renderPart(d, liveReply);
+          break;
+        case 'delta':
+          if (parts.has(d.id)) parts.get(d.id).append(d.text);
+          break;
+        case 'ask': request(d); bottom = true; break;
+        case 'resolved':
+          Array.from(asks.children).forEach(function (box) { if (box.dataset.id === d) box.remove(); });
+          controls();
+          break;
+        case 'retry': setText($('chat-thinking').lastChild, label('retry')); break;
+        case 'error':
+          sending = input.readOnly = false;
+          $('chat-error').textContent = label(d === 'model' ? 'modelError' : 'error');
+          manager.close();
+          controls();
+          break;
+      }
+      if (bottom) feed.scrollTop = feed.scrollHeight;
+    }
+    input.oninput = function () {
+      input.style.height = 'auto';
+      input.style.height = input.scrollHeight + 'px';
+      $('chat-send').disabled = busy || sending || !model || !input.value.trim();
+    };
+    input.onkeydown = function (e) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !busy) {
+        e.preventDefault();
+        $('chat-send').click();
+      }
+    };
+    $('chat-send').onclick = function () {
+      sending = input.readOnly = true;
+      controls();
+      send({ action: 'send', id: current, text: input.value, provider: provider.id, model: model.id, variant: level, yolo: yolo });
+    };
+    $('chat-stop').onclick = function () { send({ action: 'abort' }); };
+
+    // Vorzugsweise das Wochenfenster, sonst das tatsächlich verfügbare Fenster.
+    // OpenRouter hat nur mit Betrag und Limit einen bestimmbaren Anteil.
+    function usagePanel() {
+      var rows = (data && data.usage || []).map(function (p) {
+        var windows = p.windows || [], c = p.credit;
+        var w = windows.find(function (v) { return /^(1w|7d)$/.test(v.label) && has(shareOf(v)); }) ||
+          windows.find(function (v) { return has(shareOf(v)); });
+        var share = w ? shareOf(w) : c && c.limit > 0 && has(c.left) && !isOver(c) ? Math.max(0, 1 - c.left / c.limit) : null;
+        return [PROVIDERS[p.id][0], w ? windowName(w.label, true) : c && has(share) && c.period ? t(c.period === 'day' ? 'today' : c.period) : '', share, p.state === 'old'];
+      });
+      var stamp = JSON.stringify([rows, root.dataset.theme, lang]);
+      if (stamp === usageStamp) return;
+      usageStamp = stamp;
+      var box = $('chat-usage');
+      box.replaceChildren();
+      if (!rows.length) box.textContent = '—';
+      rows.forEach(function (row) {
+        var wrap = el('div'), head = el('p'), v = row[2], value = el('b', '', shareText(v));
+        var color = !has(v) ? C.muted : v >= .95 ? C.g5 : v >= .8 ? C.g3 : C.g0;
+        value.style.color = color;
+        head.append(el('span', '', row[0]), el('small', '', row[1] + (row[3] ? ' · ' + label('old') : '')), value);
+        var cv = el('canvas'), pen = cv.getContext('2d'), n = 44, on = lit(v, n);
+        cv.width = 12 * n; cv.height = 42;
+        for (var y = 0; y < 4; y++) {
+          var outer = y === 0 || y === 3;
+          pen.globalAlpha = outer ? .58 : 1;
+          for (var x = outer ? 1 : 0; x < n - (outer ? 1 : 0); x++) {
+            pen.fillStyle = x < on ? color : C.free;
+            pen.beginPath();
+            pen.arc(6 + x * 12, 6 + y * 10, outer ? 2.8 : 4.5, 0, Math.PI * 2);
+            pen.fill();
+          }
+        }
+        wrap.append(head, cv);
+        box.append(wrap);
+      });
+    }
+    function draw() {
+      if (panel.hidden) {
+        if (!demo) $('chat-code').placeholder = label('code');
+        return;
+      }
+      var nextHost = data && data.host || '—';
+      if (locale !== lang || host !== nextHost) {
+        locale = lang;
+        host = nextHost;
+        setText($('chat-machine'), host);
+        setText($('chat-host'), host);
+        $('chat-q').placeholder = label('model') + ' …';
+        $('chat-filter').placeholder = t('search') + ' …';
+        recent();
+        controls();
+        if (picker.open) models();
+        if (manager.open) manage();
+      }
+      usagePanel();
+    }
+    function leave() {
+      picker.close();
+      manager.close();
+      info.classList.remove('open');
+      disconnect();
+    }
+    $('chat-terminal').hidden = !$('terminal');
+    $('chat-close').hidden = !!demo;
+    $('chat-close').onclick = leave;
+    /*ADAPTER*/
+    return { draw: draw, leave: leave };
+  }

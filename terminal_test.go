@@ -105,7 +105,7 @@ func TestTerminalOptionalAndDemo(t *testing.T) {
 		if enabled {
 			s = &terminalServer{}
 		}
-		h := newHandler(&collector{}, &firmwareService{}, nil, s)
+		h := newHandler(&collector{}, &firmwareService{}, nil, s, nil)
 		for _, path := range []string{"/", "/terminal.html", "/api/terminal"} {
 			for _, proxy := range []bool{false, true} {
 				r := terminalRequest(path)
@@ -130,7 +130,7 @@ func TestTerminalOptionalAndDemo(t *testing.T) {
 			}
 		}
 	}
-	demo, _ := buildPage(true, false)
+	demo, _ := buildPage(true, false, chatDisabled)
 	for _, want := range []string{`href="#terminal"`, "connect-src 'none'", "guest@demo", "disableStdin: !demo", "case 'whoami':", "case 'clear':"} {
 		if !bytes.Contains(demo, []byte(want)) {
 			t.Errorf("missing from demo: %q", want)

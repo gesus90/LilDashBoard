@@ -10,7 +10,7 @@ import (
 // wird nichts gemessen oder abgefragt: Alle Werte erfindet demoJS im Browser.
 // Dieselbe Programmversion schreibt immer genau dieselben Dateien.
 func writeDemo(dir string) error {
-	page, _ := buildPage(true, false)
+	page, _ := buildPage(true, false, chatDisabled)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
