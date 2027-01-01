@@ -117,7 +117,7 @@ Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
 
 - Neue Penpot-Seite "v1.4 Konzept" (16 Boards): CPU, Kerne/Threads mit Last und Temperatur, RAM; Desktop und Handy, hell und dunkel.
 - Nur Konzept, nichts in die App eingebaut. Exporte und Bericht: `~/.openclaw/workspace-mokona/tasks/lildashboard-v14-concept/`.
-- Offen: Abnahme durch Igor.
+- Offen: Abnahme durch gesus90.
 
 ## 2026-12-31 – v1.4.0 Ansicht "System" (Claude)
 
