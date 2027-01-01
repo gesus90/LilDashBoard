@@ -57,7 +57,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.8.7"
+var version = "1.8.8"
 
 // ---------------------------------------------------------------- Werte
 

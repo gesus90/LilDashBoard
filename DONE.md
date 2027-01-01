@@ -331,3 +331,10 @@ Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
 - Punktpositionen, Radien und Farbflächen mit dem abgenommenen Entwurf verglichen. Die fünf anderen Anbieter-SVGs sind bytegleich mit v1.8.6. Keine Fremdgrafik übernommen, keine Änderung der Lizenzangaben erforderlich.
 - Geprüft mit Go 1.27.5 und Headless-Chrome bei 390, 834 und 1440 px in Hell und Dunkel. gofmt, go vet, go test, go test -race und go build bestanden. Angemeldeter Chat mit nachgestelltem OpenCode auf freiem Loopback-Port und isoliertem `HOME` sowie Offline-Demo ohne Konsolenfehler oder Warnungen.
 - Offen bleiben Firefox, Safari und echte Mobilgeräte. Keine externen Modellaufrufe, kein Push, Tag oder Deployment.
+
+## 2027-01-01 – v1.8.8 Kompakte README und Dokumentation in docs/ (Claude)
+
+- README von 2833 auf 421 Wörter gekürzt: Kurzbeschreibung, ein Screenshot (hell und dunkel), Funktionen, Installation, Sicherheitshinweis, Links, Lizenz. Die Details stehen auf Englisch in `docs/`: Installation, Dashboard, Web-Terminal, LilChat, Sicherheit, Optionen und Entwicklung mit einem Index. Sieben Screenshots aus der Demo in `docs/images/`.
+- Aussagen gegen Code und `-h` geprüft und berichtigt: Das Protokoll erfasst Einstellungen auch ohne `-chat` und `-terminal` und nennt die IP-Adresse. Gemeinsame Einstellungen, Terminal und LilChat brauchen die IP-Adresse oder `-terminal-host`. Neu beschrieben sind `WorkingDirectory` und `PATH` für LilChat als Dienst, Umgebungsvariablen, Dateien, ausgehende Verbindungen und Deinstallation. Der entfernte Firmware-Check steht nur noch als Hinweis zum Update da.
+- Geprüft: gofmt, go vet, go test, go build (Go 1.27.5). Alle relativen Links, Anker, Bilder und externen Adressen erreichbar, Optionsliste deckungsgleich mit `-h`. Zugriffsregeln mit einem Testserver und isoliertem `HOME` geprüft, Codex-Freigaben mit Codex 0.180.0 gegen ein lokales Testmodell. Im Programm änderte sich nur die Versionsnummer.
+- Offen: Darstellung auf GitHub erst nach dem Push sichtbar. Kein Push, Tag oder Deployment.
