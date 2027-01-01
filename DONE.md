@@ -324,3 +324,10 @@ Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
 - LilChat und Web-Terminal nutzten drei Texte der Firmwarekarte mit („Speichern“, „Aus“, Demo-Hinweis). Sie haben jetzt eigene Schlüssel. Am Handy hat „Darstellung“ den Abstand zum Seitentitel zurück.
 - Geprüft: gofmt, go vet, go test, go test -race, go build (Go 1.27.5). Umstieg von v1.8.5 mit gespeichertem Zeitplan und `-firmware off`. Headless-Chrome auf freiem Port mit isoliertem `HOME` bei 390, 834 und 1440 px in Hell und Dunkel, Demo in acht Sprachen ab 320 px, Konsole ohne Meldungen. Dashboard, System, Prozesse, KI-Verbrauch und LilChat der Demo pixelgleich mit v1.8.5.
 - Offen: Firefox, Safari und echte Mobilgeräte. Kein Push, Tag oder Deployment.
+
+## 2027-01-01 – v1.8.7 OpenCode-Icon im Dot-Stil (Codex)
+
+- Das eigene Inline-SVG aus `brand/opencode.svg` ersetzt das bisherige Schriftzeichen in LilChat und der Offline-Demo. Der Chatkopf zeigt 8 × 10 Punkte mit zweireihigem Rahmen. In der Modellwahl, der Anbieterübersicht und den Sitzungen bei 18 bis 22 px sind es 4 × 5 Punkte. Beide Raster folgen dem hellen und dunklen Farbschema.
+- Punktpositionen, Radien und Farbflächen mit dem abgenommenen Entwurf verglichen. Die fünf anderen Anbieter-SVGs sind bytegleich mit v1.8.6. Keine Fremdgrafik übernommen, keine Änderung der Lizenzangaben erforderlich.
+- Geprüft mit Go 1.27.5 und Headless-Chrome bei 390, 834 und 1440 px in Hell und Dunkel. gofmt, go vet, go test, go test -race und go build bestanden. Angemeldeter Chat mit nachgestelltem OpenCode auf freiem Loopback-Port und isoliertem `HOME` sowie Offline-Demo ohne Konsolenfehler oder Warnungen.
+- Offen bleiben Firefox, Safari und echte Mobilgeräte. Keine externen Modellaufrufe, kein Push, Tag oder Deployment.

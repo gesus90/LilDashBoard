@@ -12,6 +12,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	_ "embed"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -56,7 +57,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.8.6"
+var version = "1.8.7"
 
 // ---------------------------------------------------------------- Werte
 
@@ -2139,7 +2140,6 @@ const dotTails = `
 // In Seite, CSS und JavaScript steht dafür der Name als Platzhalter, etwa /*chip*/.
 const dotIcons = `
 bubble ..#######.. .#.......#. #.........# #..#.#.#..# #.........# .#.......#. ..#######.. ....#...... ...#....... ..#........ ...........
-zen ########### #.........# #.#######.# #.#.....#.# #.#.....#.# #.#.....#.# #.#.....#.# #.#.....#.# #.#######.# #.........# ###########
 expand #####.##### #.........# #.........# #.........# #.........# ........... #.........# #.........# #.........# #.........# #####.#####
 shrink ....#.#.... ....#.#.... ....#.#.... ....#.#.... #####.##### ........... #####.##### ....#.#.... ....#.#.... ....#.#.... ....#.#....
 prompt ........... ########### #.........# #.#.......# #..#......# #...#.....# #..#......# #.#..####.# #.........# ########### ...........
@@ -2178,6 +2178,9 @@ zai ........................ ........................ .....############..####. .
 openrouter ........................ ........................ ........................ .......#############.... ....##################.. ...####################. ..#####################. .#####.....############# .####.......############ ####.........########### ####.........##########. ####.........##########. ####.........#########.. ####.........#######.... ####.........#######.... .####.......#########... .#####.....###########.. ..#####################. ...##################### ....#################### .......################. ........................ ........................ ........................
 `
 
+//go:embed brand/opencode.svg
+var openCodeLogo string
+
 // logoSVGs liefert Paare aus Platzhalter und SVG. Jeder Punkt ist ein Strich der
 // Länge null mit runden Enden. Codex und Z.AI nutzen die Textfarbe, die Verläufe von
 // Gemini stammen aus dem Originallogo mit demselben 24er-Raster.
@@ -2215,7 +2218,7 @@ func logoSVGs() (pairs []string) {
 		s.WriteString("</svg>")
 		pairs = append(pairs, "/*logo-"+f[0]+"*/", s.String())
 	}
-	return pairs
+	return append(pairs, "/*logo-opencode*/", strings.Join(strings.Fields(openCodeLogo), " "))
 }
 
 type dotGlyph struct {
@@ -5095,7 +5098,7 @@ const scriptJS = `
   var PROVIDERS = {
     agy: ['Gemini · agy', '/*logo-agy*/'], codex: ['Codex', '/*logo-codex*/'],
     claude: ['Claude', '/*logo-claude*/'], zai: ['Z.AI', '/*logo-zai*/'],
-    openrouter: ['OpenRouter', '/*logo-openrouter*/']
+    openrouter: ['OpenRouter', '/*logo-openrouter*/'], opencode: ['OpenCode Zen', '/*logo-opencode*/']
   };
   // Zeitpunkt mit Wochentag, ab sechs Tagen Abstand eindeutig mit Datum.
   function moment(ms) {

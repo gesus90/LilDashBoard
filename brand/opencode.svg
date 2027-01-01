@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="opencode" viewBox="0 0 100 100" aria-hidden="true">
+  <rect width="100" height="100" rx="22" fill="var(--oc-bg,#f4f2ef)"/>
+  <g fill="none" stroke="var(--oc-frame,#17161a)" stroke-width=".78" stroke-linecap="round">
+    <g class="oc-fine" transform="translate(26.9 20.3) scale(6.6)">
+      <path d="M0 0h0 M1 0h0 M2 0h0 M3 0h0 M4 0h0 M5 0h0 M6 0h0 M7 0h0
+               M0 1h0 M1 1h0 M2 1h0 M3 1h0 M4 1h0 M5 1h0 M6 1h0 M7 1h0
+               M0 2h0 M1 2h0 M6 2h0 M7 2h0
+               M0 3h0 M1 3h0 M6 3h0 M7 3h0
+               M0 4h0 M1 4h0 M6 4h0 M7 4h0
+               M0 5h0 M1 5h0 M6 5h0 M7 5h0
+               M0 6h0 M1 6h0 M6 6h0 M7 6h0
+               M0 7h0 M1 7h0 M6 7h0 M7 7h0
+               M0 8h0 M1 8h0 M2 8h0 M3 8h0 M4 8h0 M5 8h0 M6 8h0 M7 8h0
+               M0 9h0 M1 9h0 M2 9h0 M3 9h0 M4 9h0 M5 9h0 M6 9h0 M7 9h0"/>
+      <path stroke="var(--oc-faint,#e6e3e0)" d="M2 2h0 M3 2h0 M4 2h0 M5 2h0 M2 3h0 M3 3h0 M4 3h0 M5 3h0"/>
+      <path stroke="var(--oc-shade,#b4b0ae)" d="M2 4h0 M3 4h0 M4 4h0 M5 4h0 M2 5h0 M3 5h0 M4 5h0 M5 5h0
+                                        M2 6h0 M3 6h0 M4 6h0 M5 6h0 M2 7h0 M3 7h0 M4 7h0 M5 7h0"/>
+    </g>
+    <g class="oc-coarse" display="none" transform="translate(30.2 23.6) scale(13.2)">
+      <path d="M0 0h0 M1 0h0 M2 0h0 M3 0h0 M0 1h0 M3 1h0 M0 2h0 M3 2h0 M0 3h0 M3 3h0 M0 4h0 M1 4h0 M2 4h0 M3 4h0"/>
+      <path stroke="var(--oc-faint,#e6e3e0)" d="M1 1h0 M2 1h0"/>
+      <path stroke="var(--oc-shade,#b4b0ae)" d="M1 2h0 M2 2h0 M1 3h0 M2 3h0"/>
+    </g>
+  </g>
+</svg>

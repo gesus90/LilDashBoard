@@ -31,6 +31,10 @@ main[data-view=chat]{height:calc(100dvh - 56px);min-height:500px}
 #chat-provider{margin-bottom:6px}
 #chat-manager .chat-provider{display:none}
 [data-theme=dark] #chat .chat-router path{stroke:#b38aff}
+[data-theme=dark] .opencode{--oc-bg:#0f0f10;--oc-frame:#eeeae6;--oc-faint:#1d1c1d;--oc-shade:#55514f}
+/* Nur im Kopf (28 px) ist Platz für 8 × 10 Punkte, bei 18 bis 22 px für 4 × 5. */
+.oc-fine,#chat-provider .oc-coarse{display:none}
+.oc-coarse,#chat-provider .oc-fine{display:inline}
 #chat .ic.chat-unknown{color:var(--muted)}
 #chat #chat-new{justify-content:flex-start}
 #chat-recent{flex:1;min-height:80px;overflow:auto;scrollbar-width:thin}

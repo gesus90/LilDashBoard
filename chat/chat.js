@@ -6,7 +6,7 @@
     var parts = new Map(), busy = false, sending = false, retry = null, locale, usageStamp, host;
     var sessionState = { days: 5, expiresAt: 0, hasTerminal: false };
     var names = { opencode: 'OpenCode Zen', 'zai-coding-plan': 'Z.AI', openrouter: 'OpenRouter', codex: 'OpenAI Codex', claude: 'Anthropic Claude', agy: 'Gemini · agy' };
-    var logos = { 'zai-coding-plan': 'zai', openrouter: 'openrouter', codex: 'codex', claude: 'claude', agy: 'agy' };
+    var logos = { opencode: 'opencode', 'zai-coding-plan': 'zai', openrouter: 'openrouter', codex: 'codex', claude: 'claude', agy: 'agy' };
     function label(key) { return t('chat.' + key); }
     function offline(p) { return t('chat.' + p.reason, { cli: agent(p.id) }); }
     function button(text, fn, cls) {
@@ -15,8 +15,8 @@
       b.onclick = fn;
       return b;
     }
-    function icon(glyph) {
-      var i = el('i', 'ic', glyph || '/*bubble*/');
+    function icon() {
+      var i = el('i', 'ic', '/*bubble*/');
       i.setAttribute('aria-hidden', 'true');
       return i;
     }
@@ -26,7 +26,6 @@
     // Das Programm hinter einem Anbieter. Eine Session bleibt immer bei ihrem.
     function agent(id) { return id === 'codex' ? 'Codex' : id === 'claude' ? 'Claude Code' : id === 'agy' ? 'agy' : 'OpenCode'; }
     function logo(id) {
-      if (id === 'opencode') return icon('/*zen*/');
       if (!Object.hasOwn(logos, id)) {
         var neutral = icon();
         neutral.classList.add('chat-unknown');
