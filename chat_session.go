@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -32,8 +34,10 @@ type chatSession struct {
 	listed      []chatSummary // zuletzt von OpenCode gemeldet
 	current     string
 	busy, yolo  bool
+	retrying    bool
 	userMessage string
 	pending     map[string]string
+	commands    map[string]string // zu offenen Rückfragen der Shell von OpenCode
 	// Noch nicht versendete mögliche Schlüsselanfänge je Textteil.
 	tails map[string]string
 }
@@ -93,6 +97,19 @@ type chatToolState struct {
 	Error  string `json:"error"`
 }
 
+// Ein einzelnes unerwartetes Feld, etwa eine Liste als Befehl, darf nicht den ganzen
+// Verlauf sperren. Eine Ablehnung meldet OpenCode als Fehler des Werkzeugs.
+func (s *chatToolState) UnmarshalJSON(raw []byte) error {
+	type plain chatToolState
+	if err := decode(raw, (*plain)(s)); err != nil {
+		return err
+	}
+	if s.Status == "error" && strings.HasPrefix(s.Error, "The user rejected permission to use this") {
+		s.Status, s.Error = "rejected", ""
+	}
+	return nil
+}
+
 func (p chatPart) visible() bool {
 	return (p.Type == "text" && !p.Synthetic) || (p.Type == "tool" && p.State != nil)
 }
@@ -102,12 +119,78 @@ type chatMessage struct {
 		ID    string     `json:"id"`
 		Role  string     `json:"role"`
 		Error *chatError `json:"error,omitempty"`
+		Time  struct {
+			Completed int64 `json:"completed"`
+		} `json:"time,omitzero"`
+		Model struct {
+			ID       string `json:"modelID"`
+			Provider string `json:"providerID"`
+			Variant  string `json:"variant"`
+		} `json:"model,omitzero"` // nur in Nachrichten des Benutzers
 	} `json:"info"`
 	Parts []chatPart `json:"parts"`
 }
 
 type chatError struct {
-	Name string `json:"name"`
+	Name   string `json:"name"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// Der Text des Anbieters kann Angaben zum Konto oder zur Anfrage enthalten und bleibt
+// auf dem Server. Der Browser bekommt nur den Namen eines Hinweises.
+func (e *chatError) UnmarshalJSON(raw []byte) error {
+	var in struct {
+		Name string
+		Data struct {
+			Message, ResponseBody string
+			StatusCode            int
+		}
+	}
+	if err := decode(raw, &in); err != nil {
+		return err
+	}
+	e.Name, e.Reason = in.Name, providerReason(in.Name, in.Data.StatusCode, in.Data.Message+" "+in.Data.ResponseBody)
+	return nil
+}
+
+var providerCode = regexp.MustCompile(`"code":\s*([0-9]{3})\b`)
+
+// providerReason deutet Fehler von OpenRouter, OpenCode Zen und Z.AI. Der Status allein
+// genügt nicht, Zen meldet etwa ein entferntes Modell mit 400 oder 401.
+func providerReason(name string, status int, text string) string {
+	// Bricht der Anbieter mitten in der Antwort ab, steht der Status nur im Text.
+	if code := providerCode.FindStringSubmatch(text); code != nil && status == 0 {
+		status, _ = strconv.Atoi(code[1])
+	}
+	text = strings.ToLower(text)
+	has := func(words ...string) bool {
+		return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(text, w) })
+	}
+	switch {
+	case name == "MessageAbortedError":
+		return ""
+	case name == "ContextOverflowError" || name == "MessageOutputLengthError":
+		return "tooLong"
+	case name == "ContentFilterError" || has("moderation", "content filter", "content_filter"):
+		return "filtered"
+	case has("support tool use"):
+		return "noTools"
+	case status == 402 || has("creditserror", "insufficient credit", "insufficient balance", "insufficient_quota"):
+		return "credit"
+	case status == 429 || has("rate limit", "rate-limit", "usagelimit", "usage limit", "usage exceeded", "monthlylimit", "userlimit", "too many requests"):
+		return "limit"
+	case has("data policy", "guardrail"):
+		return "privacy"
+	case status == 404 || has("modelerror", "model is unavailable", "model not found", "not a valid model", "no endpoints found"):
+		return "gone"
+	case status == 401 || status == 403 || name == "ProviderAuthError":
+		return "access"
+	case status >= 500 || has("overloaded", "provider returned error", "disconnected", "connection", "socket", "fetch failed", "timed out", "server error"):
+		return "down"
+	case status >= 400:
+		return "refused"
+	}
+	return ""
 }
 
 type chatRequest struct {
@@ -211,6 +294,10 @@ func (c *chatSession) init() error {
 					}
 					model := chatModel{ID: key, Name: m.Name, Variants: []string{},
 						Free: m.Cost.Input != nil && m.Cost.Output != nil && *m.Cost.Input == 0 && *m.Cost.Output == 0}
+					// OpenCode meldet auch fehlende Preise und Preise je Anfrage als 0.
+					if id == "openrouter" && !strings.HasSuffix(key, ":free") && key != "openrouter/free" {
+						model.Free = false
+					}
 					for v := range m.Variants {
 						model.Variants = append(model.Variants, v)
 					}
@@ -312,22 +399,64 @@ func (c *chatSession) publish() error {
 }
 
 func (c *chatSession) history() error {
-	var list []chatMessage
-	if agent, s := c.agent(c.current); s != nil {
-		if agent == nil {
-			return errAgent
-		}
-		var err error
-		if list, err = agent.history(c.current); err != nil {
+	agent, s := c.agent(c.current)
+	if s == nil {
+		list, err := c.messages()
+		if err != nil {
 			return err
 		}
-	} else if err := c.api.call("GET", "/session/"+c.current+"/message", nil, &list); err != nil {
+		return c.show(list)
+	}
+	if agent == nil {
+		return errAgent
+	}
+	list, err := agent.history(c.current)
+	if err != nil {
 		return err
 	}
+	return c.show(list)
+}
+
+func (c *chatSession) show(list []chatMessage) error {
+	s, model := c.sessions[c.current], chatSelection{}
 	for i, m := range list {
 		list[i].Parts = slices.DeleteFunc(m.Parts, func(p chatPart) bool { return !p.visible() })
+		if m.Info.Model.Provider != "" {
+			model = chatSelection(m.Info.Model)
+		}
 	}
+	// Eine Verzweigung kennt ihr Modell in OpenCode erst nach der nächsten Nachricht.
+	if s != nil && s.Model.Provider == "" && model.Provider != "" {
+		s.Model = model
+		if err := c.send("sessionModel", chatFields{"id": s.ID, "model": model}); err != nil {
+			return err
+		}
+	}
+	// OpenCode fasst lange Verläufe mit eigenen Nachrichten ohne sichtbaren Text zusammen.
+	list = slices.DeleteFunc(list, func(m chatMessage) bool { return m.Info.Role == "user" && len(m.Parts) == 0 })
 	return c.send("history", chatFields{"id": c.current, "messages": list})
+}
+
+func (c *chatSession) messages() (list []chatMessage, err error) {
+	err = c.api.call("GET", "/session/"+c.current+"/message", nil, &list)
+	return list, err
+}
+
+// settle wartet bis zu einer Sekunde auf die abgeschlossene Nachricht. Nach einem Fehler
+// meldet OpenCode das Ende, bevor es ihn und den Stand offener Werkzeuge gespeichert hat.
+func (c *chatSession) settle() error {
+	list, err := c.messages()
+	for tries := 0; err == nil && tries < 10 && len(list) > 0; tries++ {
+		if last := list[len(list)-1].Info; last.Role != "assistant" || last.Time.Completed > 0 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+		list, err = c.messages()
+	}
+	if err != nil {
+		return err
+	}
+	return c.show(list)
 }
 
 func (c *chatSession) command(cmd chatCommand) error {
@@ -515,6 +644,7 @@ func (c *chatSession) begin(id string, yolo bool) {
 	c.userMessage = ""
 	c.tails = map[string]string{}
 	c.pending = map[string]string{}
+	c.commands = map[string]string{}
 }
 
 func (c *chatSession) prompt(cmd chatCommand) error {
@@ -567,6 +697,10 @@ func (c *chatSession) reply(cmd chatCommand) error {
 		reply := "once"
 		if cmd.Action == "reject" {
 			reply = "reject"
+		} else if command := c.commands[cmd.ID]; command != "" {
+			if err := c.options.approve(cmd.ID, command); err != nil {
+				return err
+			}
 		}
 		body = chatFields{"reply": reply}
 		path += "/reply"
@@ -589,26 +723,30 @@ func (c *chatSession) reply(cmd chatCommand) error {
 	return c.send("resolved", cmd.ID)
 }
 
-func (c *chatSession) requests(kind string) error {
-	var list []chatRequest
-	if err := c.api.call("GET", "/"+kind, nil, &list); err != nil {
-		return err
+// ask zeigt eine Rückfrage aus dem Ereignis von OpenCode. Die Liste offener Rückfragen
+// scheitert in 1.19.5, sobald ein Werkzeug eine Angabe weglässt, und enthält auch die
+// Rückfragen abgebrochener Aufträge.
+func (c *chatSession) ask(kind string, e chatEvent) error {
+	r, details := e.Properties.chatRequest, e.Properties.Metadata
+	if !chatID.MatchString(r.ID) || c.pending[r.ID] != "" {
+		return nil
 	}
-	for _, r := range list {
-		if r.SessionID != c.current || !chatID.MatchString(r.ID) || c.pending[r.ID] != "" {
-			continue
-		}
-		c.pending[r.ID] = kind
-		// YOLO gilt ausschließlich für diesen Auftrag, nie "always" speichern.
-		if c.yolo && kind == "permission" {
-			if err := c.reply(chatCommand{Action: "allow", ID: r.ID}); err != nil {
-				return err
-			}
-		} else if err := c.send("ask", r); err != nil {
-			return err
-		}
+	c.pending[r.ID] = kind
+	// Die Muster lassen bei Befehlen cd weg und nennen bei Änderungen nur die Datei.
+	switch {
+	case details.Command != "" && r.Permission == "bash":
+		r.Patterns, c.commands[r.ID] = []string{details.Command}, details.Command
+	case details.Command != "":
+		r.Patterns = append(r.Patterns, details.Command)
+	case details.Diff != "":
+		// Der Kopf wiederholt nur den Pfad.
+		r.Patterns = append(r.Patterns, clip(details.Diff[max(0, strings.Index(details.Diff, "@@")):]))
 	}
-	return nil
+	// YOLO gilt ausschließlich für diesen Auftrag, nie "always" speichern.
+	if c.yolo && kind == "permission" && c.reply(chatCommand{Action: "allow", ID: r.ID}) == nil {
+		return nil
+	}
+	return c.send("ask", r)
 }
 
 // Ein Schlüssel kann über mehrere SSE-Nachrichten verteilt sein. Erst senden,
@@ -667,19 +805,36 @@ func (c *chatSession) event(e chatEvent) error {
 		}
 		return nil
 	case "permission.asked":
-		return c.requests("permission")
+		return c.ask("permission", e)
 	case "question.asked":
-		return c.requests("question")
-	case "session.status":
-		if p.Status.Type == "retry" {
-			return c.send("retry", nil)
+		return c.ask("question", e)
+	case "permission.replied", "question.replied", "question.rejected":
+		// Eine Ablehnung beendet auch die übrigen Rückfragen der Session.
+		if c.pending[p.RequestID] == "" {
+			return nil
 		}
-		if p.Status.Type != "idle" {
+		delete(c.pending, p.RequestID)
+		return c.send("resolved", p.RequestID)
+	case "session.status":
+		switch p.Status.Type {
+		case "retry":
+			c.retrying = true
+			// OpenCode wiederholt nur, was es für eine vorübergehende Störung hält.
+			reason := cmp.Or(providerReason("", 0, p.Status.Message), "down")
+			return c.send("retry", chatFields{"reason": reason, "next": p.Status.Next})
+		case "busy":
+			if !c.retrying {
+				return nil
+			}
+			c.retrying = false
+			return c.send("retry", nil)
+		case "idle":
+		default:
 			return nil
 		}
 	case "session.error":
 		if p.Error.Name != "MessageAbortedError" {
-			return c.send("error", "model")
+			return c.send("error", cmp.Or(p.Error.Reason, "model"))
 		}
 		return nil
 	case "session.idle":
@@ -691,7 +846,7 @@ func (c *chatSession) event(e chatEvent) error {
 	if err := c.list(); err != nil {
 		return err
 	}
-	return c.history()
+	return c.settle()
 }
 
 // agentEvent verarbeitet die Meldungen der CLI-Adapter.
@@ -728,7 +883,7 @@ func (c *chatSession) agentEvent(e agentEvent) error {
 		delete(c.pending, e.ID)
 		return c.send("resolved", e.ID)
 	case "retry":
-		return c.send("retry", nil)
+		return c.send("retry", chatFields{})
 	case "error":
 		return c.send("error", "model")
 	case "idle":
@@ -749,7 +904,7 @@ func (c *chatSession) agentEvent(e agentEvent) error {
 }
 
 func (c *chatSession) reset() {
-	c.busy, c.yolo = false, false
-	c.pending = nil
+	c.busy, c.yolo, c.retrying = false, false, false
+	c.pending, c.commands = nil, nil
 	c.tails = nil
 }

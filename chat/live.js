@@ -1,6 +1,6 @@
     var socket, login = $('chat-auth'), code = $('chat-code'), note = $('chat-notice'), reconnectBtn = $('chat-reconnect');
     var checked = false, checking = false, authed = false, closing = false, retryTimer = null, retryDelay = 1000;
-    var lastKey = 'lildashboard-chat-session', restoreId = '';
+    var lastKey = 'lildashboard-chat-session', restoreId = '', restore = false;
     $('chat-warning').hidden = location.protocol === 'https:';
     try { restoreId = sessionStorage.getItem(lastKey) || ''; } catch (_) {}
     function remember(id) {
@@ -68,8 +68,11 @@
         if (socket !== ws) return;
         var msg = JSON.parse(e.data);
         receive(msg.type, msg.data);
-        if (msg.type === 'sessions' && restoreId && !current && sessions.some(function (s) { return s.id === restoreId; })) {
-          send({ action: 'open', id: restoreId });
+        // Nur einmal nach dem Verbinden. Später wäre ein neuer Chat noch ohne Session.
+        if (msg.type === 'ready') restore = true;
+        if (msg.type === 'sessions' && restore) {
+          restore = false;
+          if (sessions.some(function (s) { return s.id === restoreId; })) send({ action: 'open', id: restoreId });
         }
       };
       ws.onclose = function (e) {

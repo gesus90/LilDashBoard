@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -132,6 +133,16 @@ func TestChatProcess(t *testing.T) {
 		!strings.Contains(os.Getenv("OPENCODE_CONFIG_CONTENT"), `"*":"ask"`) {
 		os.Exit(1)
 	}
+	var config struct{ Shell string }
+	private := filepath.Dir(os.Getenv("XDG_CONFIG_HOME"))
+	fi, err := os.Stat(filepath.Join(private, "config/opencode"))
+	if json.Unmarshal([]byte(os.Getenv("OPENCODE_CONFIG_CONTENT")), &config) != nil || os.Getenv("OPENCODE_TEST_HOME") != private ||
+		!strings.HasPrefix(config.Shell, private+"/") || err != nil || fi.Mode().Perm() != 0500 {
+		os.Exit(1)
+	}
+	models := filepath.Join(private, "cache/opencode/models.json")
+	os.MkdirAll(filepath.Dir(models), 0700)
+	os.WriteFile(models, nil, 0600)
 	os.WriteFile(filepath.Join(os.Getenv("HOME"), "pid"), []byte(strconv.Itoa(os.Getpid())), 0600)
 	fmt.Fprintln(os.Stderr, testRouter)
 	events := make(chan string, 10)
@@ -153,6 +164,10 @@ func TestChatProcess(t *testing.T) {
 					w.(http.Flusher).Flush()
 				}
 			}
+		case "/config":
+			fmt.Fprintf(w, `{"shell":%q}`, config.Shell)
+		case "/agent":
+			io.WriteString(w, `[{"name":"build","permission":[{"permission":"*","pattern":"*","action":"ask"}]}]`)
 		case "/config/providers":
 			fmt.Fprintf(w, `{"providers":[{"id":"openrouter","key":%q,"models":{"from-api":{"name":"Test","variants":{"high":{}}}}},{"id":"untrusted","models":{"wrong":{}}}]}`, testRouter)
 		case "/session":
@@ -163,9 +178,7 @@ func TestChatProcess(t *testing.T) {
 			for _, d := range []string{"router-dummy-", "secret-128!"} {
 				events <- fmt.Sprintf(`{"type":"message.part.delta","properties":{"sessionID":"ses_1","field":"text","partID":"prt_1","delta":%q}}`, d)
 			}
-			events <- `{"type":"permission.asked","properties":{"sessionID":"ses_1"}}`
-		case "/permission":
-			io.WriteString(w, `[{"id":"per_1","sessionID":"ses_1","permission":"bash","patterns":["pwd"],"metadata":{"key":"PRIVATE"}}]`)
+			events <- `{"type":"permission.asked","properties":{"id":"per_1","sessionID":"ses_1","permission":"bash","patterns":["pwd"],"metadata":{"command":"cd / && pwd","key":"PRIVATE"}}}`
 		case "/permission/per_1/reply":
 			raw, _ := io.ReadAll(r.Body)
 			if string(raw) != `{"reply":"once"}` {
@@ -296,7 +309,9 @@ func TestChatSocket(t *testing.T) {
 		read("delta")
 		read("delta")
 		if !auto {
-			read("ask")
+			if ask := read("ask"); !strings.Contains(ask, `"patterns":["cd / \u0026\u0026 pwd"]`) {
+				t.Fatal("approval hides part of the command ", ask)
+			}
 			ws.WriteJSON(chatCommand{Action: "allow", ID: "per_1"})
 		}
 		read("resolved")
@@ -413,6 +428,22 @@ func TestChatSessionModels(t *testing.T) {
 	cmd.ID = "ses_old"
 	if c.command(cmd) == nil {
 		t.Fatal("accepted send to archived session")
+	}
+}
+
+// Ohne Node entfällt die Prüfung, das Dashboard selbst braucht es nicht.
+func TestChatClient(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	_, script := chatPage(chatLive, false)
+	file := filepath.Join(t.TempDir(), "chat.js")
+	if err := os.WriteFile(file, []byte(script), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(node, "testdata/chat.js", file).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
 	}
 }
 

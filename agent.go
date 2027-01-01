@@ -71,7 +71,10 @@ func (m *chatMessage) fail(name string) {
 // decode nimmt Nachrichten auch dann an, wenn ein einzelnes Feld anders aussieht
 // als erwartet. Es bleibt dann leer.
 func decode(raw []byte, out any) error {
-	err := json.Unmarshal(raw, out)
+	return lenient(json.Unmarshal(raw, out))
+}
+
+func lenient(err error) error {
 	var kind *json.UnmarshalTypeError
 	if errors.As(err, &kind) {
 		return nil

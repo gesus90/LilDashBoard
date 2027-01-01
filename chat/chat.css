@@ -74,7 +74,7 @@ main[data-view=chat]{height:calc(100dvh - 56px);min-height:500px}
 .chat-request input{max-width:100%;margin-right:6px;accent-color:var(--accent)}
 .chat-request fieldset{border:0;min-width:0;width:100%}
 #chat-thinking{display:flex;gap:5px;align-items:center;color:var(--muted);font-size:13px}
-#chat-thinking i{height:7px;width:7px;border-radius:50%;background:var(--accent)}
+#chat-thinking i{flex:none;height:7px;width:7px;border-radius:50%;background:var(--accent)}
 #chat-thinking i:nth-child(2){opacity:.55}
 #chat-thinking i:nth-child(3){opacity:.25;margin-right:5px}
 #chat-compose{padding:12px 15px;border-top:1px solid var(--line)}

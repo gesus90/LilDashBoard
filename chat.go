@@ -423,7 +423,11 @@ func (s *chatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	chat := &chatSession{options: s.options, write: func(message []byte) error {
 		ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		return ws.WriteMessage(websocket.TextMessage, message)
+		err := ws.WriteMessage(websocket.TextMessage, message)
+		if err != nil {
+			cancel()
+		}
+		return err
 	}}
 	updates := make(chan agentEvent, 256)
 	defer func() {
@@ -521,13 +525,17 @@ func (s *chatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		case event, ok := <-events:
-			if !ok || chat.event(event) != nil {
-				log.Print("chat: closed after an OpenCode error")
+			err := errOpenCodeGone
+			if ok {
+				err = chat.event(event)
+			}
+			if err != nil && ctx.Err() == nil { // sonst ist nur der Browser weg
+				log.Printf("chat: closed after an OpenCode error (%v)", err)
 				finishTerminal(ws, 4003)
 				return
 			}
 		case update := <-updates:
-			if chat.agentEvent(update) != nil {
+			if chat.agentEvent(update) != nil && ctx.Err() == nil {
 				log.Printf("chat: closed after an agent error (%s)", update.Kind)
 				finishTerminal(ws, 4003)
 				return
@@ -583,7 +591,9 @@ func openCodeOr(ctx context.Context, o chatOptions) (*openCode, string) {
 		return nil, "nocli"
 	}
 	api, err := startOpenCode(ctx, o)
-	if err != nil {
+	if errors.Is(err, errRules) {
+		return nil, "rules"
+	} else if err != nil {
 		return nil, "nostart"
 	}
 	return api, ""
