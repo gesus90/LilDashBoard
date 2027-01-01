@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
-	"io"
 	"math"
 	"net/http"
 	"os"
@@ -28,6 +27,8 @@ type drive struct {
 	key      string
 	Size     uint64     `json:"size"`
 	Health   string     `json:"health"`
+	Alert    string     `json:"alert,omitempty"`
+	SmartAt  int64      `json:"smartAt,omitempty"` // älteres ATA-Gesamturteil
 	Types    *fileTypes `json:"types,omitempty"`
 	smart.Reading
 }
@@ -35,28 +36,68 @@ type drive struct {
 // Ein gemeinsamer Cache für alle Besucher. Nur ein Abruf stößt eine Messung
 // an, auch bei langsamen Dateizugriffen bleiben HTTP und Status-Poll frei.
 type driveReader struct {
-	read    func() []drive
+	read    func() ([]drive, []raidArray)
 	results func() (map[string]string, bool)
 	types   *typeCounter // nil = abgeschaltet
 	mu      sync.Mutex
 	list    []drive
+	arrays  []raidArray
 	updated time.Time
 	pending bool
 }
 
-func (d *driveReader) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+func (d *driveReader) cached() ([]drive, []raidArray, bool) {
 	d.mu.Lock()
 	if !d.pending && time.Since(d.updated) >= time.Minute {
 		d.pending = true
 		go func() {
-			list := d.read()
+			list, arrays := d.read()
 			d.mu.Lock()
-			d.list, d.updated, d.pending = list, time.Now(), false
+			d.list, d.arrays, d.updated, d.pending = list, arrays, time.Now(), false
 			d.mu.Unlock()
 		}()
 	}
-	list, pending, counting := slices.Clone(d.list), d.pending, false
+	list, arrays, pending := d.list, d.arrays, d.pending
 	d.mu.Unlock()
+	return list, arrays, pending
+}
+
+// Die Kurzform löst weder eine Dateizählung noch einen Firmware-Check aus.
+// Der erste Abruf wartet auch bei einem langsamen Laufwerk nicht.
+func (d *driveReader) alerts(w http.ResponseWriter, _ *http.Request) {
+	list, arrays, pending := d.cached()
+	type alert struct {
+		Name  string `json:"name"`
+		Alert string `json:"alert"`
+		Temp  *int   `json:"temp,omitempty"`
+	}
+	var alerts []alert
+	if list != nil {
+		alerts = []alert{}
+		for _, a := range arrays {
+			if a.Alert != "" {
+				alerts = append(alerts, alert{a.Name, a.Alert, nil})
+			}
+		}
+		for _, disk := range list {
+			if disk.Alert != "" {
+				alerts = append(alerts, alert{disk.Name, disk.Alert, disk.Temp})
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if pending && list == nil {
+		w.WriteHeader(http.StatusAccepted)
+	}
+	json.NewEncoder(w).Encode(struct {
+		Pending bool    `json:"pending"`
+		Alerts  []alert `json:"alerts"`
+	}{pending, alerts})
+}
+
+func (d *driveReader) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	cached, arrays, pending := d.cached()
+	list, counting := slices.Clone(cached), false
 	if d.results != nil {
 		if results, checked := d.results(); checked {
 			for i := range list {
@@ -76,10 +117,11 @@ func (d *driveReader) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 	}
 	json.NewEncoder(w).Encode(struct {
-		Now     int64   `json:"now"`
-		Pending bool    `json:"pending"`
-		Drives  []drive `json:"drives"`
-	}{time.Now().UnixMilli(), pending || counting, list})
+		Now     int64       `json:"now"`
+		Pending bool        `json:"pending"`
+		Drives  []drive     `json:"drives"`
+		Arrays  []raidArray `json:"arrays"`
+	}{time.Now().UnixMilli(), pending || counting, list, arrays})
 }
 
 var diskName = regexp.MustCompile(`^(nvme[0-9]+n[0-9]+|[shv]d[a-z]+|xvd[a-z]+|mmcblk[0-9]+)$`)
@@ -132,9 +174,8 @@ func readDrives(root string) []drive {
 			d.Reading = readAttrLog(log.path, false)
 			d.Model = cmp.Or(log.model, d.Model)
 		}
-		if s := timerReading(root+"/run/lildashboard-smart/"+name+".json", seq); s.At > d.At {
-			d.Reading = s
-		}
+		number, _ := strconv.ParseUint(seq, 10, 64)
+		d.addSample(smart.Load(root+"/run/lildashboard-smart/"+name+".json", number), nvme)
 		// Nur NVMe: hwmon kann bei einer HDD den Motor starten. Niemals
 		// ein Gerät öffnen oder aus dem Alter des Logs Standby ableiten.
 		if nvme && d.At == 0 && d.Kind == "SSD" {
@@ -159,7 +200,7 @@ func readDrives(root string) []drive {
 				d.Firmware = ""
 			}
 		}
-		d.Health = d.Reading.Health()
+		d.Health, d.Alert = d.Reading.Health(), d.Reading.Alert()
 		list = append(list, d)
 	}
 	return list
@@ -201,22 +242,26 @@ func (d *drive) identity(root, dir string, nvme bool) []string {
 	return []string{scsi, short, serial}
 }
 
-func timerReading(path, seq string) smart.Reading {
-	var s smart.Sample
-	if seq == "" {
-		return smart.Reading{}
+// smartd schreibt oft nach dem Timer. Ein jüngeres ATA-Protokoll darf das
+// Gesamturteil nicht löschen oder dessen Alter verkürzen. Bei Standby zählt
+// das Alter der echten Messung, nicht das der letzten Abfrage.
+func (d *drive) addSample(s smart.Reading, nvme bool) {
+	if s.At > 0 && s.At >= d.At {
+		d.Reading = s
+		return
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return smart.Reading{}
+	if nvme {
+		return
 	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 4097))
-	if err != nil || len(b) > 4096 || json.Unmarshal(b, &s) != nil || s.DiskSeq == 0 ||
-		strconv.FormatUint(s.DiskSeq, 10) != seq || s.At <= 0 || s.At > time.Now().UnixMilli() {
-		return smart.Reading{}
+	if s.Passed != nil {
+		d.Passed, d.SmartAt = s.Passed, s.At
+		d.Reallocated = cmp.Or(d.Reallocated, s.Reallocated)
+		d.Pending = cmp.Or(d.Pending, s.Pending)
+		d.Uncorrectable = cmp.Or(d.Uncorrectable, s.Uncorrectable)
 	}
-	return s.Reading
+	if s.Standby && s.StandbyAt >= d.At {
+		d.Standby, d.StandbyAt = true, s.StandbyAt
+	}
 }
 
 // smartd nennt seine Protokolle <Modell>-<Seriennummer> und ersetzt darin jedes nicht
@@ -343,8 +388,8 @@ func parseAttrLine(line string, nvme bool) (smart.Reading, bool) {
 		}
 		if nvme {
 			nvmeAttribute(&r, key, n)
-		} else {
-			ataAttribute(&r, key, n)
+		} else if id, err := strconv.Atoi(key); err == nil {
+			r.ATA(id, n)
 		}
 	}
 	if r == (smart.Reading{}) {
@@ -352,22 +397,6 @@ func parseAttrLine(line string, nvme bool) (smart.Reading, bool) {
 	}
 	r.At = at.UnixMilli()
 	return r, true
-}
-
-// Nur verbreitete ATA-Werte. Einheit von 241 und Bedeutung
-// der Verschleißattribute hängen vom Hersteller ab.
-func ataAttribute(r *smart.Reading, key string, n uint64) {
-	switch key {
-	case "9":
-		hours := n & 0xffffffff
-		r.Hours = &hours
-	case "12":
-		r.Cycles = &n
-	case "190", "194":
-		if c := int(n & 255); c <= 150 && (key == "194" || r.Temp == nil) {
-			r.Temp = &c
-		}
-	}
 }
 
 func nvmeAttribute(r *smart.Reading, key string, n uint64) {

@@ -212,27 +212,40 @@ const demoJS = `
     });
     return { at: Math.floor((now - 5 * HOUR) / DAY) * DAY + 5 * HOUR, locked: Math.round(used * GIB), groups: groups };
   }
-  // Dieselben sieben Laufwerke wie in der Speicherplatzkarte, vor dem
-  // Formatieren. SMART-Werte ändern sich langsamer als die übrige Demo. Die HDDs bleiben
-  // wie ohne Startoption ungezählt.
+  // Die md-Volumes erscheinen je einmal in der Speicherplatzkarte.
+  var media = drive('Media', 'HDD', 9.8 / 14.9, 14.9e12), backup = drive('Backup', 'HDD', 0.31, 14.9e12);
   function drives() {
     var now = Date.now(), at = Math.floor(now / (30 * MINUTE)) * 30 * MINUTE, asleep = { state: 'skipped' };
-    return { now: now, drives: [
+    function members(names) {
+      return names.map(function (name) { return { disk: name, device: name + '1', role: 'active' }; });
+    }
+    function hdd(name, hours, temp) {
+      return { name: name, kind: 'HDD', model: 'Fjord 5', size: 5e12, firmware: 'F3.02', at: at,
+        health: 'passed', passed: true, hours: hours, temp: temp, cycles: 144, types: asleep,
+        reallocated: name === 'sdh' ? 2 : 0, pending: 0, uncorrectable: 0,
+        alert: temp >= 55 ? 'hot' : name === 'sdh' ? 'sectors' : '' };
+    }
+    return { now: now, arrays: [
+      { name: 'md0', level: 'raid5', state: 'clean', expected: 4, active: 3, degraded: 1, missing: 1,
+        alert: 'degraded', members: members(['sdf', 'sdg', 'sde']), mounts: [media] },
+      { name: 'md1', level: 'raid5', state: 'active', expected: 4, active: 4, degraded: 0, missing: 0,
+        action: 'check', progress: 42.6, members: members(['sdb', 'sdc', 'sdd', 'sdh']), mounts: [backup] }
+    ], drives: [
+      hdd('sdb', 12137, 32), hdd('sdc', 12131, 33), hdd('sdd', 31745, 60), hdd('sde', 8050, 38),
+      hdd('sdf', 8189, 44), hdd('sdg', 8118, 41), hdd('sdh', 12218, 35),
       { name: 'nvme0n1', kind: 'SSD', model: 'Orbit M1', size: 1e12, firmware: 'M1.04', check: 'update', at: at,
         health: 'passed', hours: 3510, temp: 38, wear: 6, spare: 100, written: 14.8e12, cycles: 76, unsafe: 2, media: 0, logEntries: 31,
         types: types(now, 0.42 * 915.8, [9.2, 96204, 1.1, 1420, 14.3, 312, 96.4, 412380, 71.8, 8214, 24.6, 1204511, 3.4, 48771, 41.2, 1932, 78.5, 733118]) },
       { name: 'nvme1n1', kind: 'SSD', model: 'Orbit Pro', size: 2e12, firmware: 'P2.08', check: 'none', at: at,
-        health: 'worn', hours: 36214, temp: 51, wear: 102, spare: 74, written: 1.24e15, cycles: 612, unsafe: 17, media: 0, logEntries: 0,
+        health: 'worn', alert: 'worn', hours: 36214, temp: 51, wear: 102, spare: 74, written: 1.24e15, cycles: 612, unsafe: 17, media: 0, logEntries: 0,
         types: types(now, 0.7 * 1.79 * 1024, [212, 143902, 58.3, 9411, 486, 1871, 121, 288190, 164, 6402, 37.4, 2318664, 18.2, 61305, 94.1, 418, 86.7, 402917]) },
-      { name: 'sda', kind: 'HDD', model: 'Fjord 20', size: 20e12, firmware: 'F3.02', at: at, health: 'standby', types: asleep },
-      { name: 'sdb', kind: 'HDD', model: 'Fjord 18', size: 18e12, firmware: 'F3.01', at: at,
-        health: 'passed', hours: 12137, temp: 32, cycles: 144, types: asleep },
-      { name: 'sdc', kind: 'HDD', model: 'Fjord 18', size: 18e12, firmware: 'F3.01', at: at,
-        health: 'passed', hours: 12131, temp: 33, cycles: 139, types: asleep },
-      { name: 'sdd', kind: 'HDD', model: 'Fjord 12', size: 12e12, firmware: 'F2.13', at: at - HOUR,
-        health: 'passed', hours: 8050, temp: 28, cycles: 574, types: asleep },
-      { name: 'sde', kind: 'SSD', model: 'Pulse S5', size: 500e9, firmware: 'S5.07', check: 'none', at: at,
-        health: 'passed', hours: 2486, temp: 41, cycles: 64,
+      { name: 'sda', kind: 'SSD', model: 'Pulse S1', size: 120e9, firmware: 'S1.07', at: at,
+        health: 'passed', passed: true, hours: 7408, temp: 36, cycles: 318, reallocated: 0, pending: 0, uncorrectable: 0 },
+      { name: 'sdi', kind: 'HDD', model: 'Fjord 20', size: 20e12, firmware: 'F3.02', at: at - 5 * HOUR,
+        health: 'passed', passed: true, standby: true, standbyAt: at, hours: 7662, temp: 28, cycles: 574, types: asleep,
+        reallocated: 0, pending: 0, uncorrectable: 0 },
+      { name: 'sdj', kind: 'SSD', model: 'Pulse S5', size: 500e9, firmware: 'S5.07', check: 'none', at: at,
+        health: 'passed', passed: true, hours: 2486, temp: 41, cycles: 64, reallocated: 0, pending: 0, uncorrectable: 0,
         types: types(now, 0.12 * 457.4, [9.8, 412009, 0.4, 2106, 6.1, 640, 0.9, 3318, 4.4, 1207, 0.3, 21440, 0.1, 866, 2.2, 74, 30.1, 918345]) }
     ] };
   }
@@ -277,15 +290,13 @@ const demoJS = `
       net: { rx: tape.rx[i], tx: tape.tx[i] },
       io: { r: tape.r[i], w: tape.w[i] },
       // Größen wie nach dem Formatieren, Reihenfolge und Art wie im echten Dashboard:
-      // 1 TB NVMe, HDDs mit 20, 18, 18 und 12 TB, 2 TB NVMe, 500 GB SATA-SSD.
       fs: [
         drive('', 'SSD', 0.42, 915.8 * GIB),
         drive('archive', 'HDD', 0.96, 18.13 * TIB),
-        drive('media', 'HDD', 0.83, 16.31 * TIB),
-        drive('photos', 'HDD', 0.58, 16.31 * TIB),
-        drive('backup', 'HDD', 0.31, 10.86 * TIB),
+        media, backup,
         drive('projects', 'SSD', 0.7, 1.79 * TIB),
-        drive('cache', 'SSD', 0.12 + 0.06 * tape.cache[i], 457.4 * GIB)
+        drive('cache', 'SSD', 0.12 + 0.06 * tape.cache[i], 457.4 * GIB),
+        drive('boot', 'SSD', 0.23, 110.8 * GIB)
       ],
       uptime: uptime(now),
       load: tape.load.map(function (list) { return list[i]; }),

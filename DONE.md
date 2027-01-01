@@ -211,3 +211,13 @@ Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
 - Geprüft: gofmt, go vet, go test -race, Builds für amd64 und arm64. 40 echte DDR4-SPD aus coreboot ergeben dieselben Timings wie decode-dimms. Helfer und Server liefen in einer Sandbox mit nachgestelltem udev und SPD. Headless-Chrome in acht Sprachen von 320 bis 2560 px, auch gemischt und ohne Angaben, übrige Ansichten bildgleich mit v1.6.2.
 - Offen: nicht gepusht, nicht deployt. Helfer nie auf echter Hardware gelaufen (hier LPDDR5 ohne SPD-Treiber), DDR5 nur mit nachgebauten Daten geprüft. Firefox, Safari und echte Handys ungeprüft.
 - Abnahme und Deployment (Mokona): Diff, gofmt, go vet, go test -race, Build und Screenshots geprüft. Ausrollen von v1.6.3 (Dienst, Tag, Demo, NAS) im Anschluss, ersetzt den Punkt "nicht gepusht, nicht deployt" oben. Helfer contrib/spd nirgends installiert.
+
+## 2027-01-01 – v1.6.4 RAID-Gruppen und SATA-SMART (Codex)
+
+- Laufwerke nach Linux-md-Array gruppiert, Probleme zuerst und aufgeklappt. Mitglieder, Ausfälle, Reserve, Wiederaufbau, Prüfung, Mountpunkte und Belegung aus sysfs, mdstat und den vorhandenen Dateisystemwerten.
+- Das Dashboard zeigt einen kurzen Link bei Warnungen. Beide Ansichten teilen sich einen Minutencache. Die Dateizählung startet erst in der Laufwerksansicht.
+- Der optionale Timer liest SATA über SAT auch hinter SAS-HBAs. Bei Standby bleiben Messwerte und Zeitstempel erhalten. Ein neueres smartd-Protokoll verdrängt das Gesamturteil nicht mehr. Die Ansicht zeigt die Sektorzähler 5, 197 und 198 und warnt ab 55 °C.
+- Systemd-Sandbox und englische Anleitung ergänzt. Demo mit erfundenem degradiertem RAID, acht Sprachen und neue CJK-Punktzeichen.
+- gofmt, go vet, go test -race, Tests mit Go 1.22, Builds für amd64 und arm64, arm64-Tests unter QEMU, lokale API und Headless-Chromium bei 320, 390 und 1440 px in Hell und Dunkel geprüft.
+- smartctl 7.4 aus Ubuntu 24.04 mit simuliertem SAT-Gerät geprüft. Kein echter SAS-HBA, kein Betrieb des Timers als root, kein Deployment.
+- Abnahme und Deployment (Mokona): Diff, gofmt, go vet, go test -race, Build und Screenshots geprüft. Ausrollen von v1.6.4 (Dienst, Tag, Demo, NAS samt SMART-Timer) im Anschluss, ersetzt "kein Deployment" oben.

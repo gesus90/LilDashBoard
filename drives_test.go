@@ -237,10 +237,10 @@ func TestDriveCache(t *testing.T) {
 	var calls atomic.Int32
 	release := make(chan struct{}, 2)
 	defer close(release)
-	d := driveReader{read: func() []drive {
+	d := driveReader{read: func() ([]drive, []raidArray) {
 		n := calls.Add(1)
 		<-release
-		return []drive{{Name: fmt.Sprint(n)}}
+		return []drive{{Name: fmt.Sprint(n)}}, nil
 	}}
 	get := func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -285,4 +285,66 @@ func TestDriveCache(t *testing.T) {
 		t.Fatal("stale data missing")
 	}
 	wait("2")
+}
+
+func TestDriveAlerts(t *testing.T) {
+	reader := &driveReader{updated: time.Now(), list: []drive{{Name: "sda", Alert: "hot", Model: "PRIVATE"}, {Name: "sdb"}},
+		arrays:  []raidArray{{Name: "md0", Alert: "degraded", Level: "raid5"}, {Name: "md1"}},
+		results: func() (map[string]string, bool) { t.Fatal("firmware read in summary"); return nil, false },
+		types:   &typeCounter{}}
+	w := httptest.NewRecorder()
+	reader.alerts(w, httptest.NewRequest("GET", "/api/drives/alerts", nil))
+	body := w.Body.String()
+	if !json.Valid(w.Body.Bytes()) || !strings.Contains(body, "md0") || !strings.Contains(body, "sda") ||
+		strings.Contains(body, "PRIVATE") || strings.Contains(body, "sdb") || strings.Contains(body, "md1") {
+		t.Error(body)
+	}
+}
+
+func TestATAVerdictAndWarnings(t *testing.T) {
+	root := t.TempDir()
+	const base = "/sys/block/sda/"
+	const log = "/var/lib/smartmontools/attrlog.ExampleDisk-PRIVATE.ata.csv"
+	const timer = "/run/lildashboard-smart/sda.json"
+	driveFixture(t, root, map[string]string{
+		base + "device/model": "ExampleDisk", base + "device/serial": "PRIVATE", base + "diskseq": "21",
+		log:   sampleTime + "9;100;122;194;71;55;5;100;0;197;100;0;198;100;0;\n",
+		timer: `{"diskSeq":21,"at":1600000000000,"passed":false,"hours":100,"temp":44,"serial_number":"PRIVATE","standby":true,"standbyAt":1610000000000}`,
+	})
+	d := readDrives(root)[0]
+	if d.Alert != "failed" || d.Health != "failed" || *d.Hours != 122 || *d.Temp != 55 || *d.Pending != 0 || !d.Standby || d.At <= d.SmartAt || d.SmartAt != 1600000000000 {
+		t.Fatal(d)
+	}
+	if raw, _ := json.Marshal(d); strings.Contains(string(raw), "PRIVATE") || strings.Contains(string(raw), "serial") {
+		t.Fatal("identity leak")
+	}
+	driveFixture(t, root, map[string]string{timer: `{"diskSeq":21,"at":1600000000000,"passed":true,"pending":3,"standby":true,"standbyAt":1600000050000}`})
+	if d = readDrives(root)[0]; d.Health != "passed" || d.Alert != "hot" || d.Standby || *d.Pending != 0 {
+		t.Fatal(d)
+	}
+	for _, id := range []string{"5", "197", "198"} {
+		driveFixture(t, root, map[string]string{log: sampleTime + "194;100;54;" + id + ";100;1;\n"})
+		if d = readDrives(root)[0]; d.Alert != "sectors" || d.Health != "passed" {
+			t.Error(id, d)
+		}
+	}
+	driveFixture(t, root, map[string]string{base + "diskseq": "22", log: sampleTime + "194;100;54;\n"})
+	if d = readDrives(root)[0]; d.Alert != "" || d.Health != "" || d.Pending != nil {
+		t.Fatal("wrong warning or stale verdict", d)
+	}
+}
+
+// Vor 1.6.4 enthielt eine Standby-Meldung keine Messung. Auch nach dem
+// Update muss das letzte smartd-Protokoll mit seinem echten Alter bleiben.
+func TestLegacyStandby(t *testing.T) {
+	root := t.TempDir()
+	driveFixture(t, root, map[string]string{
+		"/sys/block/sda/device/model": "HDD", "/sys/block/sda/device/serial": "PRIVATE", "/sys/block/sda/diskseq": "23",
+		"/var/lib/smartmontools/attrlog.HDD-PRIVATE.ata.csv": sampleTime + "9;100;234;197;100;1;\n",
+		"/run/lildashboard-smart/sda.json":                   `{"diskSeq":23,"at":1610000000000,"standby":true}`,
+	})
+	d := readDrives(root)[0]
+	if !d.Standby || d.StandbyAt != 1610000000000 || d.At == 0 || d.At >= d.StandbyAt || *d.Hours != 234 || d.Alert != "sectors" || d.Passed != nil {
+		t.Fatal(d)
+	}
 }

@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.6.3](https://img.shields.io/badge/Version-v1.6.3-178260?style=flat)
+![Version: v1.6.4](https://img.shields.io/badge/Version-v1.6.4-178260?style=flat)
 ![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Dependencies: none](https://img.shields.io/badge/Dependencies-none-2ed573?style=flat)
@@ -15,7 +15,7 @@ LilDashBoard is a small dashboard for your Linux server. It is a single program 
 - CPU, RAM, disks, temperature, network and uptime
 - System view: load, clock and temperature per core, CPU details, RAM breakdown, modules and timings
 - Process view: all processes with CPU, RAM, status, threads and uptime, sortable and searchable
-- Drives with capacity, SMART health, wear, temperature, firmware and the age of each reading
+- Linux RAID groups and individual drives with SMART health, sector counts, temperature, wear and firmware
 - Space per file type on each drive: media, programs, archives, source code, documents and databases
 - Status of your own services
 - AI usage of Codex, Claude, Gemini, Z.AI and OpenRouter
@@ -137,11 +137,11 @@ If your system hides the processes of other users (`hidepid`), they are missing 
 
 ## Drives
 
-Opening Drives loads a separate one-minute cache. The dashboard reads Linux sysfs, udev and matching NVMe or ATA logs in `/var/lib/smartmontools/attrlog.*.csv`. It never opens a disk device or polls sleeping HDDs. Serial numbers stay on the server.
+**Drives** groups disks by Linux md array. Expand an array for its members or a disk for its measurements and their age. The dashboard links to warnings about degraded arrays, rebuilds, failed SMART checks, sector errors and temperatures of 55 °C or higher.
 
-Check the age of each reading. Missing values show as `—`. ATA wear and write counters vary by vendor. Rejected commands can increase the error log count even on healthy drives.
+Both views share a one-minute cache. The unprivileged server reads sysfs, `/proc/mdstat`, udev and matching smartd attribute logs. It never opens disk devices. Serial numbers stay on the server.
 
-If logs are unavailable, see the [optional standalone SMART timer](contrib/smart/). The logs of SATA drives contain no overall result, so their health stays `—` without this timer. The web server needs no extra privileges.
+For the SATA health verdict, including SATA behind a SAS HBA, install the [optional SMART timer](contrib/smart/). Attribute logs alone can supply sector counts. Missing measurements show as `—`. Check the age of the last reading, especially during standby.
 
 ### Firmware checks
 

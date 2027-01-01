@@ -1,8 +1,8 @@
 // LilDashBoard ist ein kleines Server-Dashboard für Linux.
 // Hier stehen Messung, HTTP-Server und Weboberfläche, in hardware.go die Werte der
-// Ansicht "System", in processes.go die der Ansicht "Prozesse", in drives.go die der
-// Ansicht "Laufwerke", in filetypes.go deren Dateitypen, in lang.go die Sprachen und in
-// demo.go der Export der statischen Demo.
+// Ansicht "System", in processes.go die der Ansicht "Prozesse", in drives.go und
+// raid.go die der Ansicht "Laufwerke", in filetypes.go deren Dateitypen, in lang.go
+// die Sprachen und in demo.go der Export der statischen Demo.
 package main
 
 import (
@@ -56,7 +56,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.6.3"
+var version = "1.6.4"
 
 // ---------------------------------------------------------------- Werte
 
@@ -80,11 +80,12 @@ type sample struct {
 }
 
 type filesystem struct {
-	Label string `json:"label"` // leer beim Wurzelverzeichnis
-	Kind  string `json:"kind"`  // "SSD", "HDD" oder leer = unbekannt
-	Mount string `json:"mount"`
-	Used  uint64 `json:"used"`
-	Total uint64 `json:"total"`
+	dev, device string // Gerätenummer und Kernelname für die RAID-Zuordnung
+	Label       string `json:"label"` // leer beim Wurzelverzeichnis
+	Kind        string `json:"kind"`  // "SSD", "HDD" oder leer = unbekannt
+	Mount       string `json:"mount"`
+	Used        uint64 `json:"used"`
+	Total       uint64 `json:"total"`
 }
 
 type snapshot struct {
@@ -373,29 +374,31 @@ func filesystems() []filesystem {
 }
 
 func filesystemsFromMountInfo(info string) []filesystem {
-	mounts := map[string]string{} // Gerät -> kürzester Einhängepunkt
+	mounts := map[string]mount{} // Gerät -> kürzester Einhängepunkt
 	for _, m := range parseMounts(info) {
 		if !strings.HasPrefix(m.source, "/dev/") || strings.HasPrefix(m.source, "/dev/loop") ||
 			m.fstype == "squashfs" || m.fstype == "iso9660" {
 			continue
 		}
-		if old, seen := mounts[m.source]; !seen || len(m.path) < len(old) {
+		if old, seen := mounts[m.source]; !seen || len(m.path) < len(old.path) {
 			// Docker bindet auch einzelne Dateien wie /etc/hosts ein.
 			if st, err := os.Stat(m.path); err != nil || !st.IsDir() {
 				continue
 			}
-			mounts[m.source] = m.path
+			mounts[m.source] = m
 		}
 	}
 	var out []filesystem
-	for dev, mount := range mounts {
+	for dev, m := range mounts {
+		mount := m.path
 		var st syscall.Statfs_t
 		if syscall.Statfs(mount, &st) != nil || st.Blocks == 0 {
 			continue
 		}
 		size := uint64(st.Bsize)
-		label, kind := fsLabel(dev, mount)
+		label, kind, device := fsLabel(dev, mount)
 		out = append(out, filesystem{
+			dev: m.dev, device: device,
 			Label: label,
 			Kind:  kind,
 			Mount: mount,
@@ -416,7 +419,7 @@ func filesystemsFromMountInfo(info string) []filesystem {
 }
 
 // fsLabel ergibt zum Beispiel "Data" und "HDD".
-func fsLabel(dev, mount string) (name, kind string) {
+func fsLabel(dev, mount string) (name, kind, device string) {
 	name = mount
 	if mount == "/" {
 		name = ""
@@ -426,9 +429,10 @@ func fsLabel(dev, mount string) (name, kind string) {
 	if real, err := filepath.EvalSymlinks(dev); err == nil {
 		dev = real
 	}
-	sys, err := filepath.EvalSymlinks("/sys/class/block/" + filepath.Base(dev))
+	device = filepath.Base(dev)
+	sys, err := filepath.EvalSymlinks("/sys/class/block/" + device)
 	if err != nil {
-		return name, ""
+		return name, "", device
 	}
 	rotational := readString(sys + "/queue/rotational")
 	if rotational == "" { // Partition: Angabe steht beim Laufwerk darüber
@@ -436,11 +440,11 @@ func fsLabel(dev, mount string) (name, kind string) {
 	}
 	switch rotational {
 	case "0":
-		return name, "SSD"
+		return name, "SSD", device
 	case "1":
-		return name, "HDD"
+		return name, "HDD", device
 	}
-	return name, ""
+	return name, "", device
 }
 
 func processCount() num {
@@ -1567,7 +1571,15 @@ func newHandler(c *collector, fw *firmwareService, types *typeCounter) http.Hand
 		w.Write(*b)
 	})
 	mux.Handle("GET /api/processes", &processReader{})
-	mux.Handle("GET /api/drives", &driveReader{read: func() []drive { return readDrives("") }, results: fw.results, types: types})
+	drives := &driveReader{results: fw.results, types: types, read: func() ([]drive, []raidArray) {
+		list := readDrives("")
+		c.mu.Lock()
+		fs := c.fs
+		c.mu.Unlock()
+		return list, readArrays("", fs)
+	}}
+	mux.Handle("GET /api/drives", drives)
+	mux.HandleFunc("GET /api/drives/alerts", drives.alerts)
 	mux.HandleFunc("GET /api/firmware", fw.status)
 	mux.HandleFunc("PUT /api/firmware/schedule", fw.write)
 	mux.HandleFunc("POST /api/firmware/check", fw.write)
@@ -1971,6 +1983,7 @@ const dotTails = `
 // und elf Reihen hoch, also so hoch wie eine Textzeile und überall gleich groß.
 // In Seite, CSS und JavaScript steht dafür der Name als Platzhalter, etwa /*chip*/.
 const dotIcons = `
+warning .....#..... ....#.#.... ....#.#.... ...#...#... ...#.#.#... ..#..#..#.. ..#..#..#.. .#.......#. .#...#...#. #.........# ###########
 chip ...#.#.#... ...#.#.#... ..#######.. ###.....### ..#.###.#.. ###.###.### ..#.###.#.. ###.....### ..#######.. ...#.#.#... ...#.#.#...
 cores ..#..#..#.. .#########. .#.......#. ##.....#.## .#...#.#.#. .#...#.#.#. ##.#.#.#.## .#.#.#.#.#. .#.......#. .#########. ..#..#..#..
 drives .#########. #.........# #...###...# #..#...#..# #.#.....#.# #.#..#..#.# #.#.....#.# #..#...#..# #...###...# #.........# .###..####.
@@ -2313,14 +2326,14 @@ const pageHTML = `<!doctype html>
 </section>
 </div>
 <div class="row" id="drives" hidden>
+<p id="drive-note" class="card" role="status"><i aria-hidden="true"></i><span></span></p>
+<div id="drive-list"></div>
 <section class="card firmware" id="fw-drives">
 <div class="fw-head"><h2 data-t="fw.title"></h2><a href="#settings" data-t="fw.schedule"></a><button type="button" class="fw-action" id="fw-check" data-t="fw.check" disabled></button></div>
 <dl class="fw-times"></dl>
 <p class="fw-note" role="status"></p>
 <p class="fw-message" role="status"></p>
 </section>
-<p id="drive-note" class="card" role="status"><i aria-hidden="true"></i><span></span></p>
-<div id="drive-list"></div>
 <p id="drive-hint" data-t="drive.hint" hidden></p>
 <p id="types-hint" hidden><span data-t="types.hint"></span> <span data-t="types.option"></span></p>
 </div>
@@ -2356,6 +2369,7 @@ const pageHTML = `<!doctype html>
 <footer><span>LilDashBoard</span><a href="OFL.txt" data-t="font"></a><span>v/*VERSION*/</span></footer>
 </div>
 <div id="dashboard">
+<a class="card" id="drive-alerts" href="#drives" hidden><i class="ic" aria-hidden="true">/*warning*/</i><div><b data-t="drives"></b><span></span></div><i class="ic" aria-hidden="true">→</i></a>
 <div class="row gauges">
 <section class="card gauge" id="cpu"><canvas class="plot" aria-hidden="true"></canvas><h2><i class="ic" aria-hidden="true">/*chip*/</i><span data-t="cpu"></span></h2><p class="value">—</p><p class="sub"></p><p class="more"></p></section>
 <section class="card gauge" id="ram"><canvas class="plot" aria-hidden="true"></canvas><h2><i class="ic" aria-hidden="true">/*ram*/</i><span data-t="ram"></span></h2><p class="value">—</p><p class="sub"></p><p class="more"></p></section>
@@ -2531,12 +2545,72 @@ dd{margin-top:3px;white-space:nowrap}
 
 /* Laufwerke */
 #drives{grid-template-columns:minmax(0,1fr);scroll-margin-top:100vh}
-#drive-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:12px}
+#drive-alerts{display:flex;align-items:center;gap:12px;padding:12px 16px;text-decoration:none;color:var(--text);overflow-wrap:anywhere}
+#drive-alerts:hover{box-shadow:inset 0 0 0 1px var(--g5),var(--shadow)}
+#drive-alerts .ic:first-child,.danger{color:var(--g5)}
+#drive-alerts .ic:last-child{color:var(--accent);margin-left:auto}
+#drive-alerts b{color:var(--g5)}
+#drive-alerts div,#drive-alerts div>span{display:flex;align-items:center;gap:4px 16px;flex-wrap:wrap;min-width:0}
+#drive-alerts div>span{column-gap:12px}
+#drive-list{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 #drive-list:empty{display:none}
-/* Modell und Werte liegen in zwei gemeinsamen Zeilen, so fluchten sie in verschieden hohen Karten. */
-.drive{min-width:0;padding:16px;display:grid;grid-row:span 2;grid-template:subgrid/minmax(0,1fr);row-gap:0;overflow-wrap:anywhere}
+.drive-group{--pad:16px;overflow-wrap:anywhere}
+.drive-group summary{list-style:none;cursor:pointer;min-height:48px;display:grid;align-items:center;gap:12px;grid-template-columns:calc(12*var(--p)) minmax(0,1fr) 12px;padding:12px var(--pad)}
+.drive-group summary::-webkit-details-marker{display:none}
+.drive-group summary:hover,.disk-row[open]>summary{background:color-mix(in srgb,var(--accent) 6%,transparent)}
+.drive-group>summary{border-radius:12px;padding-block:16px}
+.drive-group>summary>.ic{--c:var(--system)}
+.drive-group>summary>:first-child{align-self:start;margin-top:calc(5.5*var(--big) - 11px)}
+.drive-group>summary>.led{margin-top:calc(5.5*var(--big) - 4px)}
+.drive-group[open]>summary{border-radius:12px 12px 0 0}
+.drive-group .led{justify-self:center}
+.drive-group .led.unknown{background:var(--free)}
+.drive-group summary::after{content:"";justify-self:center;width:8px;height:8px;border:solid var(--muted);border-width:0 2px 2px 0;transform:rotate(-45deg)}
+.drive-group details[open]>summary::after,.drive-group[open]>summary::after{transform:rotate(45deg) translate(-2px,-2px)}
+.group-title,.group-sub,.disk-id,.disk-data,.disk-health,.disk-values{display:flex;align-items:center;flex-wrap:wrap;gap:5px 16px;min-width:0}
+.group-title b{font-size:calc(10*var(--big));line-height:1.15}
+.group-title .own,.group-sub,.disk-id span,.disk-model{color:var(--muted)}
+.group-sub{margin-top:7px;word-break:normal}
+.group-sub .pips{display:block;--c:var(--system);min-width:70px}
+.drive-group[open] .collapsed-alert{display:none}
+.disk-row,.missing{border-top:1px solid var(--line)}
+.disk-row:last-child:not([open]) summary{border-radius:0 0 12px 12px}
+.disk-line{display:grid;align-items:center;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,2fr);gap:14px}
+.disk-id b{min-width:calc(52*var(--p))}
+.disk-data{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:12px}
+.disk-values{justify-content:space-between}
+.disk-health,.disk-values{gap:4px 10px}
+.disk-health .ok,.group-title .ok{color:var(--accent)}
+.disk-health .sleep{color:var(--muted)}
+.disk-values span{white-space:nowrap}
+.missing{display:flex;align-items:center;gap:12px;min-height:48px;padding:10px var(--pad)}
+.missing b{text-align:center;width:calc(12*var(--p));font-size:calc(10*var(--big))}
+.drive{min-width:0;padding:16px var(--pad);border-top:1px solid var(--line)}
+@media(max-width:1099px){
+.disk-line{grid-template-columns:minmax(0,1fr) minmax(0,1.6fr)}
+.disk-model{display:none}
+}
+@media(max-width:799px){
+.disk-line{grid-template-columns:minmax(0,1fr);gap:6px}
+.disk-data{display:flex;gap:4px 14px}
+.disk-id,.disk-values,.group-title,.group-sub{gap:4px 10px}
+.disk-id b{min-width:0}
+.drive-group{--pad:12px}
+.drive-group summary,.missing{gap:8px}
+.drive-group>summary{padding-block:13px}
+}
+@media(max-width:480px){
+#drive-alerts{gap:8px;padding:11px 12px}
+.drive-group{--pad:10px}
+.drive-group summary{gap:6px;grid-template-columns:calc(10*var(--p)) minmax(0,1fr) 10px}
+.drive-group .ic{font-size:calc(8*var(--p))}
+.disk-data,.disk-values{gap:4px 8px}
+.drive-group summary::after{width:7px;height:7px}
+}
 .drive-label,.drive-state,.drive-wear,.drive-age,.drive dl>div{display:flex;align-items:center;gap:10px}
 .drive-label{gap:14px;padding-bottom:16px}
+.drive-label>div,.drive-body>div{min-width:0}
+.collapsed-alert.danger{color:var(--g5)}
 .drive-label .ic{font-size:calc(20*var(--p));color:var(--system)}
 .drive-label h2{position:static;display:block;font-size:calc(10*var(--big));line-height:1.15}
 .drive-label p{color:var(--muted);margin-top:4px}
@@ -2557,6 +2631,7 @@ dd{margin-top:3px;white-space:nowrap}
 .drive dl>div:last-child{margin-top:6px;border-top:1px solid var(--line);padding-top:12px}
 .drive-age,#drive-hint,#types-hint,#drive-note{color:var(--muted)}
 .drive-age{margin-top:8px;gap:6px}
+.disk-health .drive-age{margin:0}
 .drive-age .ic{color:inherit}
 #drive-hint,#types-hint{padding:0 4px;word-break:normal}
 /* In einer breiten Karte stehen die Dateitypen neben den Betriebswerten, sonst darunter. */
@@ -4473,7 +4548,7 @@ const scriptJS = `
 
   // Eigener Takt nur in der sichtbaren Ansicht. Beim Nachladen bleiben
   // die letzten Karten samt Alter stehen. Der Status-Abruf wartet nie mit.
-  var driveRequest, driveTimer, driveData, driveClock, driveError, driveRetry = 300;
+  var driveRequest, driveTimer, driveData, driveArrays = [], driveAlerts, driveClock, driveError, driveRetry = 300;
   function stopDrives() {
     clearTimeout(driveTimer);
     if (driveRequest) driveRequest.abort();
@@ -4481,22 +4556,27 @@ const scriptJS = `
     driveRetry = 300;
   }
   async function loadDrives() {
-    if (view !== 'drives' || document.hidden || driveRequest) return;
+    var brief = view === 'dashboard';
+    if ((!brief && view !== 'drives') || document.hidden || driveRequest) return;
     var abort = driveRequest = new AbortController(), delay = 60000;
     var limit = setTimeout(function () { abort.abort(); }, 10000);
     try {
       var update;
       if (demo) {
         update = demo.drives();
+        if (brief) update.alerts = update.arrays.concat(update.drives).filter(function (d) { return d.alert; });
       } else {
-        var res = await fetch('api/drives', { signal: abort.signal, cache: 'no-store' });
+        var res = await fetch(brief ? 'api/drives/alerts' : 'api/drives', { signal: abort.signal, cache: 'no-store' });
         if (!res.ok) throw new Error();
         update = await res.json();
       }
       if (driveRequest !== abort) return;
-      if (update.drives) {
-        // Unveränderte Karten bleiben stehen, auch ihre kurze Ladeanimation.
+      if (brief) {
+        if (update.alerts) driveAlerts = update.alerts;
+      } else if (update.drives) {
+        // Unveränderte Zeilen und ihr Fokus bleiben beim Nachladen erhalten.
         if (JSON.stringify(update.drives) !== JSON.stringify(driveData)) driveData = update.drives;
+        if (JSON.stringify(update.arrays || []) !== JSON.stringify(driveArrays)) driveArrays = update.arrays || [];
         driveClock = update.now - Date.now();
       }
       driveError = false;
@@ -4512,7 +4592,8 @@ const scriptJS = `
       clearTimeout(limit);
     }
     driveRequest = null;
-    drawDrives();
+    if (brief) { drawDriveAlerts(); queueDraw(); }
+    else drawDrives();
     if (!demo) driveTimer = setTimeout(loadDrives, delay);
   }
 
@@ -4524,11 +4605,143 @@ const scriptJS = `
     return joined(dec(v, v < 100 ? 1 : 0) + ' ' + ['B', 'kB', 'MB', 'GB', 'TB', 'PB', 'EB'][i]);
   }
   function amount(v) { return has(v) ? v.toLocaleString(LOCALE) : '—'; }
-  function driveCard(d) {
-    var card = el('section', 'card drive'), label = el('div', 'drive-label'), body = el('div', 'drive-body'), smart = el('div');
+  function alertText(d) {
+    if (d.alert === 'hot') return joined(d.temp + ' °C');
+    if (d.alert === 'failed') return 'SMART ' + t('drive.failed');
+    return t(['warning', 'worn', 'sectors'].includes(d.alert) ? 'drive.' + d.alert : 'raid.' + d.alert);
+  }
+  function drawDriveAlerts() {
+    var link = $('drive-alerts'), alerts = driveAlerts || [];
+    link.hidden = !alerts.length;
+    if (link.hidden) return;
+    var lines = alerts.slice(0, 2).map(function (a) { return a.name + '\u00a0' + alertText(a); });
+    if (alerts.length > 2) lines.push('+' + (alerts.length - 2));
+    var box = link.querySelector('span');
+    if (box.key !== lines.join()) {
+      box.key = lines.join();
+      box.replaceChildren.apply(box, lines.map(function (line) { return el('span', '', line); }));
+    }
+  }
+  function driveMark(warn, known) {
+    var icon = el('i', warn ? 'ic danger' : known ? 'led' : 'led unknown', warn ? '/*warning*/' : '');
+    icon.setAttribute('aria-hidden', 'true');
+    return icon;
+  }
+  function diskRow(row, key, previous) {
+    var d = row.disk, m = row.member, item = el('details', 'disk-row'), summary = el('summary');
+    var line = el('span', 'disk-line'), id = el('span', 'disk-id'), values = el('span', 'disk-values');
+    id.append(el('b', '', d.name), el('span', '', [d.size ? driveSize(d.size) : '', d.kind].filter(Boolean).join(' ')));
+    if (m && m.role !== 'active') id.append(el('b', m.role === 'faulty' ? 'danger' : '', t('raid.' + m.role)));
+    var health = el('span', 'disk-health'), data = el('span', 'disk-data'), state = d.health;
+    var good = state === 'passed', missing = !state || state === 'standby';
+    health.append(el('span', good ? 'ok' : missing ? '' : 'danger', 'SMART ' + (good ? 'OK' : missing ? '—' : t('drive.' + state))));
+    if (d.alert === 'sectors') health.append(el('span', 'danger', t('drive.sectors')));
+    if (d.standby || state === 'standby') {
+      health.append(el('span', 'sleep', t('drive.standby')));
+      if (d.at) health.append(driveAge('', d.at, 'drive.age'));
+    }
+    values.append(el('span', d.temp >= 55 ? 'danger' : '', has(d.temp) ? joined(d.temp + ' °C') : '—'),
+      el('span', '', has(d.hours) ? joined(amount(d.hours) + ' h') : '—'));
+    data.append(health, values);
+    line.append(id, el('span', 'disk-model own', d.model || '—'), data);
+    summary.append(driveMark(row.warn, good), line);
+    item.append(summary);
+    item.dataset.key = key + '/' + (m ? m.device : d.name);
+    // Erst beim Öffnen die vollständigen SMART- und Dateityptabellen anlegen.
+    function expand() {
+      if (item.open && !summary.nextElementSibling) item.append(driveCard(d, m));
+    }
+    item.open = previous.get(item.dataset.key)?.open || false;
+    expand();
+    item.addEventListener('toggle', function () {
+      expand();
+      if (item.open) queueDraw();
+    });
+    return item;
+  }
+  function raidHeader(a, info) {
+    var title = el('span', 'group-title'), sub = el('span', 'group-sub');
+    var counts = a.expected ? ' ' + (has(a.active) ? a.active : '—') + '/' + a.expected : '';
+    var bad = ['degraded', 'inactive', 'faulty'].includes(a.alert);
+    var ok = !bad && a.expected && a.active === a.expected;
+    title.append(el('b', '', items(a.name, a.level ? a.level.toUpperCase() : '—')),
+      el('span', bad ? 'danger' : ok ? 'ok' : '', (bad ? t('raid.' + a.alert).toLocaleUpperCase(LOCALE) : ok ? 'OK' : '—') + counts));
+    if (a.state === 'readonly' || a.state === 'read-auto') title.append(el('span', '', t('raid.readonly')));
+    (a.mounts || []).forEach(function (fs, i) {
+      if (!i) title.append(el('span', 'own', fs.mount));
+      sub.append(el('span', '', (i ? fs.mount + ' · ' : '') + t('raid.used', { size: driveSize(fs.used) })));
+    });
+    if (a.degraded && (['raid4', 'raid5'].includes(a.level) || a.level === 'raid6' && a.degraded >= 2 || a.level === 'raid1' && a.active === 1)) {
+      sub.append(el('span', 'danger', t('raid.exposed')));
+    }
+    if (a.action) {
+      sub.append(el('span', a.action === 'check' ? '' : 'danger', t('raid.' + a.action) + (has(a.progress) ? ' ' + pct(a.progress, 1) : '')));
+      if (has(a.progress)) {
+        var meter = el('i', 'pips');
+        meter.style.setProperty('--on', a.progress + '%');
+        sub.append(meter);
+      }
+    }
+    info.append(title);
+    if (sub.childElementCount) info.append(sub);
+  }
+  function driveGroups(previous) {
+    var disks = new Map(driveData.map(function (d) { return [d.name, d]; })), assigned = new Set(), groups = [];
+    function group(a, rows) {
+      if (!a && !rows.length) return;
+      var key = a ? a.name : 'single', item = el('details', 'card drive-group'), head = el('summary'), info = el('span');
+      rows.forEach(function (row) { row.warn = row.member?.role === 'faulty' || !!row.disk.alert; });
+      rows.sort(function (x, y) { return y.warn - x.warn; });
+      var danger = rows.filter(function (row) { return row.warn; });
+      // Bei einem neuen Problem wieder öffnen. Ein neuer Prozentwert
+      // allein ändert die vom Benutzer gewählte Ansicht nicht.
+      var risk = a?.alert ? [a.alert, a.degraded, a.action].join(':') : '';
+      danger.forEach(function (row) { risk += '/' + row.disk.name + ':' + (row.disk.alert || 'faulty'); });
+      var old = previous.get(key);
+      item.dataset.key = key;
+      item.dataset.risk = risk;
+      item.open = old && old.dataset.risk === risk ? old.open : !a || !!risk;
+      if (a) {
+        raidHeader(a, info);
+        head.append(driveMark(!!a.alert, a.expected && a.active === a.expected));
+      } else {
+        info.appendChild(el('span', 'group-title')).append(el('b', '', t('raid.single')));
+        var icon = el('i', 'ic', '/*drives*/');
+        icon.setAttribute('aria-hidden', 'true');
+        head.append(icon);
+      }
+      if (danger.length) {
+        var d = danger[0].disk;
+        info.append(el('span', 'group-sub collapsed-alert danger', d.name + ' ' + (d.alert ? alertText(d) : t('raid.faulty')) +
+          (danger.length > 1 ? ' · +' + (danger.length - 1) : '')));
+      }
+      head.append(info);
+      item.append(head);
+      rows.forEach(function (row) { item.append(diskRow(row, key, previous)); });
+      if (a && a.missing) {
+        var missing = el('p', 'missing danger');
+        missing.append(el('b', '', '×'), el('span', '', t('raid.missing', { n: a.missing })));
+        item.append(missing);
+      }
+      var priority = a?.alert === 'degraded' || a?.alert === 'inactive' ? 3 : a?.alert ? 2 : risk ? 1 : 0;
+      groups.push({ item: item, priority: priority });
+    }
+    driveArrays.forEach(function (a) {
+      group(a, (a.members || []).map(function (m) {
+        assigned.add(m.disk);
+        return { disk: disks.get(m.disk) || { name: m.disk }, member: m };
+      }));
+    });
+    group(null, driveData.filter(function (d) { return !assigned.has(d.name); }).map(function (d) { return { disk: d }; }));
+    groups.sort(function (x, y) { return y.priority - x.priority; });
+    return groups.map(function (g) { return g.item; });
+  }
+  function driveCard(d, member) {
+    var card = el('section', 'drive'), label = el('div', 'drive-label'), body = el('div', 'drive-body'), smart = el('div');
     var icon = el('i', 'ic', d.kind === 'SSD' ? '/*disk*/' : '/*drives*/'), info = el('div');
     icon.setAttribute('aria-hidden', 'true');
-    info.append(el('h2', 'own', d.model || '—'), el('p', '', items(d.name, d.kind || '—', d.size ? driveSize(d.size) : '—')));
+    var name = member && member.device !== d.name ? d.name + ' (' + member.device + ')' : d.name;
+    info.append(el('h2', 'own', d.model || '—'), el('p', '', items(name, d.kind || '—', d.size ? driveSize(d.size) : '—')));
     label.append(icon, info);
 
     var status = el('p', 'drive-state ' + d.health);
@@ -4541,7 +4754,10 @@ const scriptJS = `
     var list = el('dl');
     facts(list, [
       [t('drive.hours'), has(d.hours) ? joined(amount(d.hours) + ' h') : '—'],
-      [t('drive.temp'), has(d.temp) ? joined(d.temp + ' °C') : '—'],
+      [t('drive.temp'), has(d.temp) ? joined(d.temp + ' °C') : '—', d.temp >= 55 ? C.g5 : ''],
+      [t('drive.reallocated'), amount(d.reallocated), d.reallocated > 0 ? C.g5 : ''],
+      [t('drive.pending'), amount(d.pending), d.pending > 0 ? C.g5 : ''],
+      [t('drive.uncorrectable'), amount(d.uncorrectable), d.uncorrectable > 0 ? C.g5 : ''],
       [t('drive.written'), driveSize(d.written)],
       [t('drive.spare'), pct(d.spare)],
       [t('drive.cycles'), amount(d.cycles)],
@@ -4552,17 +4768,22 @@ const scriptJS = `
     ]);
     var result = el('p', 'fw-result ' + (d.check || ''), d.check ? t('fw.' + d.check) :
       firmware && (firmware.last || firmware.reason) ? t('fw.unknown') : '—');
-    smart.append(status, wear, list, result, driveAge());
+    smart.append(status);
+    if (d.smartAt) smart.append(driveAge('', d.smartAt, 'drive.verdict'));
+    smart.append(wear, list, result, driveAge('', d.at, 'drive.age'));
+    if (d.standbyAt) smart.append(driveAge('', d.standbyAt, 'drive.sleepAge'));
     body.append(smart);
     if (d.types) body.append(typesPart(d.types));
     card.append(label, body);
     return card;
   }
   // Zeile für das Alter, mit wait stattdessen die Ladepunkte und dieser Text.
-  function driveAge(wait) {
-    var line = el('p', wait ? 'drive-age loading' : 'drive-age'), icon = el('i', wait ? '' : 'ic', wait ? '' : '/*clock*/');
+  function driveAge(wait, at, key) {
+    var line = el('span', wait ? 'drive-age loading' : 'drive-age'), icon = el('i', wait ? '' : 'ic', wait ? '' : '/*clock*/');
     icon.setAttribute('aria-hidden', 'true');
     line.append(icon, el('span', '', wait || ''));
+    line.at = at;
+    line.ageKey = key;
     return line;
   }
 
@@ -4601,7 +4822,7 @@ const scriptJS = `
     line(t('total'), files, sum(sizes));
     cv.sizes = sizes;
     if (f.shared) part.append(el('p', '', t('types.shared')));
-    part.append(driveAge(groups ? '' : t('types.counting')));
+    part.append(driveAge(groups ? '' : t('types.counting'), f.at, 'types.age'));
     return part;
   }
   // Auch die kleinste Gruppe bekommt eine Spalte, die größte gleicht das aus. Ohne
@@ -4618,27 +4839,30 @@ const scriptJS = `
     });
   }
   function drawDrives() {
-    var box = $('drive-list'), note = $('drive-note'), empty = driveData && !driveData.length;
+    var box = $('drive-list'), note = $('drive-note'), empty = driveData && !driveData.length && !driveArrays.length;
     note.hidden = !!driveData && !empty && !driveError;
     note.classList.toggle('loading', !driveData && !driveError);
     setText(note.lastChild, driveError ? say('unavailable') : empty ? t('nodata') : t('drive.loading'));
     if (!driveData) return;
     var key = [lang, LOCALE, root.dataset.theme, firmware && firmware.last, firmware && firmware.reason].join();
-    if (box.data !== driveData || box.key !== key) {
-      box.replaceChildren.apply(box, driveData.map(driveCard));
+    if (box.data !== driveData || box.arrays !== driveArrays || box.key !== key) {
+      var previous = new Map(), focused = document.activeElement?.parentElement?.dataset.key;
+      box.querySelectorAll('details').forEach(function (item) { previous.set(item.dataset.key, item); });
+      box.replaceChildren.apply(box, driveGroups(previous));
+      if (focused && previous.has(focused)) box.querySelectorAll('details').forEach(function (item) {
+        if (item.dataset.key === focused) item.firstChild.focus({ preventScroll: true });
+      });
       box.key = key;
+      box.arrays = driveArrays;
       box.data = driveData;
       $('drive-hint').hidden = !driveData.some(function (d) { return d.logEntries > 0; });
       $('types-hint').hidden = !driveData.some(function (d) { return d.types; });
       $('types-hint').lastChild.hidden = !driveData.some(function (d) { return d.types && d.types.state === 'skipped'; });
     }
-    driveData.forEach(function (d, i) {
-      box.children[i].querySelectorAll('.drive-age:not(.loading) span').forEach(function (node, types) {
-        var at = types ? d.types.at : d.at;
-        setText(node, t(types ? 'types.age' : 'drive.age', { age: at ? ago(Date.now() + driveClock - at) : '—' }));
-      });
+    box.querySelectorAll('.drive-group[open] .drive-age:not(.loading)').forEach(function (line) {
+      setText(line.lastChild, t(line.ageKey, { age: line.at ? ago(Date.now() + driveClock - line.at) : '—' }));
     });
-    box.querySelectorAll('.types canvas').forEach(drawTypes);
+    box.querySelectorAll('.drive-group[open] .disk-row[open] .types canvas').forEach(drawTypes);
   }
 
   // ---- Dienste
@@ -5188,6 +5412,7 @@ const scriptJS = `
     (d.fs || []).forEach(function (fs) { used += fs.used; total += fs.total; });
     var mem = has(d.mem.used) && d.mem.total ? d.mem.used / d.mem.total : null, disk = total ? used / total : null;
     // Speicher, Dienste und Kurzform bestimmen die Kartenhöhen, deshalb zuerst.
+    drawDriveAlerts();
     drawBrief(d);
     drawServices(d);
     drawStorage(d);

@@ -1,0 +1,21 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {"version": [7, 4], "exit_status": 0},
+  "device": {"name": "/dev/sda", "type": "sat", "protocol": "ATA"},
+  "serial_number": "PRIVATE-SATA",
+  "smart_status": {"passed": true},
+  "temperature": {"current": 44},
+  "power_on_time": {"hours": 8189},
+  "power_cycle_count": 49,
+  "ata_smart_attributes": {
+    "revision": 16,
+    "table": [
+      {"id": 5, "name": "Reallocated_Sector_Ct", "value": 100, "raw": {"value": 0, "string": "0"}},
+      {"id": 9, "name": "Power_On_Hours", "value": 89, "raw": {"value": 8190}},
+      {"id": 12, "value": 100, "raw": {"value": 49}},
+      {"id": 194, "value": 44, "raw": {"value": 15404, "string": "44 (Min/Max 18/60)"}},
+      {"id": 197, "name": "Current_Pending_Sector", "value": 100, "raw": {"value": 0}},
+      {"id": 198, "name": "Offline_Uncorrectable", "value": 100, "raw": {"value": 0}}
+    ]
+  }
+}
