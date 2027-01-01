@@ -212,6 +212,8 @@ This writes a static demo to the folder `demo`. It runs on any web host and loop
 
 ## Licenses
 
+LilDashBoard is released under the [MIT License](LICENSE). The parts below keep their own licenses.
+
 The Chinese and Japanese characters are a subset of [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font), licensed under the [SIL Open Font License 1.1](fonts/OFL.txt).
 
 The program contains [klauspost/compress](https://github.com/klauspost/compress) under its [BSD, Apache and MIT licenses](licenses/klauspost-compress.txt). Include that file if you pass on a binary. The certificate in `lvfs/` comes from [fwupd](https://github.com/fwupd/fwupd).
