@@ -18,7 +18,7 @@ LilDashBoard is one Go program without a separate frontend build. Everything the
 | `demo.go` | Static demo |
 | `lang.go`, `lang/`, `fonts/` | Translations and the dot font for Chinese and Japanese |
 | `contrib/smart/`, `contrib/spd/`, `internal/` | Optional root helpers and the code they share with the server |
-| `DONE.md` | Work log (German) |
+| `DONE.md` | Work log |
 
 ## Checks
 

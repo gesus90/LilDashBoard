@@ -1,353 +1,353 @@
 # DONE
 
-## 2026-12-29 – Erstbau LilDashBoard (Claude)
+## 2026-12-29 – Initial build of LilDashBoard (Claude)
 
-- Go-Dashboard in `main.go` nach Penpot-Seite "Dotted HUD", Port 6067, Commit `725cada`.
-- Abnahme: gofmt, go vet, go build ohne Befund; Start auf 6067 (HTTP 200); Desktop hell/dunkel, Tablet, Handy im Headless-Browser gegen Penpot verglichen.
-- Offen: nicht gepusht/deployt; nicht auf echtem Handy/Tablet getestet; Work Sans lokal nicht installiert.
+- Go dashboard in `main.go` based on the Penpot page "Dotted HUD", port 6067, commit `725cada`.
+- Acceptance: gofmt, go vet, go build with no findings; started on 6067 (HTTP 200); desktop light/dark, tablet, phone compared against Penpot in a headless browser.
+- Open: not pushed/deployed; not tested on a real phone/tablet; Work Sans not installed locally.
 
-## 2026-12-29 – Umbau auf Design "Dotted 3D" (Claude)
+## 2026-12-29 – Rebuild to the "Dotted 3D" design (Claude)
 
-- Oberfläche in `main.go` neu: Canvas-Punktschichten, 3D-Ringe, CPU/RAM-Gelände, verwobene Wellen, Speicherzylinder, stufenlose Auslastungsfarbe.
-- `/api/status` liefert zusätzlich `history.ram` (gemessener RAM-Verlauf in Prozent), sonst unverändert.
-- Abnahme: gofmt, go vet, go build ohne Befund; Desktop, Tablet und Handy hell/dunkel im Headless-Browser gegen die PNG-Entwürfe verglichen, Konsole ohne Fehler.
-- Offen: nicht gepusht/deployt; Penpot war nicht verbunden, Maße stammen aus den PNG-Exporten; nicht auf echten Geräten getestet.
+- New interface in `main.go`: canvas dot layers, 3D rings, CPU/RAM terrain, interwoven waves, storage cylinders, continuous load colour.
+- `/api/status` additionally returns `history.ram` (measured RAM history in percent), otherwise unchanged.
+- Acceptance: gofmt, go vet, go build with no findings; desktop, tablet and phone light/dark compared against the PNG drafts in a headless browser, console without errors.
+- Open: not pushed/deployed; Penpot was not connected, dimensions come from the PNG exports; not tested on real devices.
 
 ## 2026-12-29 – Deployment "Dotted 3D" (Mokona)
 
-- Neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet.
-- Abnahme: gofmt, go vet, go build ohne Befund; HTTP 200 auf Port 6067 (LAN und Tailscale), Screenshot des laufenden Dienstes geprüft, Konsole ohne Meldungen.
-- Offen: nicht gepusht. Nächstes: Radar-Logo (Radar über einer Punktschicht), Entwurf noch nicht begonnen.
+- Built new binary to `~/.local/bin/lildashboard` (previous version: `lildashboard.bak`), restarted service `lildashboard`.
+- Acceptance: gofmt, go vet, go build with no findings; HTTP 200 on port 6067 (LAN and Tailscale), screenshot of the running service checked, console without messages.
+- Open: not pushed. Next: radar logo (radar over a dot layer), draft not yet started.
 
-## 2026-12-29 – Radar-Logo und Favicon (Claude, Deployment Mokona)
+## 2026-12-29 – Radar logo and favicon (Claude, deployment Mokona)
 
-- Abgenommenes Radar-Logo (`logoSVG` in `main.go`) im Kopfbereich und als Favicon, Commit `d766b99`.
-- Neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet.
-- Abnahme: gofmt, go vet, go build ohne Befund; Screenshots Desktop/Tablet/Handy hell/dunkel geprüft; HTTP 200 auf Port 6067, ausgeliefertes Favicon identisch mit dem abgenommenen SVG.
-- Offen: nicht gepusht; nicht auf echten Geräten getestet.
+- Approved radar logo (`logoSVG` in `main.go`) in the header and as favicon, commit `d766b99`.
+- Built new binary to `~/.local/bin/lildashboard` (previous version: `lildashboard.bak`), restarted service `lildashboard`.
+- Acceptance: gofmt, go vet, go build with no findings; screenshots desktop/tablet/phone light/dark checked; HTTP 200 on port 6067, served favicon identical to the approved SVG.
+- Open: not pushed; not tested on real devices.
 
-## 2026-12-29 – Glasring-Tacho als Logo und Favicon (Claude, Deployment Mokona)
+## 2026-12-29 – Glass-ring gauge as logo and favicon (Claude, deployment Mokona)
 
-- Entwurf C "Glasring" in `main.go` mit je einer Palette für Hell und Dunkel, ersetzt das Radar-Logo, Commit `348b6b9`.
-- Neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet.
-- Abnahme: gofmt, go vet, go build ohne Befund; Screenshots Desktop/Handy hell/dunkel und Favicon mit dem Entwurf verglichen; HTTP 200 auf Port 6067.
-- Offen: nicht gepusht; nur in Chromium geprüft, nicht auf echten Geräten; bei 16 px ist der Zeiger nur ein kurzer Stummel.
+- Draft C "Glass ring" in `main.go` with one palette each for light and dark, replaces the radar logo, commit `348b6b9`.
+- Built new binary to `~/.local/bin/lildashboard` (previous version: `lildashboard.bak`), restarted service `lildashboard`.
+- Acceptance: gofmt, go vet, go build with no findings; screenshots desktop/phone light/dark and favicon compared with the draft; HTTP 200 on port 6067.
+- Open: not pushed; only checked in Chromium, not on real devices; at 16 px the needle is only a short stub.
 
-## 2026-12-29 – Punktschrift und grüne Akzente (Claude, Deployment Mokona)
+## 2026-12-29 – Dot font and green accents (Claude, deployment Mokona)
 
-- Titel und große Zahlen als eckige Dot-Matrix (SVG, zwei Punktreihen pro Strich), Akzente in Hell und Dunkel grün, Commit `73743dc`.
-- Neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet.
-- Abnahme: gofmt, go vet, go build ohne Befund; Screenshots Desktop/Handy hell/dunkel geprüft; HTTP 200 auf Port 6067.
-- Offen: nicht gepusht; nur in Chromium geprüft, nicht auf echten Geräten.
+- Title and large numbers as angular dot matrix (SVG, two dot rows per stroke), accents in light and dark green, commit `73743dc`.
+- Built new binary to `~/.local/bin/lildashboard` (previous version: `lildashboard.bak`), restarted service `lildashboard`.
+- Acceptance: gofmt, go vet, go build with no findings; screenshots desktop/phone light/dark checked; HTTP 200 on port 6067.
+- Open: not pushed; only checked in Chromium, not on real devices.
 
-## 2026-12-29 – Alles in Punktschrift, passende Punkt-Icons (Claude)
+## 2026-12-29 – Everything in dot font, matching dot icons (Claude)
 
-- Eigene einreihige Punktschrift (Webfont, beim Start aus Punktrastern in `main.go` gebaut) für allen Text außer Titel und großen Zahlen; je Karte und Navigation ein thematisches Punkt-Icon, Commit `17de907`.
-- Doto verglichen und verworfen: kein ↓/↑, unklares %, Punkte nicht aufs Pixelraster zu legen.
-- Abnahme: gofmt, go vet, go build ohne Befund; 320 bis 1920 px hell/dunkel bei 1x und 2x (dazu Stichproben 1,1x bis 3x) im Headless-Browser auf Überlauf, Überlappung und Schrift geprüft, Konsole ohne Fehler.
-- Offen: nicht gepusht/deployt; nur in Chromium/Chrome geprüft, nicht auf echten Geräten; nicht-lateinische Schrift und Emojis in Dienstnamen erscheinen in der Systemschrift.
-- Deployment (Mokona): neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet, HTTP 200 auf Port 6067; weiterhin nicht gepusht.
+- Custom single-row dot font (webfont, built at startup from dot grids in `main.go`) for all text except the title and large numbers; a thematic dot icon for each card and navigation item, commit `17de907`.
+- Doto compared and rejected: no ↓/↑, unclear %, dots cannot be aligned to the pixel grid.
+- Acceptance: gofmt, go vet, go build with no findings; 320 to 1920 px light/dark at 1x and 2x (plus spot checks from 1.1x to 3x) checked in a headless browser for overflow, overlap and font, console without errors.
+- Open: not pushed/deployed; only checked in Chromium/Chrome, not on real devices; non-Latin script and emojis in service names appear in the system font.
+- Deployment (Mokona): built new binary to `~/.local/bin/lildashboard` (previous version: `lildashboard.bak`), restarted service `lildashboard`, HTTP 200 on port 6067; still not pushed.
 
 ## 2026-12-29 – Version 1.0.0 (Mokona)
 
-- Versionierung: `var version` in `main.go` (per `-ldflags` überschreibbar), Flag `-version`, "v1.0.0" in der Overview-Zeile, README-Abschnitt "Versioning" (SemVer, Tags `vX.Y.Z`).
-- Deployment nach `~/.local/bin/lildashboard` (vorherige Version: `lildashboard.bak`).
-- Historie für das Release auf einen Commit zusammengefasst, Tag `v1.0.0`; alte Historie als Bundle in `~/Agents/reports/lildashboard-pre-v1.bundle`.
-- Offen: nicht auf echten Geräten getestet.
+- Versioning: `var version` in `main.go` (overridable via `-ldflags`), flag `-version`, "v1.0.0" in the overview line, README section "Versioning" (SemVer, tags `vX.Y.Z`).
+- Deployment to `~/.local/bin/lildashboard` (previous version: `lildashboard.bak`).
+- History squashed into one commit for the release, tag `v1.0.0`; old history as a bundle in `~/Agents/reports/lildashboard-pre-v1.bundle`.
+- Open: not tested on real devices.
 
-## 2026-12-30 – KI-Usage, Version 1.1.0 (Claude)
+## 2026-12-30 – AI usage, version 1.1.0 (Claude)
 
-- Neue Ansicht "KI-Usage" (`#usage`): Verbrauch und Reset von agy (Gemini), Codex, Claude und OpenRouter, serverseitig alle 5 Minuten abgefragt; Pfade per Flag oder `LILDASHBOARD_*`, `off` schaltet einen Anbieter ab.
-- Alle Icons in Karten und Navigation einheitlich 11 x 11 Punkte, Anbieterlogos 24 x 24 Punkte; Abstände unter den Kartentiteln angeglichen.
-- OpenRouter-Key liegt mit 0600 in `~/.config/lildashboard/openrouter.key`.
-- Abnahme: gofmt, go vet, go build ohne Befund; Start mit minimalem PATH und als systemd-User-Dienst, Werte mit den Quellen verglichen; 320 bis 2560 px hell/dunkel ohne Überlauf, Konsole fehlerfrei.
-- Deployment: neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet; HTTP 200 auf Port 6067.
-- Demo auf Cloudflare Pages: https://lildashboard-demo.pages.dev/ (HTTP 200, Inhalt identisch mit dem Export), in der README verlinkt.
-- Offen: nur in Chrome geprüft. Claude meldet derzeit kein 5-Stunden-Fenster, Codex nur die Woche.
-- Deployment (Mokona): neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet; HTTP 200 auf Port 6067, alle vier Anbieter liefern echte Werte (Claude ohne 5-Stunden-Fenster); weiterhin nicht gepusht.
+- New view "AI usage" (`#usage`): consumption and reset of agy (Gemini), Codex, Claude and OpenRouter, queried server-side every 5 minutes; paths via flag or `LILDASHBOARD_*`, `off` disables a provider.
+- All icons in cards and navigation uniformly 11 x 11 dots, provider logos 24 x 24 dots; spacing below the card titles aligned.
+- OpenRouter key is stored with 0600 in `~/.config/lildashboard/openrouter.key`.
+- Acceptance: gofmt, go vet, go build with no findings; started with minimal PATH and as a systemd user service, values compared with the sources; 320 to 2560 px light/dark without overflow, console error-free.
+- Deployment: built new binary to `~/.local/bin/lildashboard` (previous version: `lildashboard.bak`), restarted service `lildashboard`; HTTP 200 on port 6067.
+- Demo on Cloudflare Pages: https://lildashboard-demo.pages.dev/ (HTTP 200, content identical to the export), linked in the README.
+- Open: only checked in Chrome. Claude currently reports no 5-hour window, Codex only the week.
+- Deployment (Mokona): built new binary to `~/.local/bin/lildashboard` (previous version: `lildashboard.bak`), restarted service `lildashboard`; HTTP 200 on port 6067, all four providers return real values (Claude without 5-hour window); still not pushed.
 
-## 2026-12-30 – Navigation, Kurzform und Abos, Version 1.2.0 (Claude)
+## 2026-12-30 – Navigation, short form and subscriptions, version 1.2.0 (Claude)
 
-- Navigation nur noch Dashboard, AI Usage und Settings (`#dashboard`, `#usage`, `#settings`); Hell/Dunkel/System und Version stehen in Settings.
-- Zahl und Ring überlappen nicht mehr: Die Zahl bekommt den Platz links vom Ring abzüglich 14 px, bei Bedarf in kleinerer Schrift.
-- Dashboard endet mit einer AI-Usage-Kurzform je Anbieter, die zu den Details führt. Dort neu: Abo, manuelle Resets (nur gelesen, nie eingelöst) und Codex-Credits.
-- Abnahme: gofmt, go vet, go build ohne Befund; Start mit minimalem PATH und als systemd-User-Dienst; 320 bis 1440 px hell/dunkel bei 1x und 3x ohne Überlauf, Konsole fehlerfrei, kleinster Abstand Zahl zu Ring 14,5 px.
-- Deployment: neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet; HTTP 200 auf Port 6067.
-- Demo auf Cloudflare Pages: https://lildashboard-demo.pages.dev/ (HTTP 200, Inhalt identisch mit dem Export), in der README verlinkt.
-- Offen: nur in Chrome geprüft. Anthropic nennt die Claude-Resets nur eigenen Programmen (`ineligible_reason: surface`), agy nennt kein Abo; beides erscheint als "—".
-- Deployment (Mokona): neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet; HTTP 200 auf Port 6067, alle vier Anbieter melden "ok"; weiterhin nicht gepusht.
+- Navigation now only Dashboard, AI Usage and Settings (`#dashboard`, `#usage`, `#settings`); light/dark/system and version are in Settings.
+- Number and ring no longer overlap: the number gets the space to the left of the ring minus 14 px, in a smaller font if needed.
+- Dashboard ends with a short AI usage summary per provider that links to the details. New there: subscription, manual resets (only read, never redeemed) and Codex credits.
+- Acceptance: gofmt, go vet, go build with no findings; started with minimal PATH and as a systemd user service; 320 to 1440 px light/dark at 1x and 3x without overflow, console error-free, smallest gap between number and ring 14.5 px.
+- Deployment: built new binary to `~/.local/bin/lildashboard` (previous version: `lildashboard.bak`), restarted service `lildashboard`; HTTP 200 on port 6067.
+- Demo on Cloudflare Pages: https://lildashboard-demo.pages.dev/ (HTTP 200, content identical to the export), linked in the README.
+- Open: only checked in Chrome. Anthropic only reveals the Claude resets to its own programs (`ineligible_reason: surface`), agy does not reveal a subscription; both appear as "—".
+- Deployment (Mokona): built new binary to `~/.local/bin/lildashboard` (previous version: `lildashboard.bak`), restarted service `lildashboard`; HTTP 200 on port 6067, all four providers report "ok"; still not pushed.
 
-## 2026-12-30 – Punkt-Tacho als Logo und Favicon, Version 1.2.1 (Claude, Deployment Mokona)
+## 2026-12-30 – Dot gauge as logo and favicon, version 1.2.1 (Claude, deployment Mokona)
 
-- Logo und Favicon in `main.go` sind der Punkt-Tacho (Variante A, drei Punktringe), Glasring-Code entfernt, Commit `d5be900`. Favicon mit um Faktor 1,4 größeren Punkten.
-- Abnahme: gofmt, go vet, go build ohne Befund; Screenshots Desktop/Handy hell/dunkel, Logo und Favicon geprüft.
-- Deployment: neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet; HTTP 200 auf Port 6067, Screenshot geprüft.
-- Offen: nicht gepusht; Favicon nicht in echtem Browser-Tab und nicht auf echten Geräten geprüft.
+- Logo and favicon in `main.go` are the dot gauge (variant A, three dot rings), glass-ring code removed, commit `d5be900`. Favicon with dots larger by a factor of 1.4.
+- Acceptance: gofmt, go vet, go build with no findings; screenshots desktop/phone light/dark, logo and favicon checked.
+- Deployment: built new binary to `~/.local/bin/lildashboard` (previous version: `lildashboard.bak`), restarted service `lildashboard`; HTTP 200 on port 6067, screenshot checked.
+- Open: not pushed; favicon not checked in a real browser tab and not on real devices.
 
-## 2026-12-30 – Mehrsprachigkeit und statische Demo, Version 1.3.0 (Claude)
+## 2026-12-30 – Multilingual support and static demo, version 1.3.0 (Claude)
 
-- Oberfläche in acht Sprachen (`lang/*.json`): Standard ist die Browsersprache, sonst Englisch; in den Einstellungen wählbar, Wechsel ohne Neuladen. Der Server liefert Codes statt Sätzen, Programmausgaben sind englisch.
-- Chinesisch und Japanisch in Punktschrift: nur die gebrauchten Zeichen aus Fusion Pixel Font 12px (SIL OFL, `fonts/OFL.txt`, auf der Seite verlinkt), erzeugt mit `fonts/update.go`. `go test` prüft Vollständigkeit der Texte und Zeichen.
-- `-demo <Ordner>` schreibt eine statische Demo mit erfundenen Werten (`demo.go`), byteweise reproduzierbar.
-- Deutsche Begriffe vereinheitlicht: "Einstellungen", "KI-Nutzung", "Netzwerk", "Speicherplatz", "Kerne", "Laufzeit" statt der englischen.
-- Behoben: Große Zahlen in einreihiger Schrift passten sich nach einem Wechsel der Fensterbreite nicht an.
-- Abnahme: gofmt, go vet, go build, go test ohne Befund; alle Sprachen und Ansichten von 320 bis 2560 px bei 1x bis 3x ohne Überlauf, Konsole fehlerfrei; Demo über einen statischen Server geprüft, ohne echte Daten.
-- Deployment: neues Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst `lildashboard` neu gestartet; HTTP 200 auf Port 6067.
-- Demo auf Cloudflare Pages: https://lildashboard-demo.pages.dev/ (HTTP 200, Inhalt identisch mit dem Export), in der README verlinkt.
-- Offen: nur in Chrome geprüft, nicht auf echten Geräten; Übersetzungen nicht von Muttersprachlern gelesen.
+- Interface in eight languages (`lang/*.json`): default is the browser language, otherwise English; selectable in the settings, switching without reload. The server delivers codes instead of sentences, program output is in English.
+- Chinese and Japanese in dot font: only the needed characters from Fusion Pixel Font 12px (SIL OFL, `fonts/OFL.txt`, linked on the page), generated with `fonts/update.go`. `go test` checks completeness of texts and characters.
+- `-demo <folder>` writes a static demo with invented values (`demo.go`), byte-for-byte reproducible.
+- German terms unified: "Einstellungen", "KI-Nutzung", "Netzwerk", "Speicherplatz", "Kerne", "Laufzeit" instead of the English ones.
+- Fixed: large numbers in single-row font did not adapt after a change of window width.
+- Acceptance: gofmt, go vet, go build, go test with no findings; all languages and views from 320 to 2560 px at 1x to 3x without overflow, console error-free; demo checked via a static server, without real data.
+- Deployment: built new binary to `~/.local/bin/lildashboard` (previous version: `lildashboard.bak`), restarted service `lildashboard`; HTTP 200 on port 6067.
+- Demo on Cloudflare Pages: https://lildashboard-demo.pages.dev/ (HTTP 200, content identical to the export), linked in the README.
+- Open: only checked in Chrome, not on real devices; translations not read by native speakers.
 
-Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
+Improvements before release, still version 1.3.0:
 
-- Demo (`demo.go`): erfundene Aufnahme von drei Minuten in Schleife (Download, Rechenjob, Upload, Ruhe) mit 24 Kernen, 128 GB RAM und sieben Laufwerken. Alle Kurven sind periodisch, KI-Nutzung und Laufzeit folgen der echten Uhr.
-- Speicherplatz: Passen die Zylinder nicht nebeneinander, wird die Karte breiter und die Dienste rücken darunter; reicht auch das nicht, werden es Zeilen mit liegenden Zylindern.
-- Behoben: Bei Netzwerk und Disk I/O brachen die Werte um und drückten die Kurven flach. Die Einheit der Skala steht jetzt an der Achse statt im Titel, die Kurvenhöhe ist fest. Nur auf schmalen Handys stehen die Werte bei Bedarf unter dem Titel, unabhängig von den aktuellen Zahlen.
-- Load ab 10 mit einer Nachkommastelle, Größen ab 100 TiB ebenso.
-- Abnahme: gofmt, go vet, go build, go test ohne Befund; acht Sprachen von 320 bis 2560 px bei 1x bis 3x und 0 bis 25 Laufwerke ohne Überlauf oder Überlappung, Schleife samt Grenze abgespielt, Konsole fehlerfrei.
-- Deployment (Mokona): Demo neu auf Cloudflare Pages (HTTP 200, identisch mit dem Export); Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst neu gestartet, HTTP 200 auf Port 6067. In den Commit und Tag v1.3.0 zusammengeführt und per Force-with-Lease gepusht.
-- Offen: nur in Chrome geprüft, nicht auf echten Geräten.
+- Demo (`demo.go`): invented three-minute recording in a loop (download, compute job, upload, idle) with 24 cores, 128 GB RAM and seven drives. All curves are periodic, AI usage and uptime follow the real clock.
+- Storage: if the cylinders do not fit side by side, the card becomes wider and the services move below it; if that is not enough either, it becomes rows with horizontal cylinders.
+- Fixed: for network and disk I/O the values wrapped and pushed the curves flat. The unit of the scale is now at the axis instead of in the title, the curve height is fixed. Only on narrow phones the values sit below the title if needed, independent of the current numbers.
+- Load from 10 with one decimal place, sizes from 100 TiB likewise.
+- Acceptance: gofmt, go vet, go build, go test with no findings; eight languages from 320 to 2560 px at 1x to 3x and 0 to 25 drives without overflow or overlap, loop played including its boundary, console error-free.
+- Deployment (Mokona): demo redeployed to Cloudflare Pages (HTTP 200, identical to the export); binary built to `~/.local/bin/lildashboard` (previous version: `lildashboard.bak`), service restarted, HTTP 200 on port 6067. Merged into the commit and tag v1.3.0 and pushed with force-with-lease.
+- Open: only checked in Chrome, not on real devices.
 
-## 2026-12-30 – Linux-Distributionstests für 1.3.0 (Codex, Abschluss Mokona)
+## 2026-12-30 – Linux distribution tests for 1.3.0 (Codex, completed by Mokona)
 
-- Debian 13.8, Ubuntu 26.04.1, Fedora 45, Rocky 10.3, Arch, openSUSE Tumbleweed und Alpine 3.25.1: 28 von 28 Läufen bestanden (arm64 nur per QEMU, Arch arm64 im amd64-Image).
-- Behoben: Einzeldatei-Bind-Mounts wie `/etc/hosts` erschienen als Laufwerk; Regressionstest und README ergänzt, Commit `112757d`.
-- Abnahme: gofmt, go vet, go test ohne Befund; keine Testcontainer übrig.
-- Offen: nicht gepusht, nicht deployt, nicht in v1.3.0 zusammengeführt.
+- Debian 13.8, Ubuntu 26.04.1, Fedora 45, Rocky 10.3, Arch, openSUSE Tumbleweed and Alpine 3.25.1: 28 of 28 runs passed (arm64 only via QEMU, Arch arm64 in the amd64 image).
+- Fixed: single-file bind mounts such as `/etc/hosts` appeared as a drive; regression test and README added, commit `112757d`.
+- Acceptance: gofmt, go vet, go test with no findings; no test containers left over.
+- Open: not pushed, not deployed, not merged into v1.3.0.
 
-## 2026-12-31 – v1.4-Konzept "System" in Penpot (Claude, Abschluss Mokona)
+## 2026-12-31 – v1.4 concept "System" in Penpot (Claude, completed by Mokona)
 
-- Neue Penpot-Seite "v1.4 Konzept" (16 Boards): CPU, Kerne/Threads mit Last und Temperatur, RAM; Desktop und Handy, hell und dunkel.
-- Nur Konzept, nichts in die App eingebaut. Exporte und Bericht: `~/.openclaw/workspace-mokona/tasks/lildashboard-v14-concept/`.
-- Offen: Abnahme durch gesus90.
+- New Penpot page "v1.4 Concept" (16 boards): CPU, cores/threads with load and temperature, RAM; desktop and phone, light and dark.
+- Concept only, nothing built into the app. Exports and report: `~/.openclaw/workspace-mokona/tasks/lildashboard-v14-concept/`.
+- Open: acceptance by gesus90.
 
-## 2026-12-31 – v1.4.0 Ansicht "System" (Claude)
+## 2026-12-31 – v1.4.0 "System" view (Claude)
 
-- Neue Ansicht "System" nach dem Penpot-Konzept v1.4: CPU-Angaben, Last und Takt je Thread, Temperatur je physischem Kern, RAM-Aufteilung, Swap, Module, zwei Verläufe. Navigation: Dashboard, System, AI Usage, Settings. Die Dashboard-Karte "System" heißt jetzt "Server".
-- Messung ohne root in `hardware.go`, Tests mit nachgebauten `/proc`- und `/sys`-Bäumen (Hybrid, zwei Sockel, AMD, ohne HT, VM, ARM). Keine Serien- oder Inventarnummern in der API.
-- Temperaturachse im CPU-Verlauf steht rechts statt links, damit die Lastkurve sie nicht überdeckt.
-- Acht Sprachen, Glyphen für Chinesisch und Japanisch ergänzt, statische Demo mit erfundenen Werten für 24 Kerne.
-- Geprüft: gofmt, go vet, go test, Build amd64 und arm64, Headless-Chrome, Werte gegen lscpu, coretemp und /proc.
-- Deployment (Mokona): Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst neu gestartet, HTTP 200 auf Port 6067; Demo auf Cloudflare Pages aktualisiert (HTTP 200, identisch mit dem Export, ohne echte Serverdaten). Commit mit Tag v1.4.0 nach origin/main gepusht.
-- Offen: ARM, AMD und VM nur mit nachgebauten Daten getestet; Firefox, Safari und echte Handys ungeprüft.
+- New view "System" based on the Penpot concept v1.4: CPU details, load and clock per thread, temperature per physical core, RAM breakdown, swap, modules, two history charts. Navigation: Dashboard, System, AI Usage, Settings. The dashboard card "System" is now called "Server".
+- Measurement without root in `hardware.go`, tests with reconstructed `/proc` and `/sys` trees (hybrid, two sockets, AMD, without HT, VM, ARM). No serial or inventory numbers in the API.
+- The temperature axis in the CPU history is on the right instead of the left, so the load curve does not cover it.
+- Eight languages, glyphs for Chinese and Japanese added, static demo with invented values for 24 cores.
+- Checked: gofmt, go vet, go test, build amd64 and arm64, headless Chrome, values against lscpu, coretemp and /proc.
+- Deployment (Mokona): binary built to `~/.local/bin/lildashboard` (previous version: `lildashboard.bak`), service restarted, HTTP 200 on port 6067; demo on Cloudflare Pages updated (HTTP 200, identical to the export, without real server data). Commit with tag v1.4.0 pushed to origin/main.
+- Open: ARM, AMD and VM only tested with reconstructed data; Firefox, Safari and real phones unchecked.
 
-## 2026-12-31 – v1.4.1 Bessere Texte (Claude)
+## 2026-12-31 – v1.4.1 Better texts (Claude)
 
-- Texte in allen acht Sprachen überarbeitet: "Load je Thread · Temp je Core" statt "Säule = Thread · Sockel = Temperatur", im Deutschen übliche Fachbegriffe auf Englisch (Cores, Threads, Load, Buffers, Uptime).
-- "free" bei RAM ist weiterhin MemAvailable, MemFree heißt im Deutschen jetzt "Unused".
-- Spalten der CPU-Angaben richten sich nach dem Inhalt, damit "24 · 48 Threads" in eine Zeile passt. Glyphen für Chinesisch und Japanisch neu erzeugt.
-- Geprüft: gofmt, go vet, go test, go build; acht Sprachen von 320 bis 2560 px im Headless-Browser ohne Überlauf, Konsole fehlerfrei.
-- Deployment (Mokona): Binary nach `~/.local/bin/lildashboard` gebaut (vorherige Version: `lildashboard.bak`), Dienst neu gestartet, HTTP 200 auf Port 6067; Demo auf Cloudflare Pages aktualisiert (HTTP 200, identisch mit dem Export, ohne echte Serverdaten). Commit mit Tag v1.4.1 für origin/main.
-- Offen: Übersetzungen nicht von Muttersprachlern gelesen; nur in Chromium geprüft.
+- Texts revised in all eight languages: "Load per thread · Temp per core" instead of "Bar = thread · Socket = temperature", in German the common technical terms in English (Cores, Threads, Load, Buffers, Uptime).
+- "free" for RAM is still MemAvailable, MemFree is now called "Unused" in German.
+- Columns of the CPU details adapt to the content so that "24 · 48 Threads" fits on one line. Glyphs for Chinese and Japanese regenerated.
+- Checked: gofmt, go vet, go test, go build; eight languages from 320 to 2560 px in a headless browser without overflow, console error-free.
+- Deployment (Mokona): binary built to `~/.local/bin/lildashboard` (previous version: `lildashboard.bak`), service restarted, HTTP 200 on port 6067; demo on Cloudflare Pages updated (HTTP 200, identical to the export, without real server data). Commit with tag v1.4.1 for origin/main.
+- Open: translations not read by native speakers; only checked in Chromium.
 
-## 2026-12-31 – v1.5.0 Ansicht "Prozesse" (Claude)
+## 2026-12-31 – v1.5.0 "Processes" view (Claude)
 
-- Neue Ansicht "Prozesse" (`#processes`): PID, Name, User, CPU, RAM (RSS und Anteil), Status, Threads, Uptime; je Spalte sortierbar, Suche nach Name, PID und User, Kernel-Threads ausblendbar, Zusammenfassung oben. Sortierung und Kernel-Auswahl merkt sich der Browser.
-- Nur lesend. `/api/processes` liefert den kurzen Namen (comm) und den User, keine Befehlszeilen, Umgebungen, Pfade oder offenen Dateien; ein Test sichert die Felder ab.
-- CPU-Anteil bezogen auf alle CPU-Threads zusammen, passend zur Gesamtlast im Dashboard. RSS aus `statm`, weil der Wert in `stat` ungenau ist.
-- Gemessen wird nur auf Anfrage, für alle Betrachter zusammen höchstens alle 1,5 Sekunden. Im Browser stehen nur die Zeilen nahe am Bildschirm.
-- Navigation mit fünf Einträgen: Auf schmalen Handys wird die Schrift der Namen feiner, bei 1x bleibt nur der aktuelle Name.
-- Demo mit erfundenen Prozessen passend zur 3-Minuten-Schleife, acht Sprachen, Glyphen für Chinesisch und Japanisch ergänzt.
-- Geprüft: gofmt, go vet, go test (auch mit `-race`), Build amd64 und arm64; Werte gegen `ps` und `top` (1346 Prozesse, auch unter Last); hidepid=1 und 2 in Testcontainern; acht Sprachen von 320 bis 2560 px im Headless-Chrome, Konsole fehlerfrei; übrige Ansichten unverändert gegenüber v1.4.1.
-- Eigenverbrauch bei 1340 Prozessen: rund 0,5 % eines Threads ohne Betrachter, rund 2 % mit offener Ansicht.
-- Offen: nicht gepusht, nicht deployt; arm64 nur gebaut, nicht gestartet; Firefox, Safari und echte Handys ungeprüft; Übersetzungen nicht von Muttersprachlern gelesen.
-- Abnahme (Mokona): ein Commit auf v1.4.1, gofmt, go vet, go test und go build erneut fehlerfrei; API auf freiem Port geprüft (nur pid, name, user, cpu, rss, state, threads, age, kernel; POST und DELETE 405); Screenshots angesehen. Nicht deployt, nicht gepusht, Demo nicht aktualisiert.
+- New view "Processes" (`#processes`): PID, name, user, CPU, RAM (RSS and share), state, threads, uptime; sortable per column, search by name, PID and user, kernel threads can be hidden, summary at the top. The browser remembers the sorting and the kernel selection.
+- Read-only. `/api/processes` returns the short name (comm) and the user, no command lines, environments, paths or open files; a test safeguards the fields.
+- CPU share relative to all CPU threads combined, matching the total load in the dashboard. RSS from `statm`, because the value in `stat` is inaccurate.
+- Measurement only on request, at most every 1.5 seconds for all viewers together. In the browser only the rows near the screen are present.
+- Navigation with five entries: on narrow phones the font of the names gets finer, at 1x only the current name remains.
+- Demo with invented processes matching the 3-minute loop, eight languages, glyphs for Chinese and Japanese added.
+- Checked: gofmt, go vet, go test (also with `-race`), build amd64 and arm64; values against `ps` and `top` (1346 processes, also under load); hidepid=1 and 2 in test containers; eight languages from 320 to 2560 px in headless Chrome, console error-free; other views unchanged compared with v1.4.1.
+- Own overhead with 1340 processes: about 0.5 % of one thread without viewers, about 2 % with the view open.
+- Open: not pushed, not deployed; arm64 only built, not started; Firefox, Safari and real phones unchecked; translations not read by native speakers.
+- Acceptance (Mokona): one commit on v1.4.1, gofmt, go vet, go test and go build again error-free; API checked on a free port (only pid, name, user, cpu, rss, state, threads, age, kernel; POST and DELETE 405); screenshots viewed. Not deployed, not pushed, demo not updated.
 
-## 2026-12-31 – v1.5.1 Z.AI in der KI-Nutzung (Codex)
+## 2026-12-31 – v1.5.1 Z.AI in AI usage (Codex)
 
-- Z.AI (GLM Coding Plan) in KI-Nutzung und Dashboard-Kurzform: Abo, 5-Stunden- und Wochenfenster mit Verbrauch und Reset-Zeit, acht Sprachen.
-- Key aus `~/.config/lildashboard/zai.key`, `-zai` / `LILDASHBOARD_ZAI` (auch `off`). Nur GET auf den inoffiziellen Endpunkt, keine Reset-Cards und keine MCP-Monatswerte.
-- Geprüft: gofmt, go vet, go test (auch `-race`), Build amd64 und arm64 (Tests unter QEMU), Headless-Chromium; mit echtem Konto gelesen.
-- Abnahme und Deployment (Mokona): ein Commit auf v1.5.0, Checks erneut fehlerfrei, Key weder in Repo, Historie, Logs, API noch Demo; Dienst auf Port 6067, Cloudflare-Demo und Tag v1.5.1 ausgerollt.
-- Offen: Penpot-Seite "Live" nicht aktualisiert (keine verbundene Penpot-Instanz); Firefox, Safari und echte Handys ungeprüft.
+- Z.AI (GLM Coding Plan) in AI usage and the dashboard short form: subscription, 5-hour and weekly window with consumption and reset time, eight languages.
+- Key from `~/.config/lildashboard/zai.key`, `-zai` / `LILDASHBOARD_ZAI` (also `off`). Only GET to the unofficial endpoint, no reset cards and no MCP monthly values.
+- Checked: gofmt, go vet, go test (also `-race`), build amd64 and arm64 (tests under QEMU), headless Chromium; read with a real account.
+- Acceptance and deployment (Mokona): one commit on v1.5.0, checks again error-free, key neither in repo, history, logs, API nor demo; service on port 6067, Cloudflare demo and tag v1.5.1 rolled out.
+- Open: Penpot page "Live" not updated (no connected Penpot instance); Firefox, Safari and real phones unchecked.
 
-## 2026-12-31 – v1.5.2 Ruhigere Verbindungsanzeige (Codex)
+## 2026-12-31 – v1.5.2 Calmer connection indicator (Codex)
 
-- Bei einem Fehler oder nach 3 Sekunden Wartezeit zeigt ein gelber Punkt „Verzögert“. Der Abruf hat 10 Sekunden Zeit. Nach einem Fehler folgt der nächste Versuch nach 1 Sekunde.
-- Nach 15 Sekunden ohne Erfolg werden die Werte grau. Neben „Offline“ steht das Alter des letzten Stands, sofern bereits Daten vorliegen.
-- Bei Rückkehr zum Tab oder ins Netz startet sofort ein neuer Abruf. Die Zeit im Hintergrund zählt nicht als Ausfall.
-- Acht Sprachen, chinesische und japanische Punktzeichen ergänzt. Die statische Demo zeigt weiter „Demo“.
-- gofmt, go vet, go test einschließlich Race-Check, Linux-Builds für amd64 und arm64, arm64 unter QEMU getestet. Headless-Chromium mit Verzögerung, Ausfällen, Serverneustart und Tabwechsel bei 320, 390 und 1440 px, hell und dunkel.
-- Lokal geprüft. Echte Handys, Firefox und Safari blieben ungeprüft.
-- Abnahme und Deployment (Mokona): ein Commit auf v1.5.1, gofmt, go vet, go test, go build erneut fehlerfrei, Diff und Screenshots geprüft; Dienst auf Port 6067, Cloudflare-Demo und Tag v1.5.2 ausgerollt.
+- On an error or after 3 seconds of waiting, a yellow dot shows "Delayed". The request has 10 seconds. After an error the next attempt follows after 1 second.
+- After 15 seconds without success the values turn grey. Next to "Offline" the age of the last state is shown, if data is already available.
+- On returning to the tab or to the network a new request starts immediately. Time spent in the background does not count as an outage.
+- Eight languages, Chinese and Japanese dot characters added. The static demo continues to show "Demo".
+- gofmt, go vet, go test including race check, Linux builds for amd64 and arm64, arm64 tested under QEMU. Headless Chromium with delay, outages, server restart and tab switching at 320, 390 and 1440 px, light and dark.
+- Checked locally. Real phones, Firefox and Safari remained unchecked.
+- Acceptance and deployment (Mokona): one commit on v1.5.1, gofmt, go vet, go test, go build again error-free, diff and screenshots checked; service on port 6067, Cloudflare demo and tag v1.5.2 rolled out.
 
-## 2027-01-01 – v1.6.0 Laufwerke (Codex)
+## 2027-01-01 – v1.6.0 Drives (Codex)
 
-- Neue Ansicht mit Modell, Kapazität, Firmware, SMART-Zustand, Betriebswerten und Alter der Messung. Fehlerlog-Einträge zählen unabhängig von Medienfehlern.
-- `GET /api/drives` liest beim Öffnen sysfs, udev und passende smartd-Protokolle im Hintergrund. Alle Besucher teilen sich einen Cache für eine Minute. Seriennummern bleiben lokal.
-- Optionaler SMART-Timer unter `contrib/smart/` mit getrenntem Programm und systemd-Beispielen. Keine Installation oder Rechteänderung.
-- Acht Sprachen, Punktzeichen ergänzt, Navigation ab 320 px. Die Demo zeigt sieben erfundene Laufwerke und speichert keine Einstellungen.
-- Geprüft mit gofmt, go vet, go test einschließlich Race-Check, Builds für amd64 und arm64, arm64-Tests unter QEMU und Headless-Chromium in hell und dunkel. Beide lokalen NVMe-Laufwerke mit den Quellen abgeglichen.
-- SATA und Standby mit Testdaten geprüft. Keine echte HDD, kein Lauf des root-Timers, kein Deployment.
-- Abnahme und Deployment (Mokona): ein Commit auf v1.5.2, gofmt, go vet, go test -race, go build erneut fehlerfrei, Diff und Screenshots geprüft, Abgleich mit echten Seriennummern und Keys ohne Treffer; Dienst auf Port 6067, Cloudflare-Demo und Tag v1.6.0 ausgerollt.
+- New view with model, capacity, firmware, SMART state, operating values and age of the measurement. Error log entries count independently of media errors.
+- `GET /api/drives` reads sysfs, udev and matching smartd logs in the background when opened. All visitors share a cache for one minute. Serial numbers stay local.
+- Optional SMART timer under `contrib/smart/` with a separate program and systemd examples. No installation or permission change.
+- Eight languages, dot characters added, navigation from 320 px. The demo shows seven invented drives and does not save settings.
+- Checked with gofmt, go vet, go test including race check, builds for amd64 and arm64, arm64 tests under QEMU and headless Chromium in light and dark. Both local NVMe drives compared with the sources.
+- SATA and standby checked with test data. No real HDD, no run of the root timer, no deployment.
+- Acceptance and deployment (Mokona): one commit on v1.5.2, gofmt, go vet, go test -race, go build again error-free, diff and screenshots checked, comparison with real serial numbers and keys without hits; service on port 6067, Cloudflare demo and tag v1.6.0 rolled out.
 
-## 2027-01-01 – v1.6.1 Firmware-Check mit Zeitplan (Codex)
+## 2027-01-01 – v1.6.1 Firmware check with schedule (Codex)
 
-- Laufwerke zeigen Firmware-Updates aus dem lokalen fwupd-Katalog. Abfragen laufen im Hintergrund und teilen sich einen Cache und eine Stunde Mindestabstand. Bei HDDs oder unklarer Rotation entfällt die Abfrage zum Schutz schlafender Platten.
-- Der gemeinsame Zeitplan ist standardmäßig aus. Tägliche, wöchentliche und monatliche Termine folgen der Serverzeit, auch bei Zeitumstellungen. Verpasste Läufe werden einmal nachgeholt.
-- Ohne Login können alle Besucher prüfen und den Zeitplan ändern. Feste JSON-Felder, Origin- und Host-Prüfung, Größenlimit und atomare Speicherung. Acht Sprachen, CJK-Zeichen und Demo ergänzt.
-- gofmt, go vet, Race-Test, Builds für amd64 und arm64, arm64-Tests unter QEMU und Headless-Chromium bei 320, 390 und 1440 px in Hell und Dunkel bestanden.
-- Lokal fehlt fwupdmgr. Katalogantworten, verzögerte Abfragen und HDD-Schutz mit Testdaten geprüft. Kein Deployment.
-- Abnahme und Deployment (Mokona): Diff, Schreibroute, gofmt, go vet, go test -race und Build geprüft; Dienst auf Port 6067, Cloudflare-Demo und Tag v1.6.1 ausgerollt. Penpot-Abgleich läuft getrennt.
+- Drives show firmware updates from the local fwupd catalogue. Queries run in the background and share a cache and a minimum interval of one hour. For HDDs or unclear rotation the query is skipped to protect sleeping disks.
+- The shared schedule is off by default. Daily, weekly and monthly appointments follow server time, including at clock changes. Missed runs are made up once.
+- Without login all visitors can check and change the schedule. Fixed JSON fields, origin and host check, size limit and atomic saving. Eight languages, CJK characters and demo added.
+- gofmt, go vet, race test, builds for amd64 and arm64, arm64 tests under QEMU and headless Chromium at 320, 390 and 1440 px in light and dark passed.
+- fwupdmgr is missing locally. Catalogue responses, delayed queries and HDD protection checked with test data. No deployment.
+- Acceptance and deployment (Mokona): diff, write route, gofmt, go vet, go test -race and build checked; service on port 6067, Cloudflare demo and tag v1.6.1 rolled out. Penpot comparison runs separately.
 
-## 2027-01-01 – v1.6.2 Dateitypen und SATA-Werte hinter SAS-HBAs (Claude)
+## 2027-01-01 – v1.6.2 File types and SATA values behind SAS HBAs (Claude)
 
-- Jedes Laufwerk zeigt, wie viel Platz Medien (Bilder, Audio, Video), Programme/Binärdaten, Archive, Quelltext, Dokumente, Datenbanken und Sonstiges belegen, dazu "Nicht lesbar". Näherung nach Endung, Größe und Ausführungsrecht, ohne root und ohne Dateien zu öffnen. An den Browser gehen nur Summe und Anzahl je Gruppe.
-- Gezählt wird erst, wenn jemand die Laufwerke öffnet: im Hintergrund, ein Lauf gleichzeitig, höchstens einmal täglich, auch nach einem Neustart (Cache `~/.cache/lildashboard/filetypes.json`). Nice 10 statt 19, weil der Server unter Volllast sonst bis zu eine Sekunde auf den gebremsten Thread wartet.
-- Netzlaufwerke nie, auch nicht iSCSI, NVMe-oF und lokale Platten unterhalb einer Freigabe. HDDs und unbekannte Bauart nur mit `-filetypes all`, `off` schaltet ab. Bind-Mounts und Hardlinks zählen nicht doppelt. Btrfs-Subvolumes ohne eigenen Mount zählen zu "Nicht lesbar", es könnten Snapshots sein.
-- Behoben: SATA-Laufwerke ohne Betriebswerte, wenn sysfs und udev nur 16 Zeichen des Modells kennen (gemeldet von einem NAS mit SAS-HBA). Die Seriennummer muss genau passen, `ID_SCSI_SERIAL` geht vor. Ist das Modell gekürzt, genügt dessen Anfang, bei mehreren Treffern wird nichts zugeordnet. Der volle Modellname erscheint, wenn er aus dem Protokollnamen sicher hervorgeht. "SMART" bleibt bei SATA ohne den optionalen Timer "—", das Protokoll enthält kein Gesamturteil.
-- Acht Sprachen, Glyphen für Chinesisch und Japanisch ergänzt, Demo mit erfundenen Werten. Farben auch bei Rot-Grün-Schwäche unterscheidbar.
-- Gemessen: 638.000 Dateien in 1,7 s, 1,7 s CPU, rund 2 MiB mehr RAM, alles im Cache des Systems. Summen und Dateizahl stimmen mit `du`, `df` und `find` überein.
-- Geprüft: gofmt, go vet, go test -race, auch mit Go 1.22, Builds für amd64 und arm64, arm64-Tests unter QEMU. In einer VM mit echten Dateisystemen: Btrfs-Layouts samt openSUSE, Btrfs über SSD und HDD, Bind-Mounts, hängender NFS-Server, vertauschte Gerätenamen nach einem Neustart. Headless-Chrome in acht Sprachen von 320 bis 2560 px, übrige Ansichten bildgleich mit v1.6.1.
-- Offen: nicht gepusht, nicht deployt. Der SATA-Fix ist in der VM mit nachgebildeten Laufwerken geprüft, nicht auf dem NAS. Ein ganz kalter Lauf und eine echte HDD sind nicht gemessen. Firefox, Safari und echte Handys ungeprüft.
-- Abnahme und Deployment (Mokona): Diff, gofmt, go vet, go test -race, Build und Screenshots geprüft. Ausrollen von v1.6.2 (Dienst, Tag, Demo, NAS) im Anschluss, ersetzt den Punkt "nicht gepusht, nicht deployt" oben.
+- Each drive shows how much space media (images, audio, video), programs/binaries, archives, source code, documents, databases and other files occupy, plus "Unreadable". Approximation by extension, size and execute permission, without root and without opening files. Only the total and count per group go to the browser.
+- Counting only happens once someone opens the drives: in the background, one run at a time, at most once daily, also after a restart (cache `~/.cache/lildashboard/filetypes.json`). Nice 10 instead of 19, because under full load the server otherwise waits up to one second for the throttled thread.
+- Network drives never, also not iSCSI, NVMe-oF and local disks below a share. HDDs and unknown type only with `-filetypes all`, `off` disables. Bind mounts and hardlinks are not counted twice. Btrfs subvolumes without their own mount count as "Unreadable", they could be snapshots.
+- Fixed: SATA drives without operating values when sysfs and udev only know 16 characters of the model (reported by a NAS with SAS HBA). The serial number must match exactly, `ID_SCSI_SERIAL` takes precedence. If the model is truncated, its beginning suffices; with multiple matches nothing is assigned. The full model name appears when it can be reliably derived from the log name. "SMART" stays "—" for SATA without the optional timer, the log contains no overall verdict.
+- Eight languages, glyphs for Chinese and Japanese added, demo with invented values. Colours distinguishable even with red-green colour blindness.
+- Measured: 638,000 files in 1.7 s, 1.7 s CPU, about 2 MiB more RAM, all in the system cache. Totals and file count match `du`, `df` and `find`.
+- Checked: gofmt, go vet, go test -race, also with Go 1.22, builds for amd64 and arm64, arm64 tests under QEMU. In a VM with real filesystems: Btrfs layouts including openSUSE, Btrfs over SSD and HDD, bind mounts, hanging NFS server, swapped device names after a reboot. Headless Chrome in eight languages from 320 to 2560 px, other views image-identical with v1.6.1.
+- Open: not pushed, not deployed. The SATA fix was checked in the VM with simulated drives, not on the NAS. A completely cold run and a real HDD were not measured. Firefox, Safari and real phones unchecked.
+- Acceptance and deployment (Mokona): diff, gofmt, go vet, go test -race, build and screenshots checked. Rollout of v1.6.2 (service, tag, demo, NAS) to follow, replaces the item "not pushed, not deployed" above.
 
-## 2027-01-01 – v1.6.3 RAM-Details (Claude)
+## 2027-01-01 – v1.6.3 RAM details (Claude)
 
-- Karte "Module" in der Ansicht System: oben Größe, Typ und laufender Takt, darunter die Timings. Einzelheiten: Module, Bauform, Takt, max. Takt, Hersteller, Spannung, Ranks, Kanäle, Steckplätze. Gemischte Module zeigen alle Werte, auch fehlende. Ohne Angaben überall "—".
-- Quelle ist weiter `/run/udev/data/+dmi:id`, ohne root und ohne fremdes Programm. `/api/status` liefert je Modul zusätzlich `ranks` und `volt`, dazu `board` (Steckplätze, Kanäle, Timings). Seriennummern, Inventarnummern und Teilenummern bleiben auf dem Server.
-- Gelesen wird einmal und dann gecacht. Nur in den ersten fünf Minuten nach dem Start sucht der Server alle zehn Sekunden nach Angaben, die noch fehlen.
-- Spannung: udev rundet glatte Zehntel auf eine Ziffer, aus 1,1 und 1,2 V wird "1". Solche Werte erscheinen als "—". Kanäle zählen nur, wenn das BIOS sie beim Namen nennt.
-- Timings nur mit dem optionalen Helfer `contrib/spd` (root ohne Capabilities, kein Netz, `/sys` nur lesend, kein Zugriff auf `/dev/i2c-*`). Er liest je Modul die ersten 128 Byte aus den Kerneltreibern ee1004 (DDR4) und spd5118 (DDR5) und gibt das JEDEC-Profil weiter, kein XMP oder EXPO. Die Seite kennzeichnet es als Profilwert. Passen Zahl oder Typ der Module nicht, bleibt "—".
-- DDR4 prüft die Prüfsumme. Bei DDR5 gilt sie für alle Seiten des Speichers, dafür müsste der Treiber über den Bus umblättern. Dort gelten Plausibilitätsprüfungen.
-- Geprüft: gofmt, go vet, go test -race, Builds für amd64 und arm64. 40 echte DDR4-SPD aus coreboot ergeben dieselben Timings wie decode-dimms. Helfer und Server liefen in einer Sandbox mit nachgestelltem udev und SPD. Headless-Chrome in acht Sprachen von 320 bis 2560 px, auch gemischt und ohne Angaben, übrige Ansichten bildgleich mit v1.6.2.
-- Offen: nicht gepusht, nicht deployt. Helfer nie auf echter Hardware gelaufen (hier LPDDR5 ohne SPD-Treiber), DDR5 nur mit nachgebauten Daten geprüft. Firefox, Safari und echte Handys ungeprüft.
-- Abnahme und Deployment (Mokona): Diff, gofmt, go vet, go test -race, Build und Screenshots geprüft. Ausrollen von v1.6.3 (Dienst, Tag, Demo, NAS) im Anschluss, ersetzt den Punkt "nicht gepusht, nicht deployt" oben. Helfer contrib/spd nirgends installiert.
+- Card "Modules" in the System view: size, type and running clock at the top, the timings below. Details: modules, form factor, clock, max. clock, manufacturer, voltage, ranks, channels, slots. Mixed modules show all values, including missing ones. Without data "—" everywhere.
+- Source remains `/run/udev/data/+dmi:id`, without root and without a third-party program. `/api/status` additionally returns `ranks` and `volt` per module, plus `board` (slots, channels, timings). Serial numbers, inventory numbers and part numbers stay on the server.
+- Read once and then cached. Only in the first five minutes after startup does the server look for still-missing data every ten seconds.
+- Voltage: udev rounds even tenths to one digit, 1.1 and 1.2 V become "1". Such values appear as "—". Channels only count if the BIOS names them.
+- Timings only with the optional helper `contrib/spd` (root without capabilities, no network, `/sys` read-only, no access to `/dev/i2c-*`). It reads the first 128 bytes per module from the kernel drivers ee1004 (DDR4) and spd5118 (DDR5) and passes on the JEDEC profile, not XMP or EXPO. The page marks it as a profile value. If the number or type of modules does not match, "—" remains.
+- DDR4 verifies the checksum. For DDR5 it covers all pages of the memory, which would require the driver to page through over the bus. There, plausibility checks apply.
+- Checked: gofmt, go vet, go test -race, builds for amd64 and arm64. 40 real DDR4 SPDs from coreboot yield the same timings as decode-dimms. Helper and server ran in a sandbox with simulated udev and SPD. Headless Chrome in eight languages from 320 to 2560 px, also mixed and without data, other views image-identical with v1.6.2.
+- Open: not pushed, not deployed. Helper never ran on real hardware (here LPDDR5 without SPD driver), DDR5 only checked with reconstructed data. Firefox, Safari and real phones unchecked.
+- Acceptance and deployment (Mokona): diff, gofmt, go vet, go test -race, build and screenshots checked. Rollout of v1.6.3 (service, tag, demo, NAS) to follow, replaces the item "not pushed, not deployed" above. Helper contrib/spd not installed anywhere.
 
-## 2027-01-01 – v1.6.4 RAID-Gruppen und SATA-SMART (Codex)
+## 2027-01-01 – v1.6.4 RAID groups and SATA SMART (Codex)
 
-- Laufwerke nach Linux-md-Array gruppiert, Probleme zuerst und aufgeklappt. Mitglieder, Ausfälle, Reserve, Wiederaufbau, Prüfung, Mountpunkte und Belegung aus sysfs, mdstat und den vorhandenen Dateisystemwerten.
-- Das Dashboard zeigt einen kurzen Link bei Warnungen. Beide Ansichten teilen sich einen Minutencache. Die Dateizählung startet erst in der Laufwerksansicht.
-- Der optionale Timer liest SATA über SAT auch hinter SAS-HBAs. Bei Standby bleiben Messwerte und Zeitstempel erhalten. Ein neueres smartd-Protokoll verdrängt das Gesamturteil nicht mehr. Die Ansicht zeigt die Sektorzähler 5, 197 und 198 und warnt ab 55 °C.
-- Systemd-Sandbox und englische Anleitung ergänzt. Demo mit erfundenem degradiertem RAID, acht Sprachen und neue CJK-Punktzeichen.
-- gofmt, go vet, go test -race, Tests mit Go 1.22, Builds für amd64 und arm64, arm64-Tests unter QEMU, lokale API und Headless-Chromium bei 320, 390 und 1440 px in Hell und Dunkel geprüft.
-- smartctl 7.4 aus Ubuntu 24.04 mit simuliertem SAT-Gerät geprüft. Kein echter SAS-HBA, kein Betrieb des Timers als root, kein Deployment.
-- Abnahme und Deployment (Mokona): Diff, gofmt, go vet, go test -race, Build und Screenshots geprüft. Ausrollen von v1.6.4 (Dienst, Tag, Demo, NAS samt SMART-Timer) im Anschluss, ersetzt "kein Deployment" oben.
+- Drives grouped by Linux md array, problems first and expanded. Members, failures, spare, rebuild, check, mount points and usage from sysfs, mdstat and the existing filesystem values.
+- The dashboard shows a short link on warnings. Both views share a one-minute cache. File counting only starts in the drives view.
+- The optional timer reads SATA via SAT, also behind SAS HBAs. On standby, measured values and timestamps are retained. A newer smartd log no longer displaces the overall verdict. The view shows the sector counters 5, 197 and 198 and warns from 55 °C.
+- Systemd sandbox and English guide added. Demo with invented degraded RAID, eight languages and new CJK dot characters.
+- gofmt, go vet, go test -race, tests with Go 1.22, builds for amd64 and arm64, arm64 tests under QEMU, local API and headless Chromium at 320, 390 and 1440 px in light and dark checked.
+- smartctl 7.4 from Ubuntu 24.04 checked with a simulated SAT device. No real SAS HBA, no operation of the timer as root, no deployment.
+- Acceptance and deployment (Mokona): diff, gofmt, go vet, go test -race, build and screenshots checked. Rollout of v1.6.4 (service, tag, demo, NAS including SMART timer) to follow, replaces "no deployment" above.
 
-## 2027-01-01 – v1.6.5 Firmware-Check ohne fwupd (Claude)
+## 2027-01-01 – v1.6.5 Firmware check without fwupd (Claude)
 
-- Der Server lädt den LVFS-Katalog selbst (`https://cdn.fwupd.org/downloads/firmware.xml.zst`), prüft dessen Signatur und gleicht NVMe-Laufwerke lokal ab. `fwupdmgr` entfällt ganz. Firmware wird nie geladen oder geflasht.
-- Netz nur nach Klick oder Zeitplan, höchstens einmal je Stunde, mit ETag und Cache `~/.cache/lildashboard/lvfs.json`. Limits: 16 MiB gepackt, 128 MiB entpackt, 2 Minuten. Gesendet werden Programmname und Version, keine Laufwerksdaten. `-firmware off` schaltet ab.
-- Signatur: RSA mit SHA-256 bis zum eingebetteten LVFS-Stammzertifikat, ältere Kataloge als der letzte werden abgelehnt. Die zweite Signatur (ML-DSA-87) bleibt ungeprüft, `crypto/mldsa` gibt es in Go 1.25 nicht.
-- Abgleich nach den Regeln von fwupd 2.1.10: GUIDs aus Modell, PCI-Kennung und Seriennummer-Ende, Rechnerkennung (CHID), Versionsformat, Bedingungen. Unklare Bedingungen ergeben "Nicht feststellbar", ebenso mögliche Dell-Laufwerke, weil deren Kennung nur root lesen kann.
-- HDDs werden nicht angefasst, SSDs daneben jetzt geprüft. SATA steht nicht im Katalog und bleibt "Nicht feststellbar".
-- Erste Abhängigkeit: `github.com/klauspost/compress` v1.21.0 (Lizenz in `licenses/`), dadurch Go 1.25 statt 1.22.
-- Kopfzeile zeigt die Version hinter dem Gerätenamen, auch in der Demo, aus derselben Variable wie `-version`.
-- Gemessen: Check in 0,8 s, rund 0,5 s CPU, Spitze 42 MB RAM statt 20 MB, danach wieder 20 MB.
-- Geprüft: gofmt, go vet, go test -race, auch mit Go 1.25, Builds für amd64 und arm64, arm64-Tests unter QEMU, echter Katalogabruf, Headless-Chrome in acht Sprachen von 320 bis 1440 px.
-- Offen: nicht gepusht, nicht deployt. Kein Vergleich mit einem laufenden fwupd und kein echtes Laufwerk mit Treffer. Firefox, Safari und echte Handys ungeprüft.
-- Abnahme und Deployment (Mokona): Diff, gofmt, go vet, go test -race, Build und Screenshots geprüft. Ausrollen von v1.6.5 (Dienst, Tag, Demo, NAS) im Anschluss, ersetzt den Punkt "nicht gepusht, nicht deployt" oben.
+- The server downloads the LVFS catalogue itself (`https://cdn.fwupd.org/downloads/firmware.xml.zst`), verifies its signature and matches NVMe drives locally. `fwupdmgr` is dropped entirely. Firmware is never downloaded or flashed.
+- Network only on click or schedule, at most once per hour, with ETag and cache `~/.cache/lildashboard/lvfs.json`. Limits: 16 MiB compressed, 128 MiB decompressed, 2 minutes. Sent are the program name and version, no drive data. `-firmware off` disables.
+- Signature: RSA with SHA-256 up to the embedded LVFS root certificate, catalogues older than the last one are rejected. The second signature (ML-DSA-87) remains unchecked, `crypto/mldsa` does not exist in Go 1.25.
+- Matching per the rules of fwupd 2.1.10: GUIDs from model, PCI ID and end of serial number, machine ID (CHID), version format, conditions. Unclear conditions result in "Cannot be determined", as do possible Dell drives, because their ID can only be read by root.
+- HDDs are not touched, SSDs beside them are now checked. SATA is not in the catalogue and remains "Cannot be determined".
+- First dependency: `github.com/klauspost/compress` v1.21.0 (licence in `licenses/`), therefore Go 1.25 instead of 1.22.
+- Header shows the version after the device name, also in the demo, from the same variable as `-version`.
+- Measured: check in 0.8 s, about 0.5 s CPU, peak 42 MB RAM instead of 20 MB, afterwards back to 20 MB.
+- Checked: gofmt, go vet, go test -race, also with Go 1.25, builds for amd64 and arm64, arm64 tests under QEMU, real catalogue download, headless Chrome in eight languages from 320 to 1440 px.
+- Open: not pushed, not deployed. No comparison with a running fwupd and no real drive with a match. Firefox, Safari and real phones unchecked.
+- Acceptance and deployment (Mokona): diff, gofmt, go vet, go test -race, build and screenshots checked. Rollout of v1.6.5 (service, tag, demo, NAS) to follow, replaces the item "not pushed, not deployed" above.
 
-## 2027-01-01 – v1.6.6 Aktive RAM-Timings (Claude)
+## 2027-01-01 – v1.6.6 Active RAM timings (Claude)
 
-- Der Helfer in `contrib/spd` kann jetzt auch die aktiven Timings lesen (`lildashboard-spd active`, eigener Dienst `lildashboard-timings`): MCHBAR aus der PCI-Konfiguration, dann ein fester Satz Register über `/dev/mem`, alles O_RDONLY und PROT_READ. Ausgabe nur Zahlen nach `/run/lildashboard-timings/active.json`. Der SPD-Dienst behält seine Rechte (keine Capabilities, keine Geräte).
-- Unterstützt: Coffee Lake (Core 8./9. Generation, DDR4) nach Intel 337345 und Raptor Lake (Core 13./14. Generation, Core 200H) nach Intel 743844, 743846 und 764981, erkannt an der Kennung der Host Bridge. Andere CPUs lehnt der Helfer ab.
-- Mobile CPUs wechseln im Betrieb Speichertakt und Timings (5200 und 2400 MT/s gemessen). Der Helfer misst drei Sekunden, wertet nur zweimal gleich gelesene Register und nimmt den höchsten Takt.
-- Die Seite zeigt "aktiv" vor "SPD-Profil", aber nur wenn Typ und Takt zum BIOS passen. Abweichende Kanäle stehen einzeln da. LPDDR5 zählt in WCK-Takten, das steht dabei.
-- Gemessen: homenas 18-22-22-42 bei 2666 MT/s (beide Kanäle), testserver 60-48-48-112 WCK-Takte bei 5200 MT/s (alle vier Kanäle).
-- Geprüft: gofmt, go vet, go test -race, auch mit Go 1.25, Builds für amd64 und arm64, Tests mit den gemessenen Registern, auch im Systemaufruf-Filter des Dienstes. Headless-Chrome in acht Sprachen von 320 bis 2560 px, übrige Ansichten bildgleich mit v1.6.5.
-- Offen: nicht gepusht, nicht deployt, Dienst nirgends installiert. Mit sudo lief je Rechner einmal ein temporäres Lesebinary mit demselben Zugriff, nicht der fertige Dienst. DDR5, DDR4 und LPDDR4x auf Raptor Lake sind nur nach Datenblatt umgesetzt. Firefox, Safari und echte Handys ungeprüft.
-- Abnahme und Deployment (Mokona): Diff (nur lesender /dev/mem-Zugriff, feste Register, keine Geheimnisse), gofmt, go vet, go test -race, Build und Screenshots geprüft. Ausrollen von v1.6.6 (Dienst, Tag, Demo, NAS, Timing-Dienst) im Anschluss, ersetzt den Punkt "nicht gepusht, nicht deployt" oben.
+- The helper in `contrib/spd` can now also read the active timings (`lildashboard-spd active`, separate service `lildashboard-timings`): MCHBAR from the PCI configuration, then a fixed set of registers via `/dev/mem`, all O_RDONLY and PROT_READ. Output only numbers to `/run/lildashboard-timings/active.json`. The SPD service keeps its permissions (no capabilities, no devices).
+- Supported: Coffee Lake (Core 8th/9th generation, DDR4) per Intel 337345 and Raptor Lake (Core 13th/14th generation, Core 200H) per Intel 743844, 743846 and 764981, detected by the host bridge ID. Other CPUs are rejected by the helper.
+- Mobile CPUs change memory clock and timings during operation (5200 and 2400 MT/s measured). The helper measures for three seconds, only evaluates registers read identically twice and takes the highest clock.
+- The page shows "active" before "SPD profile", but only if type and clock match the BIOS. Deviating channels are listed individually. LPDDR5 counts in WCK clocks, this is noted alongside.
+- Measured: homenas 18-22-22-42 at 2666 MT/s (both channels), testserver 60-48-48-112 WCK clocks at 5200 MT/s (all four channels).
+- Checked: gofmt, go vet, go test -race, also with Go 1.25, builds for amd64 and arm64, tests with the measured registers, also within the service's syscall filter. Headless Chrome in eight languages from 320 to 2560 px, other views image-identical with v1.6.5.
+- Open: not pushed, not deployed, service not installed anywhere. With sudo a temporary read binary with the same access ran once on each machine, not the finished service. DDR5, DDR4 and LPDDR4x on Raptor Lake are implemented only per datasheet. Firefox, Safari and real phones unchecked.
+- Acceptance and deployment (Mokona): diff (read-only /dev/mem access, fixed registers, no secrets), gofmt, go vet, go test -race, build and screenshots checked. Rollout of v1.6.6 (service, tag, demo, NAS, timing service) to follow, replaces the item "not pushed, not deployed" above.
 
-## 2027-01-01 – v1.7.0 Web-Terminal (Codex)
+## 2027-01-01 – v1.7.0 Web terminal (Codex)
 
-- Optional mit `-terminal`. OpenSSH verbindet die PTY mit dem lokalen SSH-Daemon. Der Client prüft den öffentlichen Hostschlüssel und verwendet weder Dienstschlüssel noch Agent oder SSH-Konfiguration. Passwörter bleiben im normalen Terminaldatenstrom.
-- Zugriff nur direkt aus privaten Netzen, dem Tailscale-Adressbereich oder über Loopback. Prüfung von Zieladresse, Port und WebSocket-Origin, Sperre bei Proxy-Hinweisen. Höchstens zwei Sitzungen je Adresse und vier insgesamt. Fünf Starts je Adresse und 30 insgesamt in fünf Minuten, ein Passwortversuch je Start. Trennung nach 15 Minuten ohne Eingabe oder beim Verlassen der Ansicht.
-- creack/pty v1.1.25, gorilla/websocket v1.5.3, xterm.js 6.0.0 und FitAddon 0.11.0 mit Lizenzen. Lokale Einbettung, Punkt- und Monospace-Schrift, Vollbild, Zwischenablage, mobile Tasten, HTTP-Warnung und acht Sprachen. Die statische Demo beantwortet neun Befehle im Browser ohne Serververbindung.
-- Geprüft mit gofmt, go vet und go test -race unter Go 1.25.0 und 1.27.5, Linux-Builds für amd64 und arm64. Headless-Chrome bei 1440, 390 und 320 px in Hell und Dunkel. Alle Demo-Befehle, SSH-Passwortabfrage, Ablehnung eines falschen Hostschlüssels und Prozessende geprüft.
-- Separater Test-sshd ohne Root. Für die Sitzung nach der Anmeldung kam ein eigener Testclient mit temporärem Schlüssel zum Einsatz. Resize, UTF-8, Strg-Tasten, Vim und htop geprüft. NoNewPrivs beim Dashboard und SSH-Client 1, in der vom sshd gestarteten Sitzung 0. Kein echtes Nutzerpasswort, kein sudo, kein Test auf physischen Mobilgeräten. Kein Push, Tag oder Deployment.
-- Abnahme und Deployment (Mokona): Diff (Zugriffssperren, Origin-Prüfung, feste SSH-Optionen, xterm-Dateien bytegleich zum npm-Paket, Demo ohne Netz), gofmt, go vet, go test -race, govulncheck, Builds und Screenshots geprüft. Ausrollen von v1.7.0 (Dienst, Tag, Demo, NAS) im Anschluss, Terminal dort ausgeschaltet; ersetzt den Punkt "Kein Push, Tag oder Deployment" oben.
+- Optional with `-terminal`. OpenSSH connects the PTY to the local SSH daemon. The client verifies the public host key and uses neither service key nor agent nor SSH configuration. Passwords stay in the normal terminal data stream.
+- Access only directly from private networks, the Tailscale address range or via loopback. Check of target address, port and WebSocket origin, block on proxy hints. At most two sessions per address and four in total. Five starts per address and 30 in total within five minutes, one password attempt per start. Disconnect after 15 minutes without input or on leaving the view.
+- creack/pty v1.1.25, gorilla/websocket v1.5.3, xterm.js 6.0.0 and FitAddon 0.11.0 with licences. Local embedding, dot and monospace font, fullscreen, clipboard, mobile keys, HTTP warning and eight languages. The static demo answers nine commands in the browser without a server connection.
+- Checked with gofmt, go vet and go test -race under Go 1.25.0 and 1.27.5, Linux builds for amd64 and arm64. Headless Chrome at 1440, 390 and 320 px in light and dark. All demo commands, SSH password prompt, rejection of a wrong host key and process end checked.
+- Separate test sshd without root. For the session after login a custom test client with a temporary key was used. Resize, UTF-8, Ctrl keys, Vim and htop checked. NoNewPrivs 1 for the dashboard and SSH client, 0 in the session started by sshd. No real user password, no sudo, no test on physical mobile devices. No push, tag or deployment.
+- Acceptance and deployment (Mokona): diff (access blocks, origin check, fixed SSH options, xterm files byte-identical to the npm package, demo without network), gofmt, go vet, go test -race, govulncheck, builds and screenshots checked. Rollout of v1.7.0 (service, tag, demo, NAS) to follow, terminal switched off there; replaces the item "No push, tag or deployment" above.
 
-## 2027-01-01 – v1.8.0 LilChat mit OpenCode (Codex)
+## 2027-01-01 – v1.8.0 LilChat with OpenCode (Codex)
 
-- Eigene Ansicht in der vorhandenen Navigation, beide Themes und acht Sprachen. Ohne `-chat` zeigt sie den Startbefehl. Die statische Demo simuliert Chats, Werkzeuge und Freigaben nur im Browser.
-- OpenCode als Kindprozess auf Loopback mit Zufallspasswort und getrennten Daten je Arbeitsordner. Live-Modelle und Denkstufen von OpenCode Zen, OpenRouter und Z.AI Coding Plan. Die beiden Schlüssel gehen nur über die Umgebung an OpenCode.
-- Anbieterlogo, Name und Modell folgen der Modellwahl und der geöffneten Session. Auf dem Desktop stehen sie über dem Verlauf, auf Tablet und Handy im Chat- und Sessionkopf. Die Agentenleiste entfällt auch in der Demo. Die Liste zeigt den von OpenCode gemeldeten Anbieter je Session. Bei unbekanntem Anbieter erscheint eine neutrale Sprechblase.
-- Ein gemeinsamer WebSocket für Befehle und Stream mit den Zugriffsprüfungen und Anmeldelimits des Terminals. Lokaler Einmalcode für das Dienstkonto, eine Chatverbindung, Trennung beim Verlassen oder nach 15 Minuten ohne Eingabe. Freigaben gelten einmal, YOLO höchstens für die nächste Nachricht.
-- Verlauf, Suche, Anheften, Umbenennen, Verzweigen, Archiv und Mehrfachauswahl. Werkzeugausgaben, Rückfragen und Abbruch. Verbrauch aus der vorhandenen Abfrage mit vier Punktreihen, ab 80 Prozent gelb und ab 95 Prozent rot. Fehlende Anteile erscheinen als „—“.
-- Geprüft mit gofmt, go vet, go test, go test -race und go build unter Go 1.27.5. Headless-Chromium bei 390, 834 und 1440 px in Hell und Dunkel ohne Konsolenfehler. Alle acht Sprachen zusätzlich bis 320 px. Beim ersten Durchlauf hat OpenCode 1.19.5 je einen echten Chat pro Anbieter beantwortet. Werkzeuge und Freigaben mit lokalem Testanbieter geprüft.
-- Die zweite Abnahme prüfte die automatische Anbieteranzeige mit isolierten OpenCode-Sessions, auch bei unbekanntem Anbieter, fehlendem Modell, Verzweigung und Archiv. Beim Senden bestätigte OpenCode den Wechsel noch während der lokalen Testantwort. Alle Testsitzungen gelöscht.
-- Offen bleiben weitere Agenten sowie Tests in Firefox, Safari und auf echten Mobilgeräten. Kein Push, Tag oder Deployment.
+- Own view in the existing navigation, both themes and eight languages. Without `-chat` it shows the start command. The static demo simulates chats, tools and approvals only in the browser.
+- OpenCode as a child process on loopback with a random password and separate data per working folder. Live models and thinking levels from OpenCode Zen, OpenRouter and Z.AI Coding Plan. The two keys go to OpenCode only via the environment.
+- Provider logo, name and model follow the model selection and the opened session. On desktop they sit above the history, on tablet and phone in the chat and session header. The agent bar is dropped, also in the demo. The list shows the provider reported by OpenCode for each session. For an unknown provider a neutral speech bubble appears.
+- One shared WebSocket for commands and stream with the access checks and login limits of the terminal. Local one-time code for the service account, one chat connection, disconnect on leaving or after 15 minutes without input. Approvals apply once, YOLO at most for the next message.
+- History, search, pinning, renaming, branching, archive and multi-select. Tool outputs, follow-up questions and abort. Usage from the existing query with four dot rows, yellow from 80 percent and red from 95 percent. Missing shares appear as "—".
+- Checked with gofmt, go vet, go test, go test -race and go build under Go 1.27.5. Headless Chromium at 390, 834 and 1440 px in light and dark without console errors. All eight languages additionally down to 320 px. In the first run OpenCode 1.19.5 answered one real chat per provider. Tools and approvals checked with a local test provider.
+- The second acceptance checked the automatic provider display with isolated OpenCode sessions, also with an unknown provider, missing model, branching and archive. When sending, OpenCode confirmed the switch even during the local test response. All test sessions deleted.
+- Still open: further agents as well as tests in Firefox, Safari and on real mobile devices. No push, tag or deployment.
 
-## 2027-01-01 – v1.8.1 LilChat auch mit Codex und Claude (Claude)
+## 2027-01-01 – v1.8.1 LilChat also with Codex and Claude (Claude)
 
-- Codex über `codex app-server` und Claude Code über `claude -p` mit stream-json in beide Richtungen, beide mit der vorhandenen Anmeldung des Dienstkontos. Modelle und Denkstufen kommen live von den CLIs. Streaming, Werkzeugaufrufe, Erlauben und Ablehnen, Abbrechen, Verlauf, Verzweigen und Löschen wie bei OpenCode.
-- Die normale Codex- und Claude-Konfiguration kann Freigaben abschalten. LilChat setzt sie je Session ausdrücklich an und beginnt keinen Auftrag, wenn die CLI etwas anderes meldet. Keine Bypass-Optionen, YOLO beantwortet nur die Rückfragen einer Nachricht. Unbekannte Rückfragen werden abgelehnt. Hooks, Plugins, MCP-Server, Unteragenten und Projektanweisungen sind aus.
-- Codex arbeitet auch nach einer Freigabe in seiner Sandbox, ohne Netz und ohne Zugriff auf die Anmeldedateien. Mit eigenen Regeln in `~/.codex/rules` bleibt Codex in LilChat aus, weil sie Rückfragen umgehen könnten. Codex trägt Arbeitsordner sonst selbst als vertrauenswürdig in `config.toml` ein, das wird je Session verhindert.
-- Eine eigene Liste je Arbeitsordner nennt die selbst angelegten Sessions, nur diese lassen sich öffnen, ändern oder löschen. Vor dem Löschen muss auch Codex den Thread als eigenen führen. Claude hat einen eigenen Konfigurationsordner, nur die Anmeldung ist gemeinsam.
-- Fehlt eine CLI oder ihre Anmeldung, nennt die Modellauswahl den Grund, und die anderen bleiben nutzbar. Auch ohne OpenCode startet LilChat.
-- Nach dem Trennen enden auch Werkzeuge, die eine eigene Sitzung geöffnet haben. Behoben: Der Kernel konnte eine CLI beenden, sobald das Dashboard den Thread aufgab, der sie gestartet hatte. Das betraf auch OpenCode in v1.8.0.
-- Geprüft: gofmt, go vet, go test, go test -race, go build. Tests mit nachgestellten CLIs für Freigaben, fremde Sessions, geteilte Token im Stream, fehlende Anmeldung und Prozessende. Echte kurze Chats mit gpt-5.6-luna und claude-haiku-5-5 samt erlaubten und abgelehnten Werkzeugen, Abbruch und Verzweigung. Headless-Chrome bei 390, 834 und 1440 px in Hell und Dunkel, Demo in acht Sprachen ab 320 px, Konsole fehlerfrei. Alle Testsitzungen gelöscht, Konfiguration und Anmeldedateien beider CLIs unverändert.
-- Offen: Firefox, Safari und echte Mobilgeräte. Kein Push, Tag oder Deployment.
+- Codex via `codex app-server` and Claude Code via `claude -p` with stream-json in both directions, both with the existing login of the service account. Models and thinking levels come live from the CLIs. Streaming, tool calls, allow and deny, abort, history, branching and deletion as with OpenCode.
+- The normal Codex and Claude configuration can disable approvals. LilChat sets them explicitly per session and does not start a job if the CLI reports otherwise. No bypass options, YOLO only answers the follow-up questions of one message. Unknown follow-up questions are rejected. Hooks, plugins, MCP servers, subagents and project instructions are off.
+- Even after an approval Codex works in its sandbox, without network and without access to the login files. With custom rules in `~/.codex/rules` Codex stays off in LilChat, because they could bypass follow-up questions. Codex otherwise registers working folders as trusted in `config.toml` on its own, which is prevented per session.
+- A separate list per working folder names the self-created sessions, only these can be opened, changed or deleted. Before deleting, Codex must also recognise the thread as its own. Claude has its own configuration folder, only the login is shared.
+- If a CLI or its login is missing, the model selection states the reason, and the others remain usable. LilChat also starts without OpenCode.
+- After disconnecting, tools that opened their own session also end. Fixed: the kernel could terminate a CLI as soon as the dashboard abandoned the thread that had started it. This also affected OpenCode in v1.8.0.
+- Checked: gofmt, go vet, go test, go test -race, go build. Tests with simulated CLIs for approvals, foreign sessions, split tokens in the stream, missing login and process end. Real short chats with gpt-5.6-luna and claude-haiku-5-5 including allowed and denied tools, abort and branching. Headless Chrome at 390, 834 and 1440 px in light and dark, demo in eight languages from 320 px, console error-free. All test sessions deleted, configuration and login files of both CLIs unchanged.
+- Open: Firefox, Safari and real mobile devices. No push, tag or deployment.
 
-## 2027-01-01 – v1.8.2 Persistente Anmeldung für LilChat und Web-Terminal (Gemini)
+## 2027-01-01 – v1.8.2 Persistent login for LilChat and web terminal (Gemini)
 
-- Gemeinsamer Sitzungsspeicher in `auth.go` (`~/.local/share/lildashboard/auth/sessions.json`, Modus `0600` in `0700`-Ordner mit `flock`). Zufälliges 256-Bit-Token nur als SHA-256-Hash gespeichert, im Browser als `HttpOnly; SameSite=Strict`-Cookie unter `Path=/api` (`Secure` bei HTTPS, kein HTTP-Downgrade). Host-, Origin-, Proxy- und Netzprüfungen gelten unverändert für alle HTTP-Endpunkte und WebSockets.
-- LilChat wechselt auf `POST /api/chat/login` (Einmalcode bleibt einmalig) und `GET /api/chat` per Cookie. Anmeldung übersteht Neuladen, Tab-/Browser-Schließen, Ansichtswechsel und Dienst-Neustart bis Abmelden oder Ablauf. Gleiche Sitzung übernimmt den WebSocket sauber (`4004`), Tab-Schließen stoppt laufende Agenten ohne Abmeldung.
-- Serverseitig gespeicherte Dauer für beide Ansichten einstellbar: Standard 5 Tage, ganze Tage 1–365, `0` = unbegrenzt, gleitend ab letzter Nutzung. Verkürzen wirkt sofort auf aktive Verbindungen und getrennte SSH-Sitzungen. Bei aktiviertem `-chat` darf nur eine LilChat-Anmeldung die Dauer ändern. Demo bildet die Einstellung in beiden Ansichten im Speicher nach.
-- Web-Terminal startet SSH über `POST /api/terminal/sessions` und verbindet/trennt per WebSocket mit `{"attach": id}`. Neuladen, Ansichtswechsel, Browser-Schließen und Netzabbruch halten die SSH-PTY serverseitig mit 512-KiB-Ringpuffer (nur RAM). Die 15-Minuten-Leerlaufgrenze entfällt zugunsten der Dauer; bestehende Limits (2/IP, 4 gesamt, 5 Starts/IP und 30/5 min) bleiben. Getrennte Sitzungen sind sichtbar, wiederverbindbar und einzeln beendbar; Abmelden beendet alle zugehörigen SSH-Sitzungen.
-- Kein SSH-Passwort gespeichert, keine Schlüssel erzeugt, `authorized_keys`/SSH-Konfiguration unberührt. Dienst-Neustarts beenden SSH-Sitzungen (Passwort erneut nötig), in UI, README und Bericht offen benannt. Neues `∞`-Punktzeichen in `LilDots`, alle acht Sprachen aktualisiert.
-- Geprüft: `gofmt`, `go vet ./...`, `go test ./...`, `go test -race ./...`, `go build` (Go 1.27.5). Neue Tests für Hashing, `0600`, `Secure`, Ablauf, `0`, gleitenden Ablauf, sofortiges Verkürzen, Widerruf, Neustart, Token-Rotation, Eigentümertrennung, Grenzwerte und Ringpuffer-Umbruch inkl. UTF-8. Headless-Chrome auf Testport 46182 (390/834/1440 px, hell/dunkel) inkl. Reload, Ansichtswechsel, getrenntem SSH-Prompt, echtem Dienst-Neustart, Logout und Demo in acht Sprachen ab 320 px; keine unerwarteten Konsolenfehler.
-- Offen: Keine echte SSH-Passwortanmeldung (nur Passwortabfrage von lokalem `sshd`), keine Modellaufrufe, Firefox/Safari/echte Mobilgeräte ungeprüft. Kein Push, Tag oder Deployment.
+- Shared session store in `auth.go` (`~/.local/share/lildashboard/auth/sessions.json`, mode `0600` in a `0700` folder with `flock`). Random 256-bit token stored only as a SHA-256 hash, in the browser as an `HttpOnly; SameSite=Strict` cookie under `Path=/api` (`Secure` on HTTPS, no HTTP downgrade). Host, origin, proxy and network checks apply unchanged to all HTTP endpoints and WebSockets.
+- LilChat switches to `POST /api/chat/login` (one-time code remains single-use) and `GET /api/chat` via cookie. Login survives reload, closing tab/browser, view switching and service restart until logout or expiry. The same session takes over the WebSocket cleanly (`4004`), closing a tab stops running agents without logging out.
+- Server-side stored duration adjustable for both views: default 5 days, whole days 1–365, `0` = unlimited, sliding from last use. Shortening takes effect immediately on active connections and disconnected SSH sessions. With `-chat` enabled, only a LilChat login may change the duration. The demo emulates the setting in both views in memory.
+- Web terminal starts SSH via `POST /api/terminal/sessions` and connects/disconnects via WebSocket with `{"attach": id}`. Reload, view switching, closing the browser and network loss keep the SSH PTY alive server-side with a 512 KiB ring buffer (RAM only). The 15-minute idle limit is dropped in favour of the duration; existing limits (2/IP, 4 total, 5 starts/IP and 30/5 min) remain. Disconnected sessions are visible, reconnectable and can be ended individually; logging out ends all associated SSH sessions.
+- No SSH password stored, no keys generated, `authorized_keys`/SSH configuration untouched. Service restarts end SSH sessions (password needed again), stated openly in the UI, README and report. New `∞` dot character in `LilDots`, all eight languages updated.
+- Checked: `gofmt`, `go vet ./...`, `go test ./...`, `go test -race ./...`, `go build` (Go 1.27.5). New tests for hashing, `0600`, `Secure`, expiry, `0`, sliding expiry, immediate shortening, revocation, restart, token rotation, owner separation, limits and ring buffer wrap-around including UTF-8. Headless Chrome on test port 46182 (390/834/1440 px, light/dark) including reload, view switching, disconnected SSH prompt, real service restart, logout and demo in eight languages from 320 px; no unexpected console errors.
+- Open: No real SSH password login (only password prompt from local `sshd`), no model calls, Firefox/Safari/real mobile devices unchecked. No push, tag or deployment.
 
-## 2027-01-01 – v1.8.3 Serverseitige Einstellungen und JSONL-Protokoll (Gemini)
+## 2027-01-01 – v1.8.3 Server-side settings and JSONL log (Gemini)
 
-- Vorhandene `~/.config/lildashboard/settings.json` in `settings.go` erweitert: neben Firmware-Prüfplan und Cache liegen dort jetzt Sprache, Darstellung, Prozess-Sortierung inkl. Kernel-Anzeige, Terminalschrift (`Dots`/`Mono`) und Sitzungsdauer (Migration aus `~/.local/share/lildashboard/auth/sessions.json`). Atomares Schreiben (`0600`), Sperre per Mutex + Ordner-`flock`, parallele Schreiber verlieren keine Felder, unbekannte Felder bleiben erhalten, defekte Dateien/Symlinks werden nicht überschrieben.
-- Bestehende Browserwerte (`localStorage`) werden beim Umstieg übernommen, solange der Server die jeweiligen Felder noch nicht gespeichert hat; gesetzte Serverwerte haben Vorrang auf allen Geräten. Tab-gebundene Wiederherstellungs-IDs (`sessionStorage` für LilChat und SSH-Terminal) sowie flüchtige Ansichts-/Suchzustände bleiben begründet lokal.
-- Fortlaufendes JSONL-Protokoll in `audit.go` unter `~/.local/share/lildashboard/log/events.jsonl` (`0600` in `0700`-Ordner): Anmeldungen, Fehlversuche, Abmeldungen und Ablauf für LilChat und Terminal sowie Einstellungsänderungen. Begrenzt auf 256 KiB je Datei mit bis zu 3 Rotationen. Keine Passwörter, Tokens, Einmalcodes, Schlüssel, Benutzernamen, Chat- oder Terminalinhalte.
-- Sicherheit: `PUT /api/settings` und `GET /api/settings` erzwingen `peer()` (Loopback/privat/Tailscale, keine Proxy-Header, Schutz vor DNS-Rebinding via Host/Port/`-terminal-host`), `sameOrigin()`, striktes JSON (512 B) und strenge Feldvalidierung; `sessionDays` und interne Felder sind dort gesperrt bzw. ausgeblendet. `GET /api/log` ist nur angemeldet erreichbar (`401` ohne Sitzung, `403` für reine Terminal-Sitzung bei aktiviertem `-chat`). Die Demo speichert nichts, ruft kein Netz auf und zeigt nachgestellte Einträge.
-- Neue Protokoll-Karte unter Einstellungen in allen acht Sprachen (`en`, `de`, `es`, `fr`, `it`, `ja`, `pt`, `zh`) mit vorhandenen Punktzeichen (`LilDots`, `LilDotsZH`, `LilDotsJA`), responsiv bis 320 px.
-- Geprüft: `gofmt`, `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`, `go build` (Go 1.27.5). Headless-Chrome auf freiem Testport mit isoliertem `HOME` (390/834/1440 px, hell/dunkel): Migration, gesperrtes Protokoll ohne `/api/log`-Abruf, Zwei-Profil-Synchronisierung, entsperrtes Protokoll nach LilChat-Anmeldung (`0600`, ohne Geheimnisse), Demo in acht Sprachen bis 320 px, Konsole ohne unerwartete Fehler. Fehlende Schriftbindung auf `#log-refresh` (`zh`/`ja`) gefunden, behoben und erneut geprüft.
-- Offen: Keine Modellaufrufe, keine echte SSH-Passwortanmeldung im Browser; Firefox, Safari und echte Mobilgeräte ungeprüft. Kein Push, Tag oder Deployment; laufender Dienst und `~/.local/bin/lildashboard` unberührt.
+- Existing `~/.config/lildashboard/settings.json` extended in `settings.go`: besides firmware check schedule and cache it now holds language, appearance, process sorting including kernel display, terminal font (`Dots`/`Mono`) and session duration (migration from `~/.local/share/lildashboard/auth/sessions.json`). Atomic writing (`0600`), lock via mutex + folder `flock`, parallel writers do not lose fields, unknown fields are preserved, corrupt files/symlinks are not overwritten.
+- Existing browser values (`localStorage`) are adopted on switching over, as long as the server has not yet stored the respective fields; set server values take precedence on all devices. Tab-bound restoration IDs (`sessionStorage` for LilChat and SSH terminal) as well as transient view/search states remain local for good reason.
+- Continuous JSONL log in `audit.go` under `~/.local/share/lildashboard/log/events.jsonl` (`0600` in a `0700` folder): logins, failed attempts, logouts and expiry for LilChat and terminal as well as settings changes. Limited to 256 KiB per file with up to 3 rotations. No passwords, tokens, one-time codes, keys, user names, chat or terminal contents.
+- Security: `PUT /api/settings` and `GET /api/settings` enforce `peer()` (loopback/private/Tailscale, no proxy headers, protection against DNS rebinding via host/port/`-terminal-host`), `sameOrigin()`, strict JSON (512 B) and strict field validation; `sessionDays` and internal fields are blocked or hidden there. `GET /api/log` is only reachable when logged in (`401` without session, `403` for a terminal-only session with `-chat` enabled). The demo saves nothing, makes no network calls and shows simulated entries.
+- New log card under Settings in all eight languages (`en`, `de`, `es`, `fr`, `it`, `ja`, `pt`, `zh`) with existing dot characters (`LilDots`, `LilDotsZH`, `LilDotsJA`), responsive down to 320 px.
+- Checked: `gofmt`, `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`, `go build` (Go 1.27.5). Headless Chrome on a free test port with isolated `HOME` (390/834/1440 px, light/dark): migration, locked log without `/api/log` request, two-profile synchronisation, unlocked log after LilChat login (`0600`, without secrets), demo in eight languages down to 320 px, console without unexpected errors. Missing font binding on `#log-refresh` (`zh`/`ja`) found, fixed and rechecked.
+- Open: No model calls, no real SSH password login in the browser; Firefox, Safari and real mobile devices unchecked. No push, tag or deployment; running service and `~/.local/bin/lildashboard` untouched.
 
 ## 2027-01-01 – v1.8.4 agy in LilChat (Codex)
 
-- Antigravity CLI 1.6.7 über `agy acp` neben OpenCode, Codex und Claude Code. `agy models` liefert die Modelle und Denkstufen für die vorhandene Auswahl. Logo, Modell und Denkstufe folgen der Session. Die Verbrauchsanzeige verwendet weiter die gemeldeten Kontingente von `agy usage`.
-- Eigener Ordner je Arbeitsverzeichnis mit Verweis auf die vorhandene Anmeldung. Nur die in LilChat angelegten Sessions lassen sich öffnen, fortsetzen, verzweigen und löschen. Titel, Anheften und Archiv bleiben lokal. `-agy off` gilt auch für LilChat.
-- Strikte Freigaben auch für Lesezugriffe. Vor jeder Nachricht werden Modus, Modell, Denkstufe und private Regeln geprüft. Einmalige Freigaben im Browser, YOLO standardmäßig aus und auf eine Nachricht begrenzt. Keine Slash-Befehle, keine dauerhaften Freigaben. Eigene Hooks, Plugins oder MCP-Konfiguration im Projekt sperren agy.
-- Alle acht Sprachen und Offline-Demo ergänzt. Headless-Chrome bei 390, 834 und 1440 px in Hell und Dunkel ohne Konsolenfehler. Demo zusätzlich bei 320 px und in allen Sprachen ohne Netzzugriff oder gespeicherte Einstellungen.
-- Geprüft: gofmt, go vet, go test, go test -race, go build. Gleichzeitigen Zugriff auf den Werkzeugstatus im ersten Race-Test behoben. Alle 23 Kombinationen von `agy models` per ACP bestätigt. Mit `gemini-helium-low` einen Befehl abgelehnt, eine Testdatei zum Lesen freigegeben, Streaming, Verlauf, Verzweigung und Mehrfachlöschen geprüft. Eigene Testsessions gelöscht, globale agy-Einstellungen unverändert.
-- Offen: Abbruch und YOLO mit nachgestellter CLI geprüft. Firefox, Safari und echte Mobilgeräte ungeprüft. Kein Push, Tag oder Deployment.
+- Antigravity CLI 1.6.7 via `agy acp` alongside OpenCode, Codex and Claude Code. `agy models` provides the models and thinking levels for the existing selection. Logo, model and thinking level follow the session. The usage display continues to use the reported quotas from `agy usage`.
+- Own folder per working directory with a reference to the existing login. Only sessions created in LilChat can be opened, continued, branched and deleted. Title, pinning and archive remain local. `-agy off` also applies to LilChat.
+- Strict approvals even for read access. Before each message, mode, model, thinking level and private rules are checked. One-time approvals in the browser, YOLO off by default and limited to one message. No slash commands, no permanent approvals. Own hooks, plugins or MCP configuration in the project block agy.
+- All eight languages and offline demo added. Headless Chrome at 390, 834 and 1440 px in light and dark without console errors. Demo additionally at 320 px and in all languages without network access or saved settings.
+- Checked: gofmt, go vet, go test, go test -race, go build. Concurrent access to the tool status in the first race test fixed. All 23 combinations of `agy models` confirmed via ACP. With `gemini-helium-low` one command denied, one test file approved for reading, streaming, history, branching and multi-delete checked. Own test sessions deleted, global agy settings unchanged.
+- Open: abort and YOLO checked with a simulated CLI. Firefox, Safari and real mobile devices unchecked. No push, tag or deployment.
 
-## 2027-01-01 – v1.8.5 LilChat mit kostenlosen Modellen geprüft (Claude)
+## 2027-01-01 – v1.8.5 LilChat checked with free models (Claude)
 
-- „chat: closed after an OpenCode error“ um 15:08 Uhr unter v1.8.2 kam von einer Websuche. OpenCode 1.19.5 kann die Liste offener Freigaben nicht ausgeben, sobald ein Werkzeug eine Angabe weglässt. Auch `glob`, `grep` und `webfetch` beendeten so den Chat. LilChat nimmt Freigaben jetzt aus dem Ereignis selbst und zeigt den ganzen Befehl und bei Dateien die Änderung. Das Log nennt künftig den gescheiterten Aufruf.
-- Weitere Abbrüche behoben: ungewöhnliche Angaben eines Modells, gelesene PDFs ab etwa 6 MB und fast eine Minute Stillstand nach dem ersten Start in einem neuen Ordner. Die npm-Installation von OpenCode, die ihn auslöste, entfällt dort.
-- Freigaben abgesichert: `~/.opencode/opencode.json` konnte sie abschalten, und Befehle ohne Programm wie `> datei` liefen ohne Rückfrage. LilChat liest diesen Ordner nicht mehr, prüft die wirksamen Regeln beim Start und lässt die Shell nur freigegebene Befehle ausführen. YOLO erlaubt keine Dateiänderungen abgebrochener Aufträge mehr.
-- Verständliche Hinweise in acht Sprachen für Limit, Störung, entferntes Modell, Guthaben, Zugang, Datenschutzeinstellung, Inhaltsfilter, zu langen Chat, fehlende Werkzeuge und leere Antwort. Beim Warten steht die Uhrzeit des nächsten Versuchs. Die Texte der Anbieter bleiben auf dem Server.
-- Die Modellliste ist beim Öffnen aktuell und stellt nur kostenlose Modelle nach oben. Ein neuer Chat öffnet nicht mehr die alte Session, Verzweigungen behalten ihr Modell, Suchtreffer bleiben sichtbar, und die Ansicht springt am Ende einer Antwort nicht mehr nach unten.
-- Geprüft im Headless-Chrome mit allen 23 angebotenen Modellen, die bei den Anbietern live Preis 0 haben (10 OpenCode Zen, 13 OpenRouter): 19 bestanden Streaming, Erlauben, Ablehnen und Abbrechen, die übrigen vier scheitern beim Anbieter. 46 von 47 Denkstufen antworteten, bei der letzten war das Limit von OpenCode Zen erreicht. Der OpenRouter-Verbrauch blieb unverändert. Fehlerfälle zusätzlich mit nachgestelltem Anbieter, Demo in acht Sprachen ab 320 px, 390, 834 und 1440 px in Hell und Dunkel, Konsole fehlerfrei. gofmt, go vet, go test, go test -race und go build bestanden. Alle Testsitzungen gelöscht.
-- Offen: Firefox, Safari und echte Mobilgeräte. Codex, Claude und agy nur mit nachgestellten CLIs geprüft. Kein Push, Tag oder Deployment.
+- "chat: closed after an OpenCode error" at 15:08 under v1.8.2 came from a web search. OpenCode 1.19.5 cannot output the list of open approvals as soon as a tool omits a field. `glob`, `grep` and `webfetch` also ended the chat this way. LilChat now takes approvals from the event itself and shows the full command and, for files, the change. The log will in future name the failed call.
+- Further aborts fixed: unusual fields from a model, PDFs read from about 6 MB, and almost a minute of standstill after the first start in a new folder. The npm installation of OpenCode that triggered it is dropped there.
+- Approvals secured: `~/.opencode/opencode.json` could disable them, and commands without a program such as `> file` ran without a prompt. LilChat no longer reads this folder, checks the effective rules at startup and lets the shell run only approved commands. YOLO no longer allows file changes from aborted jobs.
+- Understandable notices in eight languages for limit, outage, removed model, credit, access, privacy setting, content filter, chat too long, missing tools and empty response. While waiting, the time of the next attempt is shown. The providers' texts stay on the server.
+- The model list is up to date on opening and only puts free models at the top. A new chat no longer opens the old session, branches keep their model, search hits remain visible, and the view no longer jumps down at the end of a response.
+- Checked in headless Chrome with all 23 offered models that have a live price of 0 at the providers (10 OpenCode Zen, 13 OpenRouter): 19 passed streaming, allow, deny and abort, the other four fail at the provider. 46 of 47 thinking levels answered, for the last one the OpenCode Zen limit was reached. OpenRouter usage remained unchanged. Error cases additionally with a simulated provider, demo in eight languages from 320 px, 390, 834 and 1440 px in light and dark, console error-free. gofmt, go vet, go test, go test -race and go build passed. All test sessions deleted.
+- Open: Firefox, Safari and real mobile devices. Codex, Claude and agy only checked with simulated CLIs. No push, tag or deployment.
 
-## 2027-01-01 – v1.8.6 Firmware-Prüfung der Laufwerke entfernt (Claude)
+## 2027-01-01 – v1.8.6 Firmware check of the drives removed (Claude)
 
-- Auf Wunsch des Nutzers entfallen Prüfung, Update-Hinweise, Zeitplan, LVFS-Download mit Cache und Signaturprüfung, die Routen `/api/firmware*`, Demo, Texte, Tests und die Abhängigkeit `klauspost/compress`. Die installierte Firmwareversion steht weiter bei jedem Laufwerk.
-- Bestehende Installationen: `-firmware` wird angenommen und ignoriert. Die alten Schlüssel in `settings.json` bleiben unverändert stehen und werden nicht mehr geprüft. Alte Protokolleinträge zum Zeitplan werden nicht mehr angezeigt, die Datei bleibt. Der Cache `lvfs.json` wird nicht gelöscht.
-- LilChat und Web-Terminal nutzten drei Texte der Firmwarekarte mit („Speichern“, „Aus“, Demo-Hinweis). Sie haben jetzt eigene Schlüssel. Am Handy hat „Darstellung“ den Abstand zum Seitentitel zurück.
-- Geprüft: gofmt, go vet, go test, go test -race, go build (Go 1.27.5). Umstieg von v1.8.5 mit gespeichertem Zeitplan und `-firmware off`. Headless-Chrome auf freiem Port mit isoliertem `HOME` bei 390, 834 und 1440 px in Hell und Dunkel, Demo in acht Sprachen ab 320 px, Konsole ohne Meldungen. Dashboard, System, Prozesse, KI-Verbrauch und LilChat der Demo pixelgleich mit v1.8.5.
-- Offen: Firefox, Safari und echte Mobilgeräte. Kein Push, Tag oder Deployment.
+- At the user's request the check, update notices, schedule, LVFS download with cache and signature verification, the routes `/api/firmware*`, demo, texts, tests and the dependency `klauspost/compress` are dropped. The installed firmware version is still shown for each drive.
+- Existing installations: `-firmware` is accepted and ignored. The old keys in `settings.json` remain unchanged and are no longer evaluated. Old log entries about the schedule are no longer displayed, the file remains. The cache `lvfs.json` is not deleted.
+- LilChat and web terminal shared three texts of the firmware card ("Save", "Off", demo notice). They now have their own keys. On the phone "Appearance" has its spacing to the page title back.
+- Checked: gofmt, go vet, go test, go test -race, go build (Go 1.27.5). Upgrade from v1.8.5 with saved schedule and `-firmware off`. Headless Chrome on a free port with isolated `HOME` at 390, 834 and 1440 px in light and dark, demo in eight languages from 320 px, console without messages. Dashboard, System, Processes, AI usage and LilChat of the demo pixel-identical with v1.8.5.
+- Open: Firefox, Safari and real mobile devices. No push, tag or deployment.
 
-## 2027-01-01 – v1.8.7 OpenCode-Icon im Dot-Stil (Codex)
+## 2027-01-01 – v1.8.7 OpenCode icon in dot style (Codex)
 
-- Das eigene Inline-SVG aus `brand/opencode.svg` ersetzt das bisherige Schriftzeichen in LilChat und der Offline-Demo. Der Chatkopf zeigt 8 × 10 Punkte mit zweireihigem Rahmen. In der Modellwahl, der Anbieterübersicht und den Sitzungen bei 18 bis 22 px sind es 4 × 5 Punkte. Beide Raster folgen dem hellen und dunklen Farbschema.
-- Punktpositionen, Radien und Farbflächen mit dem abgenommenen Entwurf verglichen. Die fünf anderen Anbieter-SVGs sind bytegleich mit v1.8.6. Keine Fremdgrafik übernommen, keine Änderung der Lizenzangaben erforderlich.
-- Geprüft mit Go 1.27.5 und Headless-Chrome bei 390, 834 und 1440 px in Hell und Dunkel. gofmt, go vet, go test, go test -race und go build bestanden. Angemeldeter Chat mit nachgestelltem OpenCode auf freiem Loopback-Port und isoliertem `HOME` sowie Offline-Demo ohne Konsolenfehler oder Warnungen.
-- Offen bleiben Firefox, Safari und echte Mobilgeräte. Keine externen Modellaufrufe, kein Push, Tag oder Deployment.
+- The custom inline SVG from `brand/opencode.svg` replaces the previous font character in LilChat and the offline demo. The chat header shows 8 × 10 dots with a two-row frame. In the model selection, provider overview and sessions at 18 to 22 px it is 4 × 5 dots. Both grids follow the light and dark colour scheme.
+- Dot positions, radii and colour areas compared with the approved draft. The five other provider SVGs are byte-identical with v1.8.6. No third-party graphic adopted, no change to the licence information required.
+- Checked with Go 1.27.5 and headless Chrome at 390, 834 and 1440 px in light and dark. gofmt, go vet, go test, go test -race and go build passed. Logged-in chat with simulated OpenCode on a free loopback port and isolated `HOME` as well as offline demo without console errors or warnings.
+- Still open: Firefox, Safari and real mobile devices. No external model calls, no push, tag or deployment.
 
-## 2027-01-01 – v1.8.8 Kompakte README und Dokumentation in docs/ (Claude)
+## 2027-01-01 – v1.8.8 Compact README and documentation in docs/ (Claude)
 
-- README von 2833 auf 421 Wörter gekürzt: Kurzbeschreibung, ein Screenshot (hell und dunkel), Funktionen, Installation, Sicherheitshinweis, Links, Lizenz. Die Details stehen auf Englisch in `docs/`: Installation, Dashboard, Web-Terminal, LilChat, Sicherheit, Optionen und Entwicklung mit einem Index. Sieben Screenshots aus der Demo in `docs/images/`.
-- Aussagen gegen Code und `-h` geprüft und berichtigt: Das Protokoll erfasst Einstellungen auch ohne `-chat` und `-terminal` und nennt die IP-Adresse. Gemeinsame Einstellungen, Terminal und LilChat brauchen die IP-Adresse oder `-terminal-host`. Neu beschrieben sind `WorkingDirectory` und `PATH` für LilChat als Dienst, Umgebungsvariablen, Dateien, ausgehende Verbindungen und Deinstallation. Der entfernte Firmware-Check steht nur noch als Hinweis zum Update da.
-- Geprüft: gofmt, go vet, go test, go build (Go 1.27.5). Alle relativen Links, Anker, Bilder und externen Adressen erreichbar, Optionsliste deckungsgleich mit `-h`. Zugriffsregeln mit einem Testserver und isoliertem `HOME` geprüft, Codex-Freigaben mit Codex 0.180.0 gegen ein lokales Testmodell. Im Programm änderte sich nur die Versionsnummer.
-- Offen: Darstellung auf GitHub erst nach dem Push sichtbar. Kein Push, Tag oder Deployment.
+- README cut from 2833 to 421 words: short description, one screenshot (light and dark), features, installation, security note, links, licence. The details are in English in `docs/`: installation, dashboard, web terminal, LilChat, security, options and development with an index. Seven screenshots from the demo in `docs/images/`.
+- Statements checked against code and `-h` and corrected: the log records settings also without `-chat` and `-terminal` and names the IP address. Shared settings, terminal and LilChat require the IP address or `-terminal-host`. Newly described are `WorkingDirectory` and `PATH` for LilChat as a service, environment variables, files, outgoing connections and uninstallation. The removed firmware check remains only as a note on the update.
+- Checked: gofmt, go vet, go test, go build (Go 1.27.5). All relative links, anchors, images and external addresses reachable, options list consistent with `-h`. Access rules checked with a test server and isolated `HOME`, Codex approvals with Codex 0.180.0 against a local test model. In the program only the version number changed.
+- Open: rendering on GitHub only visible after the push. No push, tag or deployment.
 
-## 2027-01-01 – v1.8.9 Mehrere Geräte gleichzeitig für LilChat und Terminal (Claude)
+## 2027-01-01 – v1.8.9 Multiple devices at the same time for LilChat and terminal (Claude)
 
-- Ursachen bis v1.8.8: LilChat nahm genau eine Verbindung an, und solange ein Chat offen war, gab es keinen Einmalcode für ein zweites Gerät. Eine SSH-Sitzung gehörte dem Token des Browsers, der sie gestartet hatte, und zeigte sich in genau einem Fenster. Eine reine Terminal-Anmeldung endete mit der letzten SSH-Sitzung oder dem Dienst, und ab 32 Einträgen fiel still das älteste Gerät heraus.
-- Jeder Browser meldet sich selbst an und hat ein eigenes Token, von dem nur der Hash gespeichert wird (`0600`). Bis zu zehn Geräte, ein neues verdrängt keines. Anmelden und Abmelden betreffen nur das eigene. Alle Anmeldungen überstehen einen Neustart bis zur Sitzungsdauer. Neue Karte „Angemeldete Geräte“ in den Einstellungen mit Fernabmeldung und Code für ein weiteres Gerät.
-- LilChat: Alle Geräte teilen sich dieselben Agenten. Wer einen Chat mitten in der Antwort öffnet, bekommt den bisherigen Stand und den Rest live. Je Chat läuft ein Auftrag, insgesamt bis zu vier gleichzeitig. Von mehreren Antworten auf eine Rückfrage gilt genau die erste. Neuladen bricht keinen Auftrag mehr ab, 30 Sekunden ohne Browser schon. Meldet sich ein Gerät ab, arbeitet sein Auftrag weiter, solange ein anderes angemeldet ist.
-- Terminal: Eine Sitzung ist auf mehreren Geräten zugleich offen, alle sehen dieselbe Ausgabe und dürfen tippen. Das zuletzt benutzte Gerät bestimmt die Größe, die anderen zeigen dasselbe Raster verkleinert. Ein hängendes Gerät bremst die anderen nicht. Sitzungen laufen weiter, solange ein Gerät desselben Linux-Benutzers angemeldet ist.
-- Sicherheit: Als Anmeldung am Terminal zählt erst das von SSH angenommene Passwort, erkennbar am `LocalCommand` des eigenen `ssh`-Prozesses. Vorher sieht ein Gerät nur seine Passwortabfrage und kann anders als bisher weder das Protokoll lesen noch die Dauer ändern. Fremde Passwortabfragen und Sitzungen anderer Linux-Benutzer bleiben unsichtbar, und eine Konsolen-Anmeldung gilt nur für den SSH-Server, der das Passwort geprüft hat. Das Token wechselt bei jedem Zuwachs an Rechten. Solange Agenten laufen, liegt weiterhin kein Code auf der Festplatte, der Code für ein weiteres Gerät steht nur im Arbeitsspeicher (einmalig, zehn Minuten).
-- Dashboard: Die KI-Nutzung zeigt je Anbieter den Wochenwert, bei OpenRouter den Betrag der Woche. Ohne Wochenwert steht der vorhandene Wert unter seinem Namen mit dem Zusatz „kein Wochenwert“.
-- Ein unabhängiges Review vor dem Commit fand sieben Fehler, alle behoben und mit Tests abgesichert. Die zwei schwersten: Mit einem untergeschobenen Cookie hätte sich ein fremdes Terminal von selbst mit der Passwortabfrage eines Angreifers verbunden, und ohne Anmeldung ließ sich der Arbeitsspeicher füllen. Auch eine alte Codex-Rückfrage kann nach einem Neustart der Agenten keinen neuen Befehl mehr erlauben.
-- Nicht neustartfest: Laufende SSH-Verbindungen und Aufträge der Agenten enden mit dem Dienst, weil sie ihm gehören. Die Geräte bleiben angemeldet, Chats samt Verlauf erhalten. Reine Terminal-Anmeldungen aus v1.8.8 gelten nicht weiter, ihr Passwort wurde nie geprüft.
-- Geprüft: gofmt, go vet, go test, go test -race, go build (Go 1.27.5). Headless-Chrome auf freiem Port mit isoliertem `HOME` und zwei bis drei getrennten Profilen gleichzeitig: LilChat mit echtem OpenCode und nachgestelltem Anbieter, Terminal mit echter SSH-Passwortanmeldung an einem Testserver im Container, dazu Token-Wechsel, Fernabmeldung, Dienst-Neustart, HTTPS, nur LilChat, nur Terminal und der Umstieg von v1.8.8 und zurück. Codex, Claude und agy mit günstigen Modellen in je zwei Chats gleichzeitig, Testsitzungen gelöscht. 390, 834 und 1440 px in Hell und Dunkel, Demo in acht Sprachen und 14 Breiten ab 320 px, Konsole fehlerfrei. Unveränderte Ansichten der Demo pixelgleich mit v1.8.8.
-- Offen: Firefox, Safari und echte Mobilgeräte. Sehr selten kann eine verspätete Statusantwort beim Anmelden das neue Cookie überschreiben, dann ist eine zweite Anmeldung nötig. Kein Push, Tag oder Deployment.
+- Causes up to v1.8.8: LilChat accepted exactly one connection, and as long as a chat was open there was no one-time code for a second device. An SSH session belonged to the token of the browser that had started it and appeared in exactly one window. A terminal-only login ended with the last SSH session or the service, and from 32 entries the oldest device silently dropped out.
+- Each browser logs in on its own and has its own token, of which only the hash is stored (`0600`). Up to ten devices, a new one displaces none. Logging in and out affect only one's own. All logins survive a restart up to the session duration. New card "Logged-in devices" in the settings with remote logout and code for another device.
+- LilChat: all devices share the same agents. Whoever opens a chat in the middle of a response gets the state so far and the rest live. One job runs per chat, up to four at once overall. Of several answers to a follow-up question exactly the first counts. Reloading no longer aborts a job, 30 seconds without a browser does. If a device logs out, its job keeps working as long as another one is logged in.
+- Terminal: a session is open on several devices at once, all see the same output and may type. The most recently used device determines the size, the others show the same grid scaled down. A hanging device does not slow down the others. Sessions keep running as long as a device of the same Linux user is logged in.
+- Security: only the password accepted by SSH counts as a login to the terminal, recognisable by the `LocalCommand` of the own `ssh` process. Before that, a device only sees its own password prompt and, unlike before, can neither read the log nor change the duration. Other people's password prompts and sessions of other Linux users remain invisible, and a console login only applies to the SSH server that verified the password. The token changes with every increase in privileges. While agents are running, still no code lies on the disk; the code for another device exists only in memory (single-use, ten minutes).
+- Dashboard: AI usage shows the weekly value per provider, for OpenRouter the amount for the week. Without a weekly value the existing value is shown under its name with the note "no weekly value".
+- An independent review before the commit found seven bugs, all fixed and secured with tests. The two most serious: with a planted cookie a foreign terminal would have connected itself to an attacker's password prompt, and without login the memory could be filled. Also an old Codex follow-up question can no longer allow a new command after an agent restart.
+- Not restart-proof: running SSH connections and agent jobs end with the service, because they belong to it. The devices stay logged in, chats including history are preserved. Terminal-only logins from v1.8.8 no longer apply, their password was never verified.
+- Checked: gofmt, go vet, go test, go test -race, go build (Go 1.27.5). Headless Chrome on a free port with isolated `HOME` and two to three separate profiles at once: LilChat with real OpenCode and simulated provider, terminal with real SSH password login to a test server in a container, plus token change, remote logout, service restart, HTTPS, LilChat only, terminal only and the upgrade from v1.8.8 and back. Codex, Claude and agy with inexpensive models in two chats each at once, test sessions deleted. 390, 834 and 1440 px in light and dark, demo in eight languages and 14 widths from 320 px, console error-free. Unchanged views of the demo pixel-identical with v1.8.8.
+- Open: Firefox, Safari and real mobile devices. Very rarely a delayed status response during login can overwrite the new cookie, in which case a second login is needed. No push, tag or deployment.
