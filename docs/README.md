@@ -6,7 +6,7 @@
 
 - [Installation](installation.md): build, run as a service, update, HTTPS, your own services
 - [Options](options.md): start options, environment variables, files on the server
-- [Security and privacy](security.md): who can see and do what
+- [Security and privacy](security.md): who can see and do what, signed-in devices
 
 **Use**
 

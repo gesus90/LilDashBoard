@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
@@ -10,12 +11,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -28,11 +31,9 @@ import (
 )
 
 const (
-	terminalBufferCap = 512 << 10 // begrenzter Ausgabepuffer je SSH-Sitzung (nur im RAM)
-	terminalChunkCap  = 16 << 10
-	terminalQueueCap  = 16
-	terminalIDBytes   = 16
-	terminalIDPath    = "/api/terminal/sessions/"
+	terminalIDBytes    = 16
+	terminalIDPath     = "/api/terminal/sessions/"
+	terminalSessionCap = 10 // SSH-Sitzungen insgesamt, je angemeldetem Gerät eine
 )
 
 var (
@@ -90,7 +91,7 @@ func newTerminal(port int, publicKey, host string, auth *authStore) (*terminalSe
 		os.Remove(file.Name())
 		return nil, err
 	}
-	s := &terminalServer{host: host, knownHosts: file.Name(), auth: auth}
+	s := &terminalServer{host: host, knownHosts: file.Name(), auth: auth, watch: 100 * time.Millisecond}
 	s.command = func(user string) *exec.Cmd {
 		// Insbesondere keine ~/.ssh/config, Agenten, Escape-Kommandos, lokalen
 		// Weiterleitungen oder Umgebungsvariablen des Dashboard-Dienstes.
@@ -102,21 +103,38 @@ func newTerminal(port int, publicKey, host string, auth *authStore) (*terminalSe
 			"-o", "PreferredAuthentications=password", "-o", "KbdInteractiveAuthentication=no",
 			"-o", "PasswordAuthentication=yes", "-o", "NumberOfPasswordPrompts=1",
 			"-o", "SendEnv=LANG", "-o", "ConnectTimeout=10",
+			// Startet erst nach erfolgreicher Anmeldung, siehe loginChild. Ohne Dashboard ginge es nach 5 s weiter.
+			"-o", "PermitLocalCommand=yes", "-o", "LocalCommand=exec sleep 5",
 			"-p", strconv.Itoa(port), "-l", user, "127.0.0.1")
 		cmd.Dir = "/"
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "TERM=xterm-256color", "LANG=C.UTF-8", "SSH_ASKPASS_REQUIRE=never"}
 		return cmd
 	}
 	if auth != nil {
-		auth.addRevokeHook(s.revokeSessions)
+		auth.bindHost(string(fields[1]))
+		auth.addRevokeHook(s.recheck)
 	}
 	return s, nil
+}
+
+// systemKeys sind die öffentlichen Hostschlüssel dieses Rechners. Nur sein eigener SSH-Server weist
+// das Dienstkonto aus. In einem Container kann ein gleichnamiger Benutzer jemand anderes sein,
+// LilChat und Konsole haben dann nichts miteinander zu tun.
+var systemKeys = "/etc/ssh/ssh_host_*_key.pub"
+
+func ownHostKey(key string) bool {
+	files, _ := filepath.Glob(systemKeys)
+	return slices.ContainsFunc(files, func(file string) bool {
+		f := strings.Fields(readString(file))
+		return len(f) > 1 && f[1] == key
+	})
 }
 
 type terminalServer struct {
 	host, knownHosts string
 	auth             *authStore
-	bufCap           int // 0 = terminalBufferCap
+	bufCap           int           // 0 = terminalBufferCap
+	watch            time.Duration // so oft wird auf die SSH-Anmeldung geprüft, 0 = nie
 	command          func(string) *exec.Cmd
 
 	mu       sync.Mutex
@@ -137,215 +155,12 @@ type terminalSessionInfo struct {
 	Created  int64  `json:"created"`
 	LastUsed int64  `json:"lastUsed"`
 	Attached bool   `json:"attached"`
+	Clients  int    `json:"clients"` // verbundene Browser
+	Device   string `json:"device"`  // dort gestartet, leer = unbekannt
+	Own      bool   `json:"own"`     // auf diesem Gerät gestartet
+	Waiting  bool   `json:"waiting"` // SSH fragt noch nach dem Passwort
 	Cols     uint16 `json:"cols"`
 	Rows     uint16 `json:"rows"`
-}
-
-// ringBuffer hält höchstens cap Bytes der jüngsten PTY-Ausgabe im Arbeitsspeicher.
-type ringBuffer struct {
-	buf  []byte
-	head int
-	full bool
-}
-
-func newRingBuffer(size int) ringBuffer {
-	return ringBuffer{buf: make([]byte, size)}
-}
-
-func (r *ringBuffer) write(p []byte) {
-	n := len(r.buf)
-	if n == 0 || len(p) == 0 {
-		return
-	}
-	if len(p) >= n {
-		copy(r.buf, p[len(p)-n:])
-		r.head = 0
-		r.full = true
-		return
-	}
-	end := r.head + len(p)
-	if end <= n {
-		copy(r.buf[r.head:], p)
-		if end == n {
-			r.head = 0
-			r.full = true
-		} else {
-			r.head = end
-		}
-		return
-	}
-	first := n - r.head
-	copy(r.buf[r.head:], p[:first])
-	copy(r.buf, p[first:])
-	r.head = end - n
-	r.full = true
-}
-
-func (r *ringBuffer) bytes() []byte {
-	if !r.full {
-		return slices.Clone(r.buf[:r.head])
-	}
-	out := make([]byte, len(r.buf))
-	n := copy(out, r.buf[r.head:])
-	copy(out[n:], r.buf[:r.head])
-	skip := 0
-	for skip < 3 && skip < len(out) && out[skip]&0xC0 == 0x80 {
-		skip++
-	}
-	return out[skip:]
-}
-
-// ptySession hält den SSH-Prozess unabhängig von einer WebSocket-Verbindung.
-// Passwörter werden niemals gespeichert oder durchsucht.
-type ptySession struct {
-	id        string
-	ownerHash string
-	user      string
-	peerIP    netip.Addr
-	created   time.Time
-	cmd       *exec.Cmd
-	pt        *os.File
-	done      chan struct{}
-
-	mu         sync.Mutex // Sperrreihenfolge: terminalServer.mu -> ptySession.mu -> terminalClient.mu
-	cols       uint16
-	rows       uint16
-	lastUsed   time.Time
-	ring       ringBuffer
-	attached   *terminalClient
-	exited     bool
-	exitCode   int
-	killed     bool
-	killReason string
-}
-
-func (ps *ptySession) info() terminalSessionInfo {
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-	return terminalSessionInfo{
-		ID:       ps.id,
-		User:     ps.user,
-		Created:  ps.created.UnixMilli(),
-		LastUsed: ps.lastUsed.UnixMilli(),
-		Attached: ps.attached != nil,
-		Cols:     ps.cols,
-		Rows:     ps.rows,
-	}
-}
-
-func (ps *ptySession) touch(now time.Time, cols, rows uint16) {
-	ps.mu.Lock()
-	ps.lastUsed = now
-	if cols > 0 && rows > 0 {
-		ps.cols, ps.rows = cols, rows
-	}
-	ps.mu.Unlock()
-}
-
-func (ps *ptySession) kill(code int, reason string) {
-	ps.mu.Lock()
-	ps.killed = true
-	if ps.killReason == "" {
-		ps.killReason = reason
-	}
-	c := ps.attached
-	ps.attached = nil
-	ps.mu.Unlock()
-	if c != nil {
-		c.close(code)
-	}
-	if ps.cmd.Process != nil {
-		_ = ps.cmd.Process.Kill()
-	}
-	_ = ps.pt.Close()
-}
-
-type terminalClient struct {
-	ws      *websocket.Conn
-	replay  []byte
-	pending chan struct{}
-	done    chan struct{}
-	once    sync.Once
-
-	mu        sync.Mutex
-	cond      *sync.Cond
-	queue     [][]byte
-	closed    bool
-	closeCode int
-}
-
-func newTerminalClient(ws *websocket.Conn, replay []byte) *terminalClient {
-	c := &terminalClient{
-		ws:      ws,
-		replay:  replay,
-		pending: make(chan struct{}, terminalQueueCap),
-		done:    make(chan struct{}),
-	}
-	c.cond = sync.NewCond(&c.mu)
-	return c
-}
-
-func (c *terminalClient) close(code int) {
-	c.once.Do(func() {
-		c.mu.Lock()
-		c.closed = true
-		c.closeCode = code
-		c.queue = nil
-		c.mu.Unlock()
-		close(c.done)
-		c.cond.Broadcast()
-		finishTerminal(c.ws, code)
-		_ = c.ws.Close()
-	})
-}
-
-func (c *terminalClient) enqueue(chunk []byte) {
-	c.mu.Lock()
-	for len(c.queue) >= terminalQueueCap && !c.closed {
-		c.cond.Wait()
-	}
-	if c.closed {
-		c.mu.Unlock()
-		return
-	}
-	c.queue = append(c.queue, chunk)
-	c.mu.Unlock()
-	c.cond.Signal()
-}
-
-func (c *terminalClient) nextChunk() ([]byte, bool) {
-	c.mu.Lock()
-	for len(c.queue) == 0 && !c.closed {
-		c.cond.Wait()
-	}
-	if c.closed {
-		c.mu.Unlock()
-		return nil, false
-	}
-	chunk := c.queue[0]
-	c.queue[0] = nil
-	c.queue = c.queue[1:]
-	c.mu.Unlock()
-	c.cond.Signal()
-	return chunk, true
-}
-
-func (c *terminalClient) writeChunk(chunk []byte) bool {
-	for len(chunk) > 0 {
-		n := min(len(chunk), terminalChunkCap)
-		select {
-		case c.pending <- struct{}{}:
-		case <-c.done:
-			return false
-		}
-		c.ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		if c.ws.WriteMessage(websocket.BinaryMessage, chunk[:n]) != nil {
-			c.close(websocket.CloseGoingAway)
-			return false
-		}
-		chunk = chunk[n:]
-	}
-	return true
 }
 
 // Nur der unmittelbare TCP-Partner zählt. Proxy-Hinweise sperren den Zugang
@@ -449,18 +264,22 @@ func (s *terminalServer) allowAttempt(ip netip.Addr, now time.Time) bool {
 	return true
 }
 
-// admitSession reserviert einen Platz für eine neue SSH-Sitzung (auch getrennte
-// Sitzungen zählen mit: höchstens 2 je IP und 4 insgesamt, 5 Starts je IP / 30 insgesamt in 5 min).
+// admitSession reserviert einen Platz für eine neue SSH-Sitzung. Passwortabfragen kann jeder im
+// privaten Netz öffnen, davon gibt es höchstens 2 je IP und 4 insgesamt, dazu 5 Starts je IP und
+// 30 insgesamt in 5 min. Sitzungen nach dem richtigen Passwort zählen nur für terminalSessionCap,
+// auch getrennte.
 func (s *terminalServer) admitSession(id string, ip netip.Addr, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.stopped || len(s.sessions) >= 4 {
+	if s.stopped || len(s.sessions) >= terminalSessionCap {
 		return false
 	}
-	var count, attempts int
+	var open, here, attempts int
 	for _, ps := range s.sessions {
-		if ps.peerIP == ip {
-			count++
+		if ps.waiting() {
+			if open++; ps.peerIP == ip {
+				here++
+			}
 		}
 	}
 	s.attempts = slices.DeleteFunc(s.attempts, func(a terminalAttempt) bool {
@@ -471,14 +290,16 @@ func (s *terminalServer) admitSession(id string, ip netip.Addr, now time.Time) b
 			attempts++
 		}
 	}
-	if count >= 2 || attempts >= 5 || len(s.attempts) >= 30 {
+	if here >= 2 || open >= 4 || attempts >= 5 || len(s.attempts) >= 30 {
 		return false
 	}
 	if s.sessions == nil {
 		s.sessions = make(map[string]*ptySession)
 	}
 	s.attempts = append(s.attempts, terminalAttempt{ip, now})
-	s.sessions[id] = &ptySession{id: id, peerIP: ip}
+	ps := newPTYSession(id)
+	ps.peerIP = ip
+	s.sessions[id] = ps
 	return true
 }
 
@@ -488,89 +309,91 @@ func (s *terminalServer) dropReservation(id string) {
 	s.mu.Unlock()
 }
 
-func (s *terminalServer) countByOwner(ownerHash string) int {
+func (s *terminalServer) countByOwner(device string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := 0
 	for _, ps := range s.sessions {
-		if ps.ownerHash == ownerHash {
+		if ps.owner == device {
 			n++
 		}
 	}
 	return n
 }
 
-func (s *terminalServer) migrateOwner(oldHash, newHash string) {
-	if oldHash == "" || newHash == "" || oldHash == newHash {
-		return
-	}
-	s.mu.Lock()
-	for _, ps := range s.sessions {
-		if ps.ownerHash == oldHash {
-			ps.ownerHash = newHash
-		}
-	}
-	s.mu.Unlock()
+// visible: Eine Sitzung sieht jedes Gerät, das für denselben Linux-Benutzer angemeldet ist. Bis
+// zum richtigen Passwort genügt, dass dieses Gerät sie gestartet hat.
+func (s *terminalServer) visible(ps *ptySession, rec sessionRecord) bool {
+	own, shared := ps.access()
+	return own && rec.ID != "" && ps.owner == rec.ID || shared && s.auth.may(rec, ps.user)
 }
 
-func (s *terminalServer) revokeSessions(hashes []string, code int) {
-	var victims []*ptySession
+func (s *terminalServer) running() (list []*ptySession) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, ps := range s.sessions {
-		if ps.cmd == nil {
-			continue
+		if ps.cmd != nil {
+			list = append(list, ps)
 		}
-		for _, h := range hashes {
-			if ps.ownerHash == h {
-				victims = append(victims, ps)
-				break
+	}
+	return list
+}
+
+func (s *terminalServer) find(id string, rec sessionRecord) *ptySession {
+	s.mu.Lock()
+	ps := s.sessions[id]
+	s.mu.Unlock()
+	if ps == nil || ps.cmd == nil || !s.visible(ps, rec) {
+		return nil
+	}
+	return ps
+}
+
+// recheck folgt jeder Änderung an den Anmeldungen ids. Es trennt Browser, die eine Sitzung nicht
+// mehr sehen dürfen, und beendet Sitzungen, die danach kein Gerät mehr erreicht. Auf den
+// anderen Geräten läuft alles weiter.
+func (s *terminalServer) recheck(ids []string, code int) {
+	for _, ps := range s.running() {
+		ps.mu.Lock()
+		clients := slices.Clone(ps.clients)
+		ps.mu.Unlock()
+		for _, c := range clients {
+			if !slices.Contains(ids, c.device) {
+				continue
+			}
+			if rec, _, ok := s.auth.get(c.device); !ok || code == closeRenewed || !s.visible(ps, rec) {
+				ps.drop(c, code)
 			}
 		}
+		if code != closeRenewed && !s.reachable(ps) {
+			reason := "logout"
+			if code == closeExpired {
+				reason = "expired"
+			}
+			ps.kill(code, reason)
+		}
 	}
-	s.mu.Unlock()
-	reason := "shutdown"
-	switch code {
-	case 4001:
-		reason = "expired"
-	case 1000:
-		reason = "logout"
-	}
-	for _, ps := range victims {
-		ps.kill(code, reason)
-	}
+}
+
+func (s *terminalServer) reachable(ps *ptySession) bool {
+	s.auth.mu.Lock()
+	list := slices.Clone(s.auth.sessions)
+	s.auth.mu.Unlock()
+	return slices.ContainsFunc(list, func(rec sessionRecord) bool { return s.visible(ps, rec) })
 }
 
 // net/http wartet beim Herunterfahren nicht auf übernommene WebSockets oder PTYs.
 func (s *terminalServer) close() {
 	s.mu.Lock()
 	s.stopped = true
-	var victims []*ptySession
-	for _, ps := range s.sessions {
-		if ps.cmd != nil {
-			victims = append(victims, ps)
-		}
-	}
 	s.mu.Unlock()
-	for _, ps := range victims {
+	for _, ps := range s.running() {
 		ps.kill(websocket.CloseGoingAway, "shutdown")
 	}
 	s.wg.Wait()
 	if s.knownHosts != "" {
 		os.Remove(s.knownHosts)
 	}
-}
-
-type terminalSize struct {
-	Cols uint16 `json:"cols"`
-	Rows uint16 `json:"rows"`
-}
-
-func (size terminalSize) valid() bool {
-	return size.Cols >= 2 && size.Cols <= 1000 && size.Rows >= 1 && size.Rows <= 500
-}
-
-func (size terminalSize) winsize() *pty.Winsize {
-	return &pty.Winsize{Cols: size.Cols, Rows: size.Rows}
 }
 
 func newTerminalID() (string, error) {
@@ -634,44 +457,48 @@ func decodeTerminalStart(body []byte) (user string, size terminalSize, ok bool) 
 	return user, size, true
 }
 
-// handleList liefert nur die laufenden/getrennten SSH-Sitzungen des eigenen Tokens.
+// handleList liefert die SSH-Sitzungen, die dieses Gerät sehen darf. Eine Passwortabfrage, die erst
+// zur Anmeldung führt, meldet sie nur ohne Kennung. Die kennt allein die Seite, die sie gestartet
+// hat. Sonst könnte ein Fremder jemandem sein Cookie unterschieben, dessen Terminal verbände sich
+// von selbst mit der Abfrage des Fremden, und der wäre nach dem Passwort mit angemeldet.
 func (s *terminalServer) handleList(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.checkGet(w, r, "/api/terminal/sessions"); !ok {
 		return
 	}
-	if s.auth == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	rec, _, _, ok := s.login(w, r)
+	if !ok {
 		return
 	}
-	_, rec, _, present, valid := s.auth.lookup(r)
-	if !valid {
-		if present {
-			clearSessionCookie(w, r)
+	list, waiting := make([]terminalSessionInfo, 0), false
+	for _, ps := range s.running() {
+		if !s.visible(ps, rec) {
+			continue
 		}
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	list := make([]terminalSessionInfo, 0)
-	s.mu.Lock()
-	for _, ps := range s.sessions {
-		if ps.cmd != nil && ps.ownerHash == rec.Hash {
-			list = append(list, ps.info())
+		if _, shared := ps.access(); shared {
+			list = append(list, ps.info(rec.ID))
+		} else {
+			waiting = true
 		}
 	}
-	s.mu.Unlock()
 	slices.SortFunc(list, func(a, b terminalSessionInfo) int {
-		if a.Created < b.Created {
-			return -1
-		}
-		if a.Created > b.Created {
-			return 1
-		}
-		return strings.Compare(a.ID, b.ID)
+		return cmp.Or(cmp.Compare(a.Created, b.Created), strings.Compare(a.ID, b.ID))
 	})
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(struct {
 		Sessions []terminalSessionInfo `json:"sessions"`
-	}{Sessions: list})
+		Waiting  bool                  `json:"waiting"` // dazu eine offene Passwortabfrage
+	}{list, waiting})
+}
+
+// login genügt für die eigene Sitzung schon vor der Passworteingabe, siehe visible.
+func (s *terminalServer) login(w http.ResponseWriter, r *http.Request) (rec sessionRecord, token string, days int, ok bool) {
+	if s.auth != nil {
+		token, rec, days, ok = s.auth.lookup(r)
+	}
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}
+	return rec, token, days, ok
 }
 
 // handleStart startet eine SSH-PTY serverseitig und gibt ihr eine Kennung zurück.
@@ -690,10 +517,17 @@ func (s *terminalServer) handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	peer := peerString(ip)
+	fail := func(outcome, reason, text string, status int) {
+		s.auth.audit.record(auditEvent{Event: "terminal.login_failed", Scope: "terminal", Outcome: outcome, Peer: peer, Reason: reason})
+		http.Error(w, text, status)
+	}
 	user, size, ok := decodeTerminalStart(body)
 	if !ok {
-		s.auth.audit.record(auditEvent{Event: "terminal.login_failed", Scope: "terminal", Outcome: "failed", Peer: peer, Reason: "invalid_request"})
-		http.Error(w, "invalid login request", http.StatusBadRequest)
+		fail("failed", "invalid_request", "invalid login request", http.StatusBadRequest)
+		return
+	}
+	if !s.auth.room(r) {
+		fail("failed", "devices", "too many devices", http.StatusConflict)
 		return
 	}
 	id, err := newTerminalID()
@@ -703,69 +537,86 @@ func (s *terminalServer) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.now()
 	if !s.admitSession(id, ip, now) {
-		s.auth.audit.record(auditEvent{Event: "terminal.login_failed", Scope: "terminal", Outcome: "rate_limited", Peer: peer, Reason: "limit"})
-		http.Error(w, "too many sessions or login attempts", http.StatusTooManyRequests)
+		fail("rate_limited", "limit", "too many sessions or login attempts", http.StatusTooManyRequests)
 		return
 	}
-	rec, _, created, err := s.auth.issueOrReuseTerminal(w, r)
+	rec, err := s.auth.startTerminal(w, r, user)
 	if err != nil {
 		s.dropReservation(id)
-		s.auth.audit.record(auditEvent{Event: "terminal.login_failed", Scope: "terminal", Outcome: "failed", Peer: peer, Reason: "ssh_start"})
-		http.Error(w, "could not create session", http.StatusInternalServerError)
+		fail("failed", "ssh_start", "could not create session", http.StatusInternalServerError)
 		return
 	}
-	cmd := s.command(user)
-	pt, err := pty.StartWithSize(cmd, size.winsize())
-	if err != nil {
+	ps := newPTYSession(id)
+	ps.owner, ps.device, ps.trusted = rec.ID, rec.Device, s.auth.may(rec, user)
+	ps.user, ps.peerIP, ps.created, ps.lastUsed = user, ip, now, now
+	ps.size, ps.ring = size, newRingBuffer(s.bufferCap())
+	ps.cmd = s.command(user)
+	if ps.pt, err = pty.StartWithSize(ps.cmd, size.winsize()); err != nil {
 		s.dropReservation(id)
-		if created {
-			s.auth.revokeIfNoChat(rec.Hash, 1000)
-			clearSessionCookie(w, r)
-		}
-		s.auth.audit.record(auditEvent{Event: "terminal.login_failed", Scope: "terminal", Outcome: "failed", Peer: peer, Reason: "ssh_start"})
-		http.Error(w, "could not start ssh", http.StatusInternalServerError)
+		s.auth.dropUnproven(rec.ID, websocket.CloseNormalClosure)
+		fail("failed", "ssh_start", "could not start ssh", http.StatusInternalServerError)
 		return
-	}
-	ps := &ptySession{
-		id:        id,
-		ownerHash: rec.Hash,
-		user:      user,
-		peerIP:    ip,
-		created:   now,
-		lastUsed:  now,
-		cols:      size.Cols,
-		rows:      size.Rows,
-		cmd:       cmd,
-		pt:        pt,
-		ring:      newRingBuffer(s.bufferCap()),
-		done:      make(chan struct{}),
 	}
 	s.mu.Lock()
 	if s.stopped {
 		delete(s.sessions, id)
 		s.mu.Unlock()
 		ps.kill(websocket.CloseGoingAway, "shutdown")
-		_ = cmd.Wait()
-		if created {
-			s.auth.revokeIfNoChat(rec.Hash, 1000)
-			clearSessionCookie(w, r)
-		}
+		_ = ps.cmd.Wait()
 		http.Error(w, "shutting down", http.StatusServiceUnavailable)
 		return
 	}
 	s.sessions[id] = ps
 	s.wg.Add(1)
+	if s.watch > 0 {
+		s.wg.Go(func() { s.watchLogin(ps) })
+	}
 	s.mu.Unlock()
 
 	s.auth.audit.record(auditEvent{Event: "terminal.start", Scope: "terminal", Outcome: "ok", Peer: peer})
 	go s.runPTY(ps)
+	// Eine Abmeldung in der Zwischenzeit hätte diese Sitzung noch nicht gefunden.
+	if !s.reachable(ps) {
+		ps.kill(closeExpired, "logout")
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(ps.info())
+	json.NewEncoder(w).Encode(ps.info(rec.ID))
 }
 
-// handleDelete beendet genau eine eigene (aktive oder verwaiste) SSH-Sitzung.
+// watchLogin wartet, bis ssh das Passwort angenommen hat oder endet.
+func (s *terminalServer) watchLogin(ps *ptySession) {
+	tick := time.NewTicker(s.watch)
+	defer tick.Stop()
+	for n := 0; ; n++ {
+		select {
+		case <-ps.done:
+			return
+		case <-tick.C:
+			if ps.loginChild(n%10 == 0) { // alle Prozesse zu durchsuchen ist teuer
+				s.loggedIn(ps)
+				return
+			}
+		}
+	}
+}
+
+// loggedIn gilt nach einer erfolgreichen SSH-Anmeldung. Das Gerät ist damit selbst angemeldet.
+func (s *terminalServer) loggedIn(ps *ptySession) {
+	first, err := s.auth.prove(ps.owner, ps.user, ps.trusted)
+	if err != nil {
+		log.Printf("terminal: login not stored: %v", err)
+	} else if first {
+		s.auth.audit.record(auditEvent{Event: "terminal.login", Scope: "terminal", Outcome: "ok", Peer: peerString(ps.peerIP)})
+	}
+	ps.mu.Lock()
+	ps.proven, ps.lone = true, err != nil
+	ps.tellAllLocked(terminalState{Login: true})
+	ps.mu.Unlock()
+}
+
+// handleDelete beendet genau eine SSH-Sitzung, die dieses Gerät sehen darf.
 func (s *terminalServer) handleDelete(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, terminalIDPath)
 	if !terminalIDPattern.MatchString(id) {
@@ -775,30 +626,18 @@ func (s *terminalServer) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.checkMutate(w, r, terminalIDPath+id); !ok {
 		return
 	}
-	if s.auth == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	rec, _, _, ok := s.login(w, r)
+	if !ok {
 		return
 	}
-	_, rec, _, present, valid := s.auth.lookup(r)
-	if !valid {
-		if present {
-			clearSessionCookie(w, r)
-		}
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	s.mu.Lock()
-	ps := s.sessions[id]
-	if ps == nil || ps.cmd == nil || ps.ownerHash != rec.Hash {
-		s.mu.Unlock()
+	ps := s.find(id, rec)
+	if ps == nil {
 		http.NotFound(w, r)
 		return
 	}
-	s.mu.Unlock()
 	ps.kill(websocket.CloseNormalClosure, "closed")
 	<-ps.done
-	if !rec.Chat && s.countByOwner(rec.Hash) == 0 {
-		s.auth.revokeIfNoChat(rec.Hash, websocket.CloseNormalClosure)
+	if _, _, ok := s.auth.get(rec.ID); !ok { // nie angemeldet, siehe runPTY
 		clearSessionCookie(w, r)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -809,19 +648,16 @@ func (s *terminalServer) runPTY(ps *ptySession) {
 	for {
 		n, err := ps.pt.Read(buf)
 		if n > 0 {
-			chunk := slices.Clone(buf[:n])
-			ps.mu.Lock()
-			ps.ring.write(chunk)
-			c := ps.attached
-			ps.mu.Unlock()
-			if c != nil {
-				c.enqueue(chunk)
-			}
+			ps.deliver(slices.Clone(buf[:n]))
 		}
 		if err != nil {
 			break
 		}
 	}
+	ps.mu.Lock()
+	ps.exited = true
+	killed, killReason := ps.killed, ps.killReason
+	ps.mu.Unlock()
 	if ps.cmd.Process != nil {
 		_ = ps.cmd.Process.Kill()
 	}
@@ -835,35 +671,28 @@ func (s *terminalServer) runPTY(ps *ptySession) {
 	if exitCode == 255 {
 		closeCode = websocket.CloseInternalServerErr // SSH-Verbindungs- oder Anmeldefehler
 	}
-	ps.mu.Lock()
-	ps.exited = true
-	ps.exitCode = exitCode
-	c := ps.attached
-	ps.attached = nil
-	killed := ps.killed
-	killReason := ps.killReason
-	ps.mu.Unlock()
 
 	s.mu.Lock()
 	delete(s.sessions, ps.id)
 	stopped := s.stopped
 	s.mu.Unlock()
 
-	if c != nil && !killed {
-		c.close(closeCode)
-	}
-	if !stopped && s.auth != nil && s.auth.audit != nil {
-		peer := peerString(ps.peerIP)
-		if exitCode == 255 && !killed {
-			s.auth.audit.record(auditEvent{Event: "terminal.login_failed", Scope: "terminal", Outcome: "failed", Peer: peer, Reason: "ssh_auth_or_conn"})
-		} else if killReason == "closed" {
-			s.auth.audit.record(auditEvent{Event: "terminal.logout", Scope: "terminal", Outcome: "ok", Peer: peer, Reason: "closed"})
-		} else if killReason == "" {
-			s.auth.audit.record(auditEvent{Event: "terminal.logout", Scope: "terminal", Outcome: "ok", Peer: peer, Reason: "ssh_exit"})
+	ps.end(closeCode)
+	if !stopped && s.auth != nil {
+		record := func(event, outcome, reason string) {
+			s.auth.audit.record(auditEvent{Event: event, Scope: "terminal", Outcome: outcome, Peer: peerString(ps.peerIP), Reason: reason})
 		}
-	}
-	if !stopped && s.auth != nil && s.countByOwner(ps.ownerHash) == 0 {
-		s.auth.revokeIfNoChat(ps.ownerHash, closeCode)
+		switch {
+		case exitCode == 255 && !killed:
+			record("terminal.login_failed", "failed", "ssh_auth_or_conn")
+		case killReason == "closed":
+			record("terminal.logout", "ok", "closed")
+		case killReason == "":
+			record("terminal.logout", "ok", "ssh_exit")
+		}
+		if s.countByOwner(ps.owner) == 0 {
+			s.auth.dropUnproven(ps.owner, closeCode)
+		}
 	}
 	close(ps.done)
 	s.wg.Done()
@@ -873,189 +702,145 @@ func (s *terminalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.checkWS(w, r, "/api/terminal"); !ok {
 		return
 	}
-	if s.auth == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	rec, token, days, ok := s.login(w, r)
+	if !ok {
 		return
 	}
-	token, rec, days, present, valid := s.auth.lookup(r)
-	if !valid {
-		if present {
-			clearSessionCookie(w, r)
-		}
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	hdr := http.Header{}
-	hdr.Add("Set-Cookie", (&http.Cookie{
-		Name:     sessionCookieName,
-		Value:    token,
-		Path:     "/api",
-		MaxAge:   rec.cookieMaxAge(days, s.now()),
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-		Secure:   r.TLS != nil,
-	}).String())
+	hdr := http.Header{"Set-Cookie": {sessionCookie(r, token, rec.cookieMaxAge(days, s.now())).String()}}
 	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second, CheckOrigin: sameOrigin}
 	ws, err := up.Upgrade(w, r, hdr)
 	if err != nil {
 		return
+	}
+	refuse := func(code int) {
+		finishTerminal(ws, code)
+		ws.Close()
 	}
 	ws.SetReadLimit(512)
 	ws.SetReadDeadline(time.Now().Add(10 * time.Second))
 	kind, data, err := ws.ReadMessage()
 	var hello struct {
 		Attach string `json:"attach"`
+		Watch  bool   `json:"watch"`
 		terminalSize
 	}
 	if err != nil || kind != websocket.TextMessage || json.Unmarshal(data, &hello) != nil ||
 		!terminalIDPattern.MatchString(hello.Attach) || !hello.valid() {
-		finishTerminal(ws, websocket.ClosePolicyViolation)
-		ws.Close()
+		refuse(websocket.ClosePolicyViolation)
+		return
+	}
+	ps := s.find(hello.Attach, rec)
+	if ps == nil {
+		refuse(closeNoSession)
 		return
 	}
 	s.mu.Lock()
-	ps := s.sessions[hello.Attach]
-	if s.stopped || ps == nil || ps.cmd == nil || ps.ownerHash != rec.Hash {
+	if s.stopped {
 		s.mu.Unlock()
-		finishTerminal(ws, 4000)
-		ws.Close()
+		refuse(websocket.CloseGoingAway)
 		return
 	}
-	s.mu.Unlock()
-
-	now := s.now()
-	if _, _, ok := s.auth.touch(rec.Hash, now); !ok {
-		finishTerminal(ws, 4001)
-		ws.Close()
-		return
-	}
-
-	ps.mu.Lock()
-	if ps.exited || ps.killed {
-		ps.mu.Unlock()
-		finishTerminal(ws, 4000)
-		ws.Close()
-		return
-	}
-	prev := ps.attached
-	replay := ps.ring.bytes()
-	client := newTerminalClient(ws, replay)
-	ps.attached = client
-	ps.lastUsed = now
-	ps.cols, ps.rows = hello.Cols, hello.Rows
-	ps.mu.Unlock()
-	if prev != nil {
-		prev.close(4004)
-	}
-	_ = pty.Setsize(ps.pt, hello.winsize())
 	s.wg.Add(1)
+	s.mu.Unlock()
 	defer s.wg.Done()
-	s.bridgeClient(ps, client, rec.Hash)
-}
-
-func finishTerminal(ws *websocket.Conn, code int) {
-	ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""), time.Now().Add(time.Second))
-}
-
-// Binärnachrichten sind unveränderte PTY-Bytes (auch mitten in UTF-8).
-// Text steuert nur die Fenstergröße und bestätigt verarbeitete Ausgabeblöcke.
-// Ein Verbindungsabbruch löst nur den Client; die SSH-Sitzung läuft weiter.
-func (s *terminalServer) bridgeClient(ps *ptySession, c *terminalClient, ownerHash string) {
-	c.ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	if c.ws.WriteMessage(websocket.TextMessage, []byte(`{"attached":true}`)) != nil {
-		s.detachClient(ps, c, websocket.CloseGoingAway)
+	c := &terminalClient{ws: ws, device: rec.ID, done: make(chan struct{}), want: hello.terminalSize}
+	now := s.now()
+	if code := ps.attach(c, hello.Watch, now); code != 0 {
+		refuse(code)
 		return
 	}
+	// Erst eintragen, dann noch einmal prüfen. Eine Abmeldung dazwischen hätte diese
+	// Verbindung sonst übersehen.
+	if code := s.confirm(ps, rec, now); code != 0 {
+		ps.drop(c, code)
+		c.shut(code)
+		return
+	}
+	s.bridge(ps, c)
+}
+
+func (s *terminalServer) confirm(ps *ptySession, rec sessionRecord, now time.Time) (code int) {
+	cur, _, ok := s.auth.touch(rec.ID, now)
+	switch {
+	case !ok || !s.visible(ps, cur):
+		return closeExpired
+	case cur.Hash != rec.Hash:
+		return closeRenewed
+	}
+	return 0
+}
+
+// Binärnachrichten sind unveränderte PTY-Bytes (auch mitten in UTF-8). Text enthält die
+// Fenstergröße dieses Browsers oder bestätigt einen verarbeiteten Ausgabeblock.
+// Ein Verbindungsabbruch löst nur diesen Browser, die SSH-Sitzung läuft weiter.
+func (s *terminalServer) bridge(ps *ptySession, c *terminalClient) {
 	c.ws.SetReadLimit(32 << 10)
 	alive := func(string) error { return c.ws.SetReadDeadline(time.Now().Add(time.Minute)) }
 	alive("")
 	c.ws.SetPongHandler(alive)
-	ping := time.NewTicker(25 * time.Second)
-	defer ping.Stop()
-
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for {
 			kind, data, err := c.ws.ReadMessage()
 			if err != nil {
-				c.close(websocket.CloseGoingAway)
+				ps.drop(c, websocket.CloseGoingAway)
 				return
 			}
-			if kind == websocket.BinaryMessage && len(data) > 0 {
-				now := s.now()
-				if _, _, ok := s.auth.touch(ownerHash, now); !ok {
-					c.close(4001)
-					return
-				}
-				ps.touch(now, 0, 0)
-				ps.pt.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if _, err := ps.pt.Write(data); err != nil {
-					c.close(websocket.CloseGoingAway)
-					return
-				}
+			if kind == websocket.TextMessage && string(data) == "ack" {
+				ps.ack(c)
 				continue
 			}
-			if kind == websocket.TextMessage {
-				if string(data) == "ack" {
-					select {
-					case <-c.pending:
-						continue
-					default:
-						continue
-					}
-				}
-				var size terminalSize
-				if json.Unmarshal(data, &size) == nil && size.valid() && pty.Setsize(ps.pt, size.winsize()) == nil {
-					now := s.now()
-					if _, _, ok := s.auth.touch(ownerHash, now); !ok {
-						c.close(4001)
-						return
-					}
-					ps.touch(now, size.Cols, size.Rows)
-					continue
-				}
+			var size struct {
+				terminalSize
+				Claim bool `json:"claim"` // der Benutzer hat sich gerade diesem Fenster zugewandt
 			}
-			c.close(websocket.ClosePolicyViolation)
-			return
+			if kind == websocket.TextMessage && (json.Unmarshal(data, &size) != nil || !size.valid()) {
+				ps.drop(c, websocket.ClosePolicyViolation)
+				return
+			}
+			now := s.now()
+			if _, _, ok := s.auth.touch(c.device, now); !ok {
+				ps.drop(c, closeExpired)
+				return
+			}
+			if kind == websocket.TextMessage {
+				ps.resize(c, size.terminalSize, size.Claim, now)
+			} else if len(data) > 0 && ps.input(c, data, now) != nil {
+				ps.drop(c, websocket.CloseGoingAway)
+				return
+			}
 		}
 	})
 	wg.Go(func() {
-		if len(c.replay) > 0 && !c.writeChunk(c.replay) {
-			return
-		}
-		c.replay = nil
 		for {
-			chunk, ok := c.nextChunk()
+			f, ok := ps.next(c)
 			if !ok {
 				return
 			}
-			if !c.writeChunk(chunk) {
+			kind := websocket.BinaryMessage
+			if f.text {
+				kind = websocket.TextMessage
+			}
+			c.ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if c.ws.WriteMessage(kind, f.data) != nil {
+				ps.drop(c, websocket.CloseGoingAway)
 				return
 			}
 		}
 	})
-loop:
-	for {
+	ping := time.NewTicker(25 * time.Second)
+	defer ping.Stop()
+	for open := true; open; {
 		select {
 		case <-c.done:
-			break loop
+			open = false
 		case <-ping.C:
 			if c.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) != nil {
-				c.close(websocket.CloseGoingAway)
-				break loop
+				ps.drop(c, websocket.CloseGoingAway)
 			}
 		}
 	}
-	s.detachClient(ps, c, websocket.CloseGoingAway)
+	c.shut(websocket.CloseGoingAway) // wartet, bis die Meldung verschickt ist
 	wg.Wait()
 	s.auth.flush()
-}
-
-func (s *terminalServer) detachClient(ps *ptySession, c *terminalClient, code int) {
-	ps.mu.Lock()
-	if ps.attached == c {
-		ps.attached = nil
-	}
-	ps.mu.Unlock()
-	c.close(code)
 }

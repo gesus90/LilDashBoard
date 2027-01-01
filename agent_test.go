@@ -6,11 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -193,11 +193,19 @@ func fakeClaude(home, line string, in *bufio.Scanner, log *os.File, say func(str
 	fmt.Fprintln(log, "eof")
 }
 
+// agentTest ist ein LilChat mit nachgestellten CLIs. Ohne weitere Angabe ist immer das zuletzt
+// verbundene Gerät gemeint.
 type agentTest struct {
+	*chatDevice
 	t      *testing.T
 	home   string
 	server *httptest.Server
 	chat   *chatServer
+}
+
+// chatDevice ist ein verbundener Browser.
+type chatDevice struct {
+	*browser
 	ws     *websocket.Conn
 	frames bytes.Buffer
 }
@@ -221,6 +229,7 @@ func newAgentTest(t *testing.T) *agentTest {
 	if a.chat, err = newChat("", a.home, "off", "off", "off", "codex", filepath.Join(a.home, ".claude/.credentials.json"), nil); err != nil {
 		t.Fatal(err)
 	}
+	a.chat.linger = [2]time.Duration{}
 	a.server = httptest.NewServer(newHandler(&collector{}, nil, nil, nil, a.chat))
 	t.Cleanup(a.chat.close)
 	t.Cleanup(a.server.Close)
@@ -238,51 +247,89 @@ func (a *agentTest) write(name, text string) {
 	}
 }
 
-func (a *agentTest) login() {
+// login meldet ein neues Gerät mit dem Einmalcode an und verbindet es.
+func (a *agentTest) login() *chatDevice {
 	a.t.Helper()
 	file := filepath.Join(a.chat.dir.Name(), "login")
-	for deadline := time.Now().Add(10 * time.Second); readString(file) == "" && time.Now().Before(deadline); {
-		time.Sleep(10 * time.Millisecond)
-	}
-	req, err := http.NewRequest(http.MethodPost, a.server.URL+"/api/chat/login", strings.NewReader(fmt.Sprintf(`{"code":%q}`, readString(file))))
-	if err != nil {
-		a.t.Fatal(err)
-	}
-	req.Header.Set("Origin", a.server.URL)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		a.t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || len(resp.Cookies()) == 0 {
-		a.t.Fatalf("login failed: %d", resp.StatusCode)
-	}
-	cookie := resp.Cookies()[0].Name + "=" + resp.Cookies()[0].Value
-	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(a.server.URL, "http")+"/api/chat", http.Header{"Origin": {a.server.URL}, "Cookie": {cookie}})
-	if err != nil {
-		a.t.Fatal(err)
-	}
-	a.t.Cleanup(func() { ws.Close() })
-	ws.SetReadDeadline(time.Now().Add(20 * time.Second))
-	a.ws = ws
+	eventually(a.t, "login code", func() bool { return readString(file) != "" })
+	return a.enter(readString(file))
 }
 
-func (a *agentTest) read(kinds ...string) (last string) {
+func (a *agentTest) enter(code string) *chatDevice {
 	a.t.Helper()
-	for _, kind := range kinds {
-		_, raw, err := a.ws.ReadMessage()
-		if err != nil {
-			a.t.Fatal(err)
+	b := &browser{t: a.t, base: a.server.URL}
+	b.want(200, "POST", "/api/chat/login", fmt.Sprintf(`{"code":%q}`, code))
+	a.chatDevice = &chatDevice{browser: b}
+	a.connect()
+	return a.chatDevice
+}
+
+// invite holt von einem angemeldeten Gerät den Code für ein weiteres.
+func (d *chatDevice) invite() string {
+	d.t.Helper()
+	var answer struct{ Code string }
+	json.Unmarshal([]byte(d.want(200, "POST", "/api/devices/code", "{}")), &answer)
+	return answer.Code
+}
+
+func (d *chatDevice) connect() {
+	d.t.Helper()
+	ws, status, err := d.dial("/api/chat")
+	if err != nil {
+		d.t.Fatal(status, err)
+	}
+	d.ws = ws
+}
+
+func (d *chatDevice) next() (kind, raw string, err error) {
+	_, msg, err := d.ws.ReadMessage()
+	if err != nil {
+		return "", "", err
+	}
+	d.frames.Write(msg)
+	var m struct{ Type string }
+	err = json.Unmarshal(msg, &m)
+	return m.Type, string(msg), err
+}
+
+// read erwartet genau diese Meldungen. Den Stand aller Sessions (state) überspringt es, wenn er
+// nicht ausdrücklich verlangt ist.
+func (d *chatDevice) read(kinds ...string) (last string) {
+	d.t.Helper()
+	for _, want := range kinds {
+		for {
+			kind, raw, err := d.next()
+			if err != nil {
+				d.t.Fatalf("expected %s: %v", want, err)
+			}
+			if last = raw; kind == want {
+				break
+			} else if kind != "state" {
+				d.t.Fatalf("expected %s, got %s", want, raw)
+			}
 		}
-		a.frames.Write(raw)
-		var msg struct{ Type string }
-		if json.Unmarshal(raw, &msg) != nil || msg.Type != kind {
-			a.t.Fatalf("expected %s, got %s", kind, raw)
-		}
-		last = string(raw)
 	}
 	return last
+}
+
+// started liefert die Session eines gerade begonnenen Auftrags.
+func (d *chatDevice) started() string {
+	d.t.Helper()
+	var m struct{ Data struct{ ID string } }
+	json.Unmarshal([]byte(d.read("started")), &m)
+	return m.Data.ID
+}
+
+var askID = regexp.MustCompile(`"id":"((?:codex|claude|agy)_[A-Z2-7]{26})"`)
+
+// asked liefert die Kennung der Rückfrage in einer Meldung. Sie ist jedes Mal eine andere.
+func asked(t *testing.T, raw string) string {
+	t.Helper()
+	m := askID.FindStringSubmatch(raw)
+	if m == nil {
+		t.Fatal("no request in ", raw)
+	}
+	return m[1]
 }
 
 // gone wartet, bis auch das Werkzeug in seiner eigenen Sitzung beendet ist.
@@ -319,25 +366,25 @@ func TestChatAgents(t *testing.T) {
 
 	a.ws.WriteJSON(codex)
 	a.read("sessions", "started", "part", "delta", "delta")
-	if ask := a.read("ask"); !strings.Contains(ask, `["touch x","cwd: /else"]`) {
+	ask := a.read("ask")
+	if !strings.Contains(ask, `["touch x","cwd: /else"]`) {
 		t.Error("incomplete approval ", ask)
 	}
-	a.ws.WriteJSON(chatCommand{Action: "allow", ID: "codex_8"})
+	a.ws.WriteJSON(chatCommand{Action: "allow", ID: "codex_7", Session: testThread})
 	a.read("error")
-	a.ws.WriteJSON(chatCommand{Action: "reject", ID: "codex_7"})
+	a.ws.WriteJSON(chatCommand{Action: "reject", ID: asked(t, ask), Session: testThread})
 	a.read("resolved", "sessions")
 	if history := a.read("history"); !strings.Contains(history, "MessageAbortedError") || !strings.Contains(history, "cat auth") {
 		t.Error("history ", history)
 	}
 	a.ws.WriteJSON(claude)
 	a.read("sessions")
-	var started struct{ Data string }
-	json.Unmarshal([]byte(a.read("started")), &started)
+	started := a.started()
 	a.read("part", "delta")
-	if ask := a.read("ask"); !strings.Contains(ask, `["ls","timeout: 9"]`) {
+	if ask = a.read("ask"); !strings.Contains(ask, `["ls","timeout: 9"]`) {
 		t.Error("incomplete approval ", ask)
 	}
-	a.ws.WriteJSON(chatCommand{Action: "reject", ID: "claude_1"})
+	a.ws.WriteJSON(chatCommand{Action: "reject", ID: asked(t, ask), Session: started})
 	a.read("resolved", "sessions")
 	if history := a.read("history"); !strings.Contains(history, `"status":"rejected"`) || !strings.Contains(history, "MessageAbortedError") {
 		t.Error("history ", history)
@@ -345,7 +392,7 @@ func TestChatAgents(t *testing.T) {
 	a.gone("claude")
 
 	// YOLO gilt für einen Auftrag und läuft über dieselben Rückfragen.
-	claude.ID, claude.Yolo = started.Data, true
+	claude.ID, claude.Yolo = started, true
 	a.ws.WriteJSON(claude)
 	a.read("sessions", "started", "part", "delta", "resolved", "sessions", "history")
 	claude.Yolo = false
@@ -360,11 +407,11 @@ func TestChatAgents(t *testing.T) {
 		a.ws.WriteJSON(cmd)
 		a.read("error")
 	}
-	a.ws.WriteJSON(chatCommand{Action: "fork", ID: started.Data})
+	a.ws.WriteJSON(chatCommand{Action: "fork", ID: started})
 	var fork struct{ Data struct{ ID string } }
 	a.read("sessions")
 	json.Unmarshal([]byte(a.read("history")), &fork)
-	if fork.Data.ID == started.Data || !agentSession.MatchString(fork.Data.ID) {
+	if fork.Data.ID == started || !agentSession.MatchString(fork.Data.ID) {
 		t.Fatal("fork")
 	}
 	a.ws.WriteJSON(chatCommand{Action: "pin", ID: fork.Data.ID})
@@ -391,7 +438,7 @@ func TestChatAgents(t *testing.T) {
 		t.Error("deletion not explained ", why)
 	}
 	os.Remove(filepath.Join(a.home, "forked"))
-	a.ws.WriteJSON(chatCommand{Action: "delete", IDs: []string{testThread, started.Data, fork.Data.ID}})
+	a.ws.WriteJSON(chatCommand{Action: "delete", IDs: []string{testThread, started, fork.Data.ID}})
 	if list := a.read("sessions"); !strings.Contains(list, `"data":[]`) {
 		t.Error("delete ", list)
 	}
@@ -419,7 +466,7 @@ func TestChatAgents(t *testing.T) {
 		t.Error("unsafe codex request")
 	}
 	log = readString(filepath.Join(a.home, "claude.log"))
-	if strings.Count(log, `"behavior":"allow"`) != 1 || strings.Count(log, `"behavior":"deny"`) != 1 || !strings.Contains(log, "--resume "+started.Data) || !strings.Contains(log, `"interrupt"`) {
+	if strings.Count(log, `"behavior":"allow"`) != 1 || strings.Count(log, `"behavior":"deny"`) != 1 || !strings.Contains(log, "--resume "+started) || !strings.Contains(log, `"interrupt"`) {
 		t.Error("unexpected claude requests")
 	}
 	for _, secret := range []string{testToken, "secret-512", "PRIVATE"} {
@@ -478,8 +525,8 @@ func TestCodexRefuses(t *testing.T) {
 	}
 	defer r.Close()
 	defer w.Close()
-	c := codexAgent{cwd: "/work", process: &agentProcess{stdin: w}, thread: testThread, asks: map[string]codexAsk{},
-		changes: map[string][]codexChange{"file": {{Path: "/work/a", Diff: "+b"}}}}
+	c := codexAgent{cwd: "/work", process: &agentProcess{stdin: w}, asks: map[string]codexAsk{},
+		turns: map[string]*codexTurn{testThread: {changes: map[string][]codexChange{"file": {{Path: "/work/a", Diff: "+b"}}}}}}
 	answers := bufio.NewReader(r)
 	for _, tc := range []struct{ method, params, want string }{
 		{"item/commandExecution/requestApproval", `"threadId":"` + testAlien + `","command":"ls"`, `"decline"`},
@@ -502,7 +549,10 @@ func TestCodexRefuses(t *testing.T) {
 	if !ok || !strings.Contains(strings.Join(ask.Patterns, " "), "/work/a +b") {
 		t.Fatal("file change not shown")
 	}
-	if c.reply(chatCommand{Action: "allow", ID: ask.ID}) != nil || c.reply(chatCommand{Action: "allow", ID: ask.ID}) == nil {
+	if c.reply(testAlien, chatCommand{Action: "allow", ID: ask.ID}) == nil {
+		t.Fatal("approval given for another thread")
+	}
+	if c.reply(testThread, chatCommand{Action: "allow", ID: ask.ID}) != nil || c.reply(testThread, chatCommand{Action: "allow", ID: ask.ID}) == nil {
 		t.Fatal("approval must work exactly once")
 	}
 	if line, _ := answers.ReadString('\n'); line != `{"id":2,"result":{"decision":"accept"}}`+"\n" {

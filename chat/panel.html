@@ -8,7 +8,7 @@
       <button id="chat-info" data-t="usage"></button>
       <button id="chat-session" aria-haspopup="dialog" data-t-label="chat.duration"></button>
       <a id="chat-terminal" href="#terminal" data-t="terminal"></a>
-      <button id="chat-close" data-t="term.close"></button>
+      <button id="chat-close" data-t="term.logout"></button>
     </div>
   </aside>
   <div id="chat-center">
@@ -19,6 +19,7 @@
       <div id="chat-thinking" hidden><i></i><i></i><i></i><span></span></div>
     </div>
     <div id="chat-compose">
+      <p id="chat-link" role="status"></p>
       <p id="chat-error" role="status"></p>
       <div class="chat-input">
         <textarea id="chat-text" rows="1" maxlength="12000" data-t-label="chat.message"></textarea>
@@ -33,7 +34,7 @@
       </div>
     </div>
     <dialog id="chat-picker" data-t-label="chat.model">
-      <div class="chat-search"><input type="search" id="chat-q" data-t-label="chat.model"><button data-t-label="chat.close" class="chat-x">×</button></div>
+      <div class="chat-search"><input type="search" id="chat-q" data-t-label="chat.model"><button id="chat-refresh" data-t="log.refresh"></button><button data-t-label="chat.close" class="chat-x">×</button></div>
       <div id="chat-rail"></div><div id="chat-models"></div>
       <div id="chat-variants"></div>
     </dialog>
@@ -61,6 +62,7 @@
       <small id="chat-session-expiry"></small>
       <p id="chat-session-note" role="status"></p>
       <small id="chat-restart-note" data-t="term.restart" hidden></small>
+      <a href="#settings" data-t="devices.title"></a>
     </dialog>
   </div>
   <aside id="chat-right">

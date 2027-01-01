@@ -19,8 +19,9 @@ main[data-view=chat]{height:calc(100dvh - 56px);min-height:500px}
 #chat-auth button{min-height:42px}
 .chat-login code{font:clamp(11px,3.3vw,14px)/1.5 ui-monospace,monospace;background:var(--bg);padding:10px;border-radius:10px;user-select:all}
 #chat-warning{color:var(--g3)}
-#chat-notice,#chat-error{color:var(--accent)}
-#chat-notice:empty,#chat-error:empty{display:none}
+#chat-notice,#chat-error,#chat-link{color:var(--accent)}
+#chat-notice:empty,#chat-error:empty,#chat-link:empty{display:none}
+.chat-hint{color:var(--muted)}
 #chat-panel{display:grid;grid-template-columns:clamp(224px,18vw,260px) minmax(0,1fr) clamp(220px,17vw,250px);grid-template-rows:100%;height:100%;gap:12px;position:relative}
 #chat-panel>div,#chat-panel>aside,#chat dialog{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:18px;overflow:hidden}
 #chat-panel>aside{padding:16px;gap:10px;overflow:auto}
@@ -45,7 +46,8 @@ main[data-view=chat]{height:calc(100dvh - 56px);min-height:500px}
 .chat-session>span{min-width:0;flex:1}
 .chat-session b,.chat-session small,#chat-model span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chat-session small{margin-top:5px}
-.chat-session.busy:after,#chat-machine:before{content:"";flex:none;height:7px;width:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 8px var(--accent)}
+:is(.chat-session,#chat-manage):is(.running,.waiting):after,#chat-machine:before{content:"";flex:none;height:7px;width:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 8px var(--accent)}
+:is(.chat-session,#chat-manage).waiting:after{background:var(--g3);box-shadow:0 0 8px var(--g3)}
 .chat-links>*{flex:1 1 auto}
 #chat-manage{flex-basis:100%}
 #chat #chat-info,#chat-right .chat-x{display:none}
@@ -82,7 +84,7 @@ main[data-view=chat]{height:calc(100dvh - 56px);min-height:500px}
 #chat-thinking i:nth-child(2){opacity:.55}
 #chat-thinking i:nth-child(3){opacity:.25;margin-right:5px}
 #chat-compose{padding:12px 15px;border-top:1px solid var(--line)}
-#chat-error{padding-bottom:8px}
+#chat-error,#chat-link{padding-bottom:8px}
 .chat-input{padding:10px 12px 12px;background:var(--bg);border:1px solid var(--line);border-radius:18px}
 #chat #chat-text{display:block;resize:none;border:none;width:100%;padding:4px;margin-bottom:10px;border-radius:6px;min-height:32px;max-height:min(16dvh,145px);font:16px/1.45 system-ui,sans-serif}
 #chat-text::placeholder{font:16px/1.45 LilDots,var(--han,LilDots),system-ui,sans-serif;color:var(--muted)}

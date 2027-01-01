@@ -482,7 +482,7 @@ func TestSettingsSessionDaysMigration(t *testing.T) {
 		if auth.daysValue() != 30 {
 			t.Fatalf("days = %d, want 30", auth.daysValue())
 		}
-		if _, _, ok := auth.get(hash); !ok {
+		if len(auth.sessions) != 1 || auth.sessions[0].Hash != hash || !auth.sessions[0].Chat {
 			t.Fatal("existing chat session lost during migration")
 		}
 		// settings.json now holds sessionDays=30 + old fields.

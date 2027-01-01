@@ -76,7 +76,9 @@ install lildashboard ~/.local/bin/
 systemctl --user restart lildashboard
 ```
 
-A restart ends running terminal sessions and LilChat requests. Your LilChat login stays valid.
+A restart ends running terminal sessions and LilChat requests. Your devices stay signed in.
+
+Browsers that used only the web terminal up to v1.8.8 have to sign in once more. Reload pages that were open during the update.
 
 Up to v1.8.5, LilDashBoard could check drive firmware online. Start commands with `-firmware` still work, the option is ignored. You can delete the old cache `~/.cache/lildashboard/lvfs.json`.
 

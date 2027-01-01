@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -18,9 +19,11 @@ import (
 type agyAgent struct {
 	ctx      context.Context
 	o        chatOptions
-	events   chan<- agentEvent
+	events   *agentQueue
 	provider chatProvider
-	run      *agyRun // nur der Chat greift auf diesen Zeiger zu
+
+	mu   sync.Mutex
+	runs map[string]*agyRun // laufender oder letzter Auftrag je Session
 }
 
 var errAgySlash = errors.New("agy slash commands are disabled")
@@ -75,8 +78,11 @@ func (o chatOptions) prepareAgy() error {
 	}
 	link := filepath.Join(dir, agyToken)
 	if target, err := os.Readlink(link); err != nil || target != o.agyLogin() {
+		// Gleichzeitig kann ein anderer Auftrag denselben Link anlegen.
 		if err := os.Symlink(o.agyLogin(), link); err != nil {
-			return err
+			if target, _ := os.Readlink(link); target != o.agyLogin() {
+				return err
+			}
 		}
 	}
 	f, err := os.CreateTemp(dir, ".settings-*")
@@ -105,7 +111,7 @@ func (o chatOptions) agyCommand(ctx context.Context, args ...string) (*exec.Cmd,
 	return agentCommandContext(ctx, cli, o.agy, []string{"AGY_CLI_DISABLE_AUTO_UPDATE=true"}, args...)
 }
 
-func startAgy(ctx context.Context, o chatOptions, events chan<- agentEvent) (*agyAgent, string) {
+func startAgy(ctx context.Context, o chatOptions, events *agentQueue) (*agyAgent, string) {
 	if o.agy == "off" || o.agy == "" {
 		return nil, "providerOff"
 	}
@@ -136,7 +142,7 @@ func startAgy(ctx context.Context, o chatOptions, events chan<- agentEvent) (*ag
 	if len(models) == 0 {
 		return nil, "unavailable"
 	}
-	return &agyAgent{ctx: ctx, o: o, events: events, provider: chatProvider{ID: "agy", Models: models}}, ""
+	return &agyAgent{ctx: ctx, o: o, events: events, runs: map[string]*agyRun{}, provider: chatProvider{ID: "agy", Models: models}}, ""
 }
 
 var agyModelID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
@@ -184,8 +190,14 @@ func (a *agyAgent) remove(id string) error {
 	if err != nil || cmd.Run() != nil {
 		return errAgent
 	}
-	if a.run != nil && a.run.id == id {
-		a.run = nil
-	}
+	a.mu.Lock()
+	delete(a.runs, id)
+	a.mu.Unlock()
 	return nil
+}
+
+func (a *agyAgent) run(id string) *agyRun {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.runs[id]
 }

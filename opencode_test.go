@@ -15,23 +15,32 @@ import (
 	"time"
 )
 
-// openCodeChat ist eine laufende Session mit einer nachgestellten API von OpenCode.
+// openCodeChat ist eine laufende Session mit einer nachgestellten API von OpenCode und einem
+// Browser, der sie zeigt. Den Stand aller Sessions (state) lässt frames weg.
 func openCodeChat(t *testing.T, api http.HandlerFunc) (c *chatSession, frames func() string) {
 	server := httptest.NewServer(api)
 	t.Cleanup(server.Close)
-	var sent strings.Builder
+	var sent []string
+	v := viewer(&sent)
+	v.current = "ses_1"
 	c = &chatSession{
 		options: chatOptions{root: t.TempDir(), cwd: "/work"},
 		api:     &openCode{ctx: context.Background(), client: server.Client(), url: server.URL},
-		write:   func(raw []byte) error { sent.Write(append(raw, '\n')); return nil },
+		views:   []*chatView{v},
 	}
 	if err := c.options.writeShell(); err != nil {
 		t.Fatal(err)
 	}
-	c.begin("ses_1", false)
+	c.begin("ses_1", "", false, nil)
 	return c, func() string {
-		defer sent.Reset()
-		return sent.String()
+		var out strings.Builder
+		for _, raw := range sent {
+			if !strings.Contains(raw, `"type":"state"`) {
+				out.WriteString(raw + "\n")
+			}
+		}
+		sent = nil
+		return out.String()
 	}
 }
 
@@ -90,7 +99,8 @@ func TestOpenCodeApprovals(t *testing.T) {
 	}
 
 	// Eine Ablehnung beendet bei OpenCode alle offenen Rückfragen der Session.
-	if err := c.command(chatCommand{Action: "reject", ID: "per_3"}); err != nil {
+	v := c.views[0]
+	if err := c.command(v, chatCommand{Action: "reject", ID: "per_3", Session: "ses_1"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := shell("cd /; echo no"); got != "" {
@@ -100,12 +110,12 @@ func TestOpenCodeApprovals(t *testing.T) {
 		c.receive(t, `{"type":"permission.replied","properties":{"sessionID":"ses_1","requestID":"`+id+`","reply":"reject"}}`)
 	}
 	c.receive(t, `{"type":"question.rejected","properties":{"sessionID":"ses_1","requestID":"que_1"}}`)
-	if got := frames(); strings.Count(got, "resolved") != 3 || c.command(chatCommand{Action: "allow", ID: "per_2"}) == nil {
+	if got := frames(); strings.Count(got, "resolved") != 3 || c.command(v, chatCommand{Action: "allow", ID: "per_2", Session: "ses_1"}) != errStale {
 		t.Fatal("stale approvals ", got)
 	}
 
 	// YOLO beantwortet nur neue Rückfragen. Scheitert das, entscheidet der Browser.
-	c.begin("ses_1", true)
+	c.begin("ses_1", "", true, nil)
 	calls = nil
 	c.receive(t, asked("per_6", "bash", "echo yes", `"command":"echo yes"`))
 	if got := frames(); !strings.Contains(got, `"resolved"`) || len(calls) != 1 || calls[0] != `POST /permission/per_6/reply {"reply":"once"}` {
@@ -280,10 +290,10 @@ func TestProviderReason(t *testing.T) {
 	status(`{"type":"busy"}`)
 	status(`{"type":"retry","attempt":2,"message":"No allowed providers are available","next":1}`)
 	c.receive(t, `{"type":"session.error","properties":{"sessionID":"ses_1","error":{"name":"APIError","data":{"statusCode":429,"message":"PRIVATE"}}}}`)
-	want := `{"data":{"next":1798848000000,"reason":"limit"},"type":"retry"}
-{"data":null,"type":"retry"}
-{"data":{"next":1,"reason":"down"},"type":"retry"}
-{"data":"limit","type":"error"}
+	want := `{"data":{"next":1798848000000,"reason":"limit"},"session":"ses_1","type":"retry"}
+{"data":null,"session":"ses_1","type":"retry"}
+{"data":{"next":1,"reason":"down"},"session":"ses_1","type":"retry"}
+{"data":"limit","session":"ses_1","type":"error"}
 `
 	if got := frames(); got != want {
 		t.Fatal(got)
@@ -311,7 +321,7 @@ func TestOpenCodeHistory(t *testing.T) {
 	})
 	c.receive(t, `{"type":"session.idle","properties":{"sessionID":"ses_1"}}`)
 	got := frames()
-	if c.busy || loads != 2 || strings.Count(got, `"role":"user"`) != 1 || strings.Count(got, `"role":"assistant"`) != 2 || strings.Contains(got, "PRIVATE") {
+	if len(c.jobs) != 0 || loads != 2 || strings.Count(got, `"role":"user"`) != 1 || strings.Count(got, `"role":"assistant"`) != 2 || strings.Contains(got, "PRIVATE") {
 		t.Fatal(loads, got)
 	}
 	for _, want := range []string{`"error":"invalid"`, `"status":"rejected"`, `"reason":"gone"`, `"error":"Tool execution aborted"`} {
@@ -334,9 +344,12 @@ func TestOpenCodeForkModel(t *testing.T) {
 				{"info":{"role":"user","model":{"modelID":"new","providerID":"openrouter","variant":"high"}},"parts":[{"type":"text","text":"b"}]}]`)
 		}
 	})
-	c.reset()
 	c.sessions = map[string]*chatSummary{"ses_1": {ID: "ses_1"}}
-	if err := c.command(chatCommand{Action: "fork", ID: "ses_1"}); err != nil {
+	if err := c.command(c.views[0], chatCommand{Action: "fork", ID: "ses_1"}); err != errBusy {
+		t.Fatal("forked in the middle of an answer ", err)
+	}
+	c.end(c.jobs["ses_1"])
+	if err := c.command(c.views[0], chatCommand{Action: "fork", ID: "ses_1"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := frames(); !strings.Contains(got, `{"data":{"id":"ses_2","model":{"id":"new","providerID":"openrouter","variant":"high"}},"type":"sessionModel"}`) {
@@ -375,6 +388,8 @@ func TestOpenCodeFreeModels(t *testing.T) {
 	if err := c.init(); err != nil {
 		t.Fatal(err)
 	}
+	frames()
+	c.join(c.views[0])
 	var ready struct {
 		Data struct{ Providers []chatProvider }
 	}

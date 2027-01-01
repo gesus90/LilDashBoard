@@ -36,6 +36,9 @@
 #terminal #term-end,#terminal #term-logout,#terminal #term-login-logout,#terminal .term-danger{border-color:var(--g5)}
 #terminal .term-warn,#terminal .term-on{border-color:var(--accent);background:var(--nav);color:var(--accent)}
 #term-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+#term-who{flex:1;color:var(--accent)}
+#term-sessions-btn{display:inline-flex;gap:8px;justify-content:center;align-items:center}
+#term-sessions-btn b{font-weight:inherit}
 #term-list-wrap{display:grid;gap:8px;border-top:1px solid var(--line);padding-top:14px}
 #term-list-wrap>small{color:var(--muted)}
 #term-list,#term-dialog-list{display:grid;gap:8px}
@@ -53,6 +56,7 @@
 #term-duration-note{color:var(--accent)}
 #term-duration-note:empty,#term-duration-expiry:empty{display:none}
 .term-dialog small{color:var(--muted)}
+.term-dialog a{color:var(--accent);text-underline-offset:calc(3*var(--p))}
 #term-pane{flex:1;min-height:0;border-top:1px solid var(--line);padding-top:10px;overflow:hidden}
 #term-screen{width:100%;height:100%;border:0;display:block;direction:ltr;overflow:hidden;overflow-wrap:normal;word-break:normal}
 #term-extra{justify-content:space-between;border-top:1px solid var(--line);padding-top:10px}
@@ -64,6 +68,9 @@
 .term-full main{min-height:0;padding:0}
 .term-full #term-session{border-radius:0;height:var(--tty-height);min-height:200px}
 
+@media (max-width:1099px){
+  #term-sessions-btn span{display:none}
+}
 @media (max-width:699px){
   #term-login{margin-top:8px;padding:16px;gap:14px}
   #term-login h2{font-size:inherit;gap:8px}

@@ -1,6 +1,6 @@
 # Web terminal
 
-[Documentation](README.md) · [Start](#start) · [Sessions](#sessions) · [Keys and clipboard](#keys-and-clipboard)
+[Documentation](README.md) · [Start](#start) · [Sessions](#sessions) · [Several devices](#several-devices) · [Keys and clipboard](#keys-and-clipboard)
 
 ![Web terminal with the simulated demo shell](images/terminal.png)
 
@@ -19,7 +19,7 @@ You need the OpenSSH client and, on the same server, an SSH server that accepts 
 
 Open the page with the IP address of the server, or `localhost` on the server itself. Other addresses are [refused](security.md#direct-private-connections). Enter your Linux username, then type your password at the SSH prompt.
 
-SSH verifies the host key and handles the login. LilDashBoard relays the bytes without storing, checking or logging passwords. The usual `sudo` rules of your account apply. Keys, agents and your `~/.ssh/config` are not used.
+SSH verifies the host key and handles the login. LilDashBoard relays the bytes without storing, checking or logging passwords. It only notices that SSH accepted the login, and that signs in this browser. The usual `sudo` rules of your account apply. Keys, agents and your `~/.ssh/config` are not used.
 
 SSH sees a local connection. If your SSH server has special rules for local logins, check them first.
 
@@ -27,12 +27,23 @@ If SSH uses a different port or host key, set `-terminal-port` and `-terminal-ho
 
 ## Sessions
 
-- A session keeps running on the server when you reload, switch views, close the browser or lose the connection. The same browser reconnects automatically and gets the latest output (up to 512 KiB, kept in RAM).
-- Running and detached sessions stay visible and can be ended individually. Logging out ends all of them.
-- Sessions expire with the [login](security.md#logins-and-sessions), by default after five days without use.
-- A restart of LilDashBoard ends all SSH sessions.
+- A session keeps running on the server when you reload, switch views, close the browser or lose the connection. The browser reconnects automatically and gets the latest output (up to 512 KiB, kept in RAM).
+- **Sessions** lists everything that is running. You can open or end each one.
+- Every new session asks for the password again, because LilDashBoard does not store it.
+- A restart of LilDashBoard ends all SSH sessions. The connection belongs to the service and cannot survive it. Your devices stay [signed in](security.md#logins-and-devices).
 
-Limits: two sessions per address and four in total. Each start allows one password attempt. Within five minutes, five starts per address and 30 in total are possible, including successful ones.
+Limits: ten sessions in total. Only two per address and four altogether can wait for a password at the same time. Each start allows one password attempt. Within five minutes, five starts per address and 30 in total are possible, including successful ones.
+
+## Several devices
+
+Sign in once on each device with your Linux password. From then on it shows the running sessions of all your devices, and you can open the same session on several of them:
+
+- Everyone sees the same output and can type. Input is passed on in the order it arrives.
+- The device used last sets the size. The others show the same lines, in a smaller font if needed. Type or tap to take over.
+- A slow or frozen device does not hold up the others. It reconnects and catches up.
+- Logging out affects only this device. A session ends when nobody who may see it is signed in anymore.
+
+Devices only see sessions of the Linux user they signed in as. A [LilChat](lilchat.md) login counts as the user that runs LilDashBoard. As long as a new device has not entered the right password, nobody else sees its session.
 
 ## Keys and clipboard
 

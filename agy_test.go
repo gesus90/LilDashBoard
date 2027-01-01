@@ -194,7 +194,7 @@ func TestChatAgy(t *testing.T) {
 			if json.Unmarshal([]byte(raw), &q) != nil || q.Data.SessionID != agyTestID || !strings.Contains(raw, "touch example") || !strings.Contains(raw, "/work") {
 				t.Fatal(raw)
 			}
-			a.ws.WriteJSON(chatCommand{Action: "allow", ID: "approval"})
+			a.ws.WriteJSON(chatCommand{Action: "allow", ID: "approval", Session: agyTestID})
 			a.read("error")
 			if action == "stop" {
 				a.ws.WriteJSON(chatCommand{Action: "abort"})
@@ -203,7 +203,7 @@ func TestChatAgy(t *testing.T) {
 				}
 				break
 			}
-			a.ws.WriteJSON(chatCommand{Action: action, ID: q.Data.ID})
+			a.ws.WriteJSON(chatCommand{Action: action, ID: q.Data.ID, Session: agyTestID})
 		}
 		got := a.read("resolved", "part", "sessions", "history")
 		if action == "reject" && !strings.Contains(got, `"status":"rejected"`) {

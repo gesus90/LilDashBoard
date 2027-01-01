@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,20 +22,24 @@ type codexAgent struct {
 	ctx      context.Context
 	cwd      string
 	process  *agentProcess
-	events   chan<- agentEvent
+	events   *agentQueue
 	config   chatFields
 	provider chatProvider
 	efforts  map[string]string // Standard je Modell
 
-	mu           sync.Mutex
-	ready        bool
-	serial       int
-	calls        map[int]chan codexMessage
-	loaded       map[string]bool
-	thread, turn string // laufender Auftrag
-	changes      map[string][]codexChange
-	asks         map[string]codexAsk
-	idle         chan struct{}
+	mu     sync.Mutex
+	ready  bool
+	serial int
+	calls  map[int]chan codexMessage
+	loaded map[string]bool
+	turns  map[string]*codexTurn // laufende Aufträge je Thread
+	asks   map[string]codexAsk
+}
+
+type codexTurn struct {
+	id      string // leer, bis Codex sie nennt
+	changes map[string][]codexChange
+	idle    chan struct{}
 }
 
 type codexMessage struct {
@@ -51,6 +58,7 @@ type codexError struct {
 func (e *codexError) Error() string { return fmt.Sprintf("codex error %d", e.Code) }
 
 type codexAsk struct {
+	thread    string
 	id        json.RawMessage
 	questions []string // IDs der Rückfragen, sonst eine Freigabe
 }
@@ -75,7 +83,7 @@ const codexSource, codexProfile = "lildashboard", "lilchat"
 // ohne Rückfrage handeln. Unbekannte Namen lassen den Start fehlschlagen.
 var codexOff = []string{"hooks", "apps", "plugins", "multi_agent"}
 
-func startCodex(ctx context.Context, o chatOptions, events chan<- agentEvent) (*codexAgent, string) {
+func startCodex(ctx context.Context, o chatOptions, events *agentQueue) (*codexAgent, string) {
 	if o.codex == "off" {
 		return nil, "providerOff"
 	}
@@ -91,7 +99,7 @@ func startCodex(ctx context.Context, o chatOptions, events chan<- agentEvent) (*
 		return nil, "nocli"
 	}
 	c := &codexAgent{ctx: ctx, cwd: o.cwd, events: events, efforts: map[string]string{},
-		calls: map[int]chan codexMessage{}, loaded: map[string]bool{}}
+		calls: map[int]chan codexMessage{}, loaded: map[string]bool{}, turns: map[string]*codexTurn{}, asks: map[string]codexAsk{}}
 	c.provider = chatProvider{ID: "codex", Models: []chatModel{}}
 	if c.process, err = startAgent(cmd, c.receive, c.closed); err != nil {
 		return nil, "nostart"
@@ -113,7 +121,7 @@ func (c *codexAgent) closed() {
 	ready := c.ready
 	c.mu.Unlock()
 	if ready {
-		c.emit(agentEvent{Kind: "gone"})
+		c.events.put(agentEvent{Kind: "gone"})
 	}
 }
 
@@ -268,9 +276,9 @@ func (c *codexAgent) prompt(cmd chatCommand) (string, error) {
 	if effort == "" {
 		effort = c.efforts[cmd.Model] // sonst gälte die Stufe der letzten Nachricht weiter
 	}
+	turn := &codexTurn{changes: map[string][]codexChange{}, idle: make(chan struct{})}
 	c.mu.Lock()
-	c.thread, c.turn = id, ""
-	c.changes, c.asks, c.idle = map[string][]codexChange{}, map[string]codexAsk{}, make(chan struct{})
+	c.turns[id] = turn
 	c.mu.Unlock()
 	params := chatFields{"threadId": id, "model": cmd.Model, "approvalPolicy": "untrusted", "approvalsReviewer": "user",
 		"input": []chatFields{{"type": "text", "text": cmd.Text}}}
@@ -282,12 +290,10 @@ func (c *codexAgent) prompt(cmd chatCommand) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err != nil {
-		c.thread = ""
+		delete(c.turns, id)
 		return "", err
 	}
-	if c.thread == id { // sonst schon fertig
-		c.turn = r.Turn.ID
-	}
+	turn.id = r.Turn.ID
 	return id, nil
 }
 
@@ -406,10 +412,12 @@ func (c *codexAgent) remove(id string) error {
 	return err
 }
 
-func (c *codexAgent) reply(cmd chatCommand) error {
+func (c *codexAgent) reply(id string, cmd chatCommand) error {
 	c.mu.Lock()
 	ask, ok := c.asks[cmd.ID]
-	delete(c.asks, cmd.ID)
+	if ok = ok && ask.thread == id; ok {
+		delete(c.asks, cmd.ID)
+	}
 	c.mu.Unlock()
 	if !ok {
 		return errAgent
@@ -433,34 +441,41 @@ func (c *codexAgent) reply(cmd chatCommand) error {
 	return c.process.send(chatFields{"id": ask.id, "result": result})
 }
 
-func (c *codexAgent) abort() {
+func (c *codexAgent) abort(id string) {
 	c.mu.Lock()
-	thread, turn := c.thread, c.turn
+	turn := ""
+	if t := c.turns[id]; t != nil {
+		turn = t.id
+	}
 	c.serial++
-	id := c.serial
+	serial := c.serial
 	c.mu.Unlock()
-	if thread != "" && turn != "" {
-		c.process.send(chatFields{"id": id, "method": "turn/interrupt", "params": chatFields{"threadId": thread, "turnId": turn}})
+	if turn != "" {
+		c.process.send(chatFields{"id": serial, "method": "turn/interrupt", "params": chatFields{"threadId": id, "turnId": turn}})
 	}
 }
 
 func (c *codexAgent) stop() {
 	c.mu.Lock()
-	busy, idle := c.thread != "", c.idle
+	turns := maps.Clone(c.turns)
 	c.mu.Unlock()
-	if busy {
-		c.abort()
+	patience := time.After(2 * time.Second)
+	for id := range turns {
+		c.abort(id)
+	}
+	for _, turn := range turns {
 		select {
-		case <-idle:
+		case <-turn.idle:
+			continue
 		case <-c.process.done:
-		case <-time.After(2 * time.Second):
+		case <-patience:
 		}
+		break
 	}
 	c.process.stop()
 }
 
-// call wartet auf die Antwort. Nur ohne laufenden Auftrag benutzen, sonst könnte
-// der Leser an vollen Ereignissen hängen.
+// call wartet auf die Antwort. Meldungen laufender Aufträge sammelt inzwischen agentQueue.
 func (c *codexAgent) call(method string, params, out any) error {
 	answer := make(chan codexMessage, 1)
 	c.mu.Lock()
@@ -492,13 +507,6 @@ func (c *codexAgent) call(method string, params, out any) error {
 	return errAgent
 }
 
-func (c *codexAgent) emit(e agentEvent) {
-	select {
-	case c.events <- e:
-	case <-c.ctx.Done():
-	}
-}
-
 func (c *codexAgent) receive(line []byte) {
 	var m codexMessage
 	if json.Unmarshal(line, &m) != nil {
@@ -519,17 +527,11 @@ func (c *codexAgent) receive(line []byte) {
 		}
 	case m.ID != nil:
 		if r, ok := c.ask(m); ok {
-			c.emit(agentEvent{Session: c.running(), Kind: "ask", Ask: r})
+			c.events.put(agentEvent{Session: r.SessionID, Kind: "ask", Ask: r})
 		}
 	default:
 		c.notice(m)
 	}
-}
-
-func (c *codexAgent) running() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.thread
 }
 
 // ask prüft eine Rückfrage. Alles Unbekannte oder Unvollständige wird abgelehnt.
@@ -547,10 +549,14 @@ func (c *codexAgent) ask(m codexMessage) (r chatRequest, ok bool) {
 		}
 	}
 	valid := json.Unmarshal(m.Params, &p) == nil
-	ask := codexAsk{id: append(json.RawMessage(nil), m.ID...)}
+	ask := codexAsk{thread: p.ThreadID, id: append(json.RawMessage(nil), m.ID...)}
+	r.SessionID = p.ThreadID
+	var changes []codexChange
 	c.mu.Lock()
-	valid = valid && c.thread != "" && p.ThreadID == c.thread
-	changes := c.changes[p.ItemID]
+	turn := c.turns[p.ThreadID]
+	if valid = valid && turn != nil; valid {
+		changes = turn.changes[p.ItemID]
+	}
 	c.mu.Unlock()
 	var refuse any = chatFields{"decision": "decline"}
 	switch m.Method {
@@ -593,7 +599,7 @@ func (c *codexAgent) ask(m codexMessage) (r chatRequest, ok bool) {
 		c.process.send(chatFields{"id": ask.id, "result": refuse})
 		return r, false
 	}
-	r.ID = "codex_" + string(ask.id)
+	r.ID = "codex_" + rand.Text() // siehe chatRequest
 	c.mu.Lock()
 	c.asks[r.ID] = ask
 	c.mu.Unlock()
@@ -612,17 +618,18 @@ func (c *codexAgent) notice(m codexMessage) {
 		return
 	}
 	c.mu.Lock()
-	if c.thread == "" || p.ThreadID != c.thread {
+	turn := c.turns[p.ThreadID]
+	if turn == nil {
 		c.mu.Unlock()
 		return
 	}
 	var send []agentEvent
 	switch m.Method {
 	case "turn/started":
-		c.turn = p.Turn.ID
+		turn.id = p.Turn.ID
 	case "item/started", "item/completed":
 		if p.Item.Type == "fileChange" {
-			c.changes[p.Item.ID] = p.Item.Changes
+			turn.changes[p.Item.ID] = p.Item.Changes
 		}
 		if part, ok := p.Item.part(); ok {
 			send = append(send, agentEvent{Kind: "part", Part: part})
@@ -631,10 +638,11 @@ func (c *codexAgent) notice(m codexMessage) {
 		send = append(send, agentEvent{Kind: "delta", ID: p.ItemID, Text: p.Delta})
 	case "serverRequest/resolved":
 		// Auch wenn Codex eine offene Rückfrage selbst zurückzieht.
-		id := "codex_" + string(p.RequestID)
-		if _, open := c.asks[id]; open {
-			delete(c.asks, id)
-			send = append(send, agentEvent{Kind: "cancel", ID: id})
+		for id, ask := range c.asks {
+			if ask.thread == p.ThreadID && bytes.Equal(ask.id, p.RequestID) {
+				delete(c.asks, id)
+				send = append(send, agentEvent{Kind: "cancel", ID: id})
+			}
 		}
 	case "error":
 		if p.WillRetry {
@@ -645,15 +653,13 @@ func (c *codexAgent) notice(m codexMessage) {
 			send = append(send, agentEvent{Kind: "error"})
 		}
 		send = append(send, agentEvent{Kind: "idle"})
-		close(c.idle)
-	}
-	thread := c.thread
-	if m.Method == "turn/completed" {
-		c.thread, c.turn = "", ""
+		close(turn.idle)
+		delete(c.turns, p.ThreadID)
+		maps.DeleteFunc(c.asks, func(_ string, ask codexAsk) bool { return ask.thread == p.ThreadID })
 	}
 	c.mu.Unlock()
 	for _, e := range send {
-		e.Session = thread
-		c.emit(e)
+		e.Session = p.ThreadID
+		c.events.put(e)
 	}
 }

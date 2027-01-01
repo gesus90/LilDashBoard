@@ -57,7 +57,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.8.8"
+var version = "1.8.9"
 
 // ---------------------------------------------------------------- Werte
 
@@ -1536,13 +1536,14 @@ func buildPageOpts(demo, withTerminal bool, mode chatMode, settingsLive bool, lo
 		return dataURI("font/woff", dotFont(name, note, glyphs))
 	}
 	glyphs, icons := dotGlyphs()
-	settingsAPI, logAPI, sessionAPI := `''`, `''`, `''`
+	settingsAPI, logAPI, sessionAPI, devicesAPI := `''`, `''`, `''`, `''`
 	if !demo && settingsLive {
 		settingsAPI = `'api/settings'`
 	}
 	if !demo && logState == "live" {
 		logAPI = `'api/log'`
 		sessionAPI = `'api/session'`
+		devicesAPI = `'api/devices'`
 	}
 	if demo {
 		logState = "demo"
@@ -1550,7 +1551,7 @@ func buildPageOpts(demo, withTerminal bool, mode chatMode, settingsLive bool, lo
 	fill := strings.NewReplacer(append(append(icons, logoSVGs()...), "/*VERSION*/", html.EscapeString(version),
 		"/*FONT*/", font("LilDots", "", glyphs), "/*FONT-ZH*/", font("LilDotsZH", hanNote, hanGlyphs(hanZH)), "/*FONT-JA*/", font("LilDotsJA", hanNote, hanGlyphs(hanJA)),
 		"/*LANGS*/", langJS(), "/*NOSCRIPT*/", noscriptHTML(),
-		"/*SETTINGS-API*/", settingsAPI, "/*LOG-API*/", logAPI, "/*SESSION-API*/", sessionAPI, "/*LOG-STATE*/", `'`+logState+`'`,
+		"/*SETTINGS-API*/", settingsAPI, "/*LOG-API*/", logAPI, "/*SESSION-API*/", sessionAPI, "/*DEVICES-API*/", devicesAPI, "/*LOG-STATE*/", `'`+logState+`'`,
 		"/*LOGO-LIGHT*/", svg(logoSVG(logoLight, 1)), "/*LOGO-DARK*/", svg(logoSVG(logoDark, 1)),
 		"/*ICON-LIGHT*/", svg(logoSVG(logoLight, faviconGrow)), "/*ICON-DARK*/", svg(logoSVG(logoDark, faviconGrow)))...)
 	base, css, js := pageHTML, styleCSS, scriptJS
@@ -1605,6 +1606,8 @@ func makeHandler(c *collector, settings *settingsStore, types *typeCounter, term
 		mode = chatLive
 		gate = &chat.gate
 		mux.HandleFunc("POST /api/chat/login", chat.handleLogin)
+		mux.HandleFunc("POST /api/chat/console", chat.handleConsole)
+		mux.HandleFunc("POST /api/devices/code", chat.handleCode)
 		mux.Handle("GET /api/chat", chat)
 	}
 	if terminal != nil {
@@ -1625,6 +1628,8 @@ func makeHandler(c *collector, settings *settingsStore, types *typeCounter, term
 		mux.HandleFunc("GET /api/session", auth.handleStatus(gate))
 		mux.HandleFunc("PUT /api/session/duration", auth.handleDuration(gate))
 		mux.HandleFunc("POST /api/logout", auth.handleLogout(gate))
+		mux.HandleFunc("GET /api/devices", auth.handleDevices(gate))
+		mux.HandleFunc("DELETE /api/devices/", auth.handleDismiss(gate))
 	}
 	var audit *auditLog
 	if auth != nil && auth.audit != nil {
@@ -1797,9 +1802,6 @@ func run() error {
 		if *cert == "" {
 			log.Print("Warning: HTTP sends terminal input, including passwords, in clear text. Use HTTPS or Tailscale.")
 		}
-	}
-	if chat != nil && terminal != nil {
-		chat.migrateSSH = terminal.migrateOwner
 	}
 	var services []*service
 	if *file != "" {
@@ -2506,6 +2508,13 @@ const pageHTML = `<!doctype html>
 <section class="card langs"><h2 data-t="lang"></h2><p class="hint" data-t="lang.hint"></p>
 <div class="pair" role="group" data-t-label="lang"><button type="button" data-lang="system" data-t="auto"></button></div></section>
 <p id="settings-note" class="settings-note" role="status"></p>
+<section id="devices" class="card audit" hidden>
+<div class="log-head"><h2 data-t="devices.title"></h2><span id="device-count"></span><div class="log-tools"><button type="button" id="device-add" data-t="devices.add" hidden></button></div></div>
+<p class="log-hint" data-t="devices.hint"></p>
+<p class="log-note" role="status"></p>
+<div id="device-code" role="status" hidden><b></b><span></span></div>
+<div id="device-list" class="log-list" hidden></div>
+</section>
 <section id="activity-log" class="card audit">
 <div class="log-head"><h2 data-t="log.title"></h2><div class="log-tools"><div id="log-filters" role="group" data-t-label="log.title" hidden></div><button type="button" id="log-refresh" data-t="log.refresh" hidden></button></div></div>
 <p class="log-hint" data-t="log.hint"></p>
@@ -2685,6 +2694,7 @@ dd{margin-top:3px;white-space:nowrap}
 .cell h3{display:flex;align-items:center;gap:10px;color:var(--text)}
 .cell svg{flex:none;width:34px;height:34px}
 .cell p{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;min-height:calc(11*var(--big));margin-top:2px;color:var(--muted);overflow-wrap:anywhere}
+.cell .pips{flex-basis:40px}
 .cell b{margin-left:auto;color:var(--c,var(--text));font-size:calc(10*var(--big));line-height:1.1;white-space:nowrap}
 .cell.old b{opacity:.5}
 .pips{flex:1 1 56px;max-width:154px;height:8px;background:linear-gradient(90deg,var(--c) var(--on),var(--free) 0);-webkit-mask:radial-gradient(circle,#000 2.5px,transparent 3.1px) 0 0/7px 8px round;mask:radial-gradient(circle,#000 2.5px,transparent 3.1px) 0 0/7px 8px round}
@@ -3008,7 +3018,7 @@ h3{font-size:inherit;font-weight:400;color:var(--accent)}
 
 /* Settings */
 @media (max-width:699px){
-#settings #activity-log{padding:14px 12px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line),var(--shadow);margin-top:14px}
+#settings :is(#devices,#activity-log){padding:14px 12px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line),var(--shadow);margin-top:14px}
 .log-tools{margin-left:0;width:100%}
 .log-peer{margin-left:0}
 .log-row{gap:4px 8px;padding:8px 10px}
@@ -3031,13 +3041,19 @@ noscript{line-height:1.4}
 .settings-note{color:var(--muted);padding:0 4px}
 .settings-note.error{color:var(--g5)}
 .settings-note:empty{display:none}
-#settings #activity-log{display:flex;flex-direction:column;gap:12px}
-#settings #activity-log h2{float:none}
+#settings :is(#devices,#activity-log):not([hidden]){display:flex;flex-direction:column;gap:12px}
+#settings :is(#devices,#activity-log) h2{float:none}
 .log-head,.log-tools,#log-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .log-tools{margin-left:auto}
-#log-filters button,#log-refresh{border:1px solid var(--line);border-radius:8px;background:none;color:var(--muted);font:inherit;padding:5px 10px;cursor:pointer}
-#log-refresh{border-color:var(--free);color:var(--text)}
-#log-filters button:hover,#log-filters [aria-pressed=true],#log-refresh:hover{border-color:var(--accent);color:var(--text)}
+:is(.log-tools,.log-row) button{border:1px solid var(--line);border-radius:8px;background:none;color:var(--muted);font:inherit;padding:5px 10px;cursor:pointer}
+#log-refresh,#device-add,.log-row button{border-color:var(--free);color:var(--text)}
+:is(.log-tools,.log-row) button:hover,#log-filters [aria-pressed=true]{border-color:var(--accent);color:var(--text)}
+.log-row button{margin-left:auto}
+#device-list .log-detail{flex:1 1 200px}
+#device-count{color:var(--muted)}
+#device-code:not([hidden]){display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap;padding:12px;border:1px solid var(--accent);border-radius:10px;line-height:1.35}
+#device-code b{color:var(--accent);font-size:calc(10*var(--big));line-height:1.2;letter-spacing:calc(2*var(--p));user-select:all;white-space:nowrap}
+#device-code span{flex:1 1 240px}
 #log-filters [aria-pressed=true]{background:var(--nav);color:var(--accent)}
 .log-hint,.log-note{color:var(--muted);line-height:1.35}
 .log-note:empty{display:none}
@@ -3242,6 +3258,7 @@ const scriptJS = `
   var SETTINGS_ENDPOINT = /*SETTINGS-API*/;
   var LOG_ENDPOINT = /*LOG-API*/;
   var SESSION_ENDPOINT = /*SESSION-API*/;
+  var DEVICES_ENDPOINT = /*DEVICES-API*/;
   var LOG_STATE = /*LOG-STATE*/;
   var LANG_KEY = 'lildashboard-lang';
   var MONO_KEY = 'lildashboard-terminal-mono';
@@ -3292,6 +3309,7 @@ const scriptJS = `
     if (line) { endHover(); $('tip').hidden = true; connection(); }
     draw();
     drawSettingsNote();
+    drawDevices();
     drawLog();
     // Die Zeichenflächen messen und zeichnen Texte, sobald die Schrift bereitsteht.
     return document.fonts.load('20px ' + FONT).then(function () { fontsReady++; queueDraw(); });
@@ -5253,9 +5271,23 @@ const scriptJS = `
     } else setReset(renew, 'limit', c.reset, '');
   }
 
-  // Kurzform im Dashboard: je Anbieter das kürzeste Fenster mit Wert, es sei
-  // denn, ein anderes ist fast aufgebraucht und voller.
+  // Kurzform im Dashboard: je Anbieter der Verbrauch der Woche, bei OpenRouter der Betrag. Ist ein
+  // anderes Fenster fast aufgebraucht, steht es dabei. Nennt ein Anbieter keinen Wochenwert, zeigt
+  // die Zeile seinen echten Wert unter dem eigenen Namen und sagt das dazu.
   var NEARLY = 0.85;
+  function weekOf(p) { return (p.windows || []).find(function (w) { return /^(1w|7d)$/.test(w.label); }); }
+  function briefOf(p) {
+    var week = weekOf(p), c = p.credit || {}, share = week ? shareOf(week) : null;
+    var others = (p.windows || []).filter(function (w) { return w !== week && has(shareOf(w)); });
+    var full = others.find(function (w) { return shareOf(w) >= NEARLY; }), last = others[others.length - 1];
+    function named(w, more) { return windowName(w.label, true) + more; }
+    if (has(share)) return { name: t('week') + (full ? ' · ' + named(full, ' ' + shareText(shareOf(full))) : ''), share: share, text: shareText(share) };
+    if (has(c.week)) return { name: t('week'), text: dec2(c.week) + '\u00a0USD' };
+    if (week && isOver(week)) return { name: t('week') + ' · ' + t('next'), text: '—' };
+    if (last) return { name: named(last, ' · ' + t('noweek')), share: shareOf(last), text: shareText(shareOf(last)) };
+    if (has(c.day)) return { name: t('today') + ' · ' + t('noweek'), text: dec2(c.day) + '\u00a0USD' };
+    return { name: p.note ? say(p.note) : p.state === 'pending' ? t('query.pending') : say('unreported'), text: '—' };
+  }
   function drawBrief(d) {
     var list = d.usage || [], box = $('brief').querySelector('.cells');
     $('brief').hidden = !list.length;
@@ -5271,21 +5303,112 @@ const scriptJS = `
       }));
     }
     list.forEach(function (p, i) {
-      var cell = box.children[i], row = cell.lastChild, pips = row.children[1], best = null, share = null;
-      (p.windows || []).forEach(function (w) {
-        var s = shareOf(w);
-        if (has(s) && (!best || (s >= NEARLY && s > share))) { best = w; share = s; }
-      });
-      var known = best || (p.credit && has(p.credit.day));
+      var cell = box.children[i], row = cell.lastChild, pips = row.children[1], now = briefOf(p);
       cell.className = 'cell' + (p.state === 'old' ? ' old' : '');
-      setText(row.firstChild, best ? windowName(best.label, true) : known ? t('today') :
-        p.note ? say(p.note) : p.state === 'pending' ? t('query.pending') : say('unreported'));
-      setText(row.lastChild, best ? shareText(share) : known ? dec2(p.credit.day) + '\u00a0USD' : '—');
-      row.style.setProperty('--c', best ? heat(share) : C.text);
-      pips.hidden = !best;
+      setText(row.firstChild, now.name);
+      setText(row.lastChild, now.text);
+      row.style.setProperty('--c', has(now.share) ? heat(now.share) : C.text);
+      pips.hidden = !has(now.share);
       var n = Math.max(1, Math.round(pips.clientWidth / 7));
-      pips.style.setProperty('--on', 100 * lit(share, n) / n + '%');
+      pips.style.setProperty('--on', 100 * lit(now.share, n) / n + '%');
     });
+  }
+
+  // ---- Angemeldete Geräte
+
+  var devices = null, deviceNote = '', deviceCode = null, deviceTimer = 0;
+  function deviceLabel(d) { return d.name || t('chat.unknown'); }
+  function drawDevices() {
+    var card = $('devices');
+    if (!card) return;
+    card.hidden = !demo && LOG_STATE !== 'live';
+    if (card.hidden) return;
+    var note = card.querySelector('.log-note'), list = $('device-list'), code = $('device-code');
+    note.replaceChildren();
+    note.classList.toggle('error', deviceNote === 'chat.error' || deviceNote === 'log.error');
+    if (deviceNote) note.append(t(deviceNote));
+    if (deviceNote === 'devices.locked') ['chat', 'terminal'].forEach(function (id) {
+      if (id === 'chat' ? !chat : !terminal) return;
+      var a = el('a', '', t(id));
+      a.href = '#' + id;
+      note.append(a);
+    });
+    setText($('device-count'), devices ? devices.used + ' / ' + devices.max : '');
+    $('device-add').hidden = !devices || !devices.canAdd;
+    code.hidden = !deviceCode;
+    if (deviceCode) {
+      setText(code.firstChild, deviceCode.code);
+      setText(code.lastChild, t('devices.code', { time: clock(deviceCode.expiresAt) }));
+    }
+    list.hidden = !devices;
+    list.replaceChildren.apply(list, (devices ? devices.devices : []).map(function (d) {
+      var row = el('div', 'log-row'), out = el('button', '', t('term.logout'));
+      var where = [d.chat && t('chat'), d.users.length && t('terminal') + ' (' + d.users.join(', ') + ')'].filter(Boolean).join(', ');
+      out.type = 'button';
+      out.onclick = function () {
+        if (d.current || confirm(t('devices.confirm', { device: deviceLabel(d) }))) dismiss(d);
+      };
+      row.append(el('i', 'log-dot'), el('span', 'log-ev', deviceLabel(d)));
+      if (d.current) row.append(el('span', 'log-scope', t('devices.this')));
+      row.append(el('span', 'log-detail', [where, t('devices.used', { time: new Date(d.lastUsed).toLocaleString(LOCALE) })].join(' · ')), out);
+      return row;
+    }));
+  }
+  function deviceCall(method, path) {
+    return fetch(DEVICES_ENDPOINT + path, { method: method, cache: 'no-store', credentials: 'same-origin',
+      headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' }, body: method === 'GET' ? undefined : '{}' });
+  }
+  async function loadDevices() {
+    if (demo || !DEVICES_ENDPOINT) {
+      if (demo && !devices) devices = demo.devices();
+      drawDevices();
+      return;
+    }
+    var before = devices && devices.devices.length;
+    try {
+      var state = await fetch(SESSION_ENDPOINT, { cache: 'no-store', credentials: 'same-origin' });
+      if (!state.ok) throw new Error();
+      var res = (await state.json()).authenticated ? await deviceCall('GET', '') : null;
+      if (res && !res.ok && res.status !== 401) throw new Error();
+      devices = res && res.ok ? await res.json() : null;
+      deviceNote = devices ? '' : 'devices.locked';
+      // Das neue Gerät ist da, der Code verbraucht.
+      if (!devices || before && devices.devices.length > before) deviceCode = null;
+    } catch (_) {
+      devices = null;
+      deviceNote = 'log.error';
+    }
+    drawDevices();
+    clearTimeout(deviceTimer);
+    if (deviceCode && Date.now() >= deviceCode.expiresAt) { deviceCode = null; drawDevices(); }
+    if (deviceCode) deviceTimer = setTimeout(function () { if (view === 'settings') loadDevices(); }, 3000);
+  }
+  async function dismiss(d) {
+    if (demo) {
+      devices.devices = devices.devices.filter(function (o) { return o !== d; });
+      devices.used = devices.devices.length;
+      drawDevices();
+      return;
+    }
+    try {
+      var res = await deviceCall('DELETE', '/' + d.id);
+      if (!res.ok && res.status !== 404) throw new Error();
+    } catch (_) {
+      deviceNote = 'chat.error';
+      drawDevices();
+      return;
+    }
+    if (d.current) dispatchEvent(new Event('lilsession'));
+    else loadDevices();
+    loadLog();
+  }
+  async function addDevice() {
+    try {
+      deviceCode = demo ? demo.code() : await deviceCall('POST', '/code').then(function (res) { return res.ok ? res.json() : Promise.reject(); });
+      deviceNote = '';
+      if (!demo) { loadDevices(); loadLog(); }
+    } catch (_) { deviceNote = 'chat.error'; }
+    drawDevices();
   }
 
   // ---- Geteilte Einstellungen & Protokoll
@@ -5815,7 +5938,7 @@ const scriptJS = `
       stopDrives();
       loadDrives();
       loadSettings();
-      if (view === 'settings') loadLog();
+      if (view === 'settings') { loadDevices(); loadLog(); }
     }
     if (!expiry) {
       if (linkState === 'offline') {
@@ -5845,7 +5968,8 @@ const scriptJS = `
       stopDrives();
       loadDrives();
       if (view === 'settings' || view === 'processes' || view === 'terminal') loadSettings();
-      if (view === 'settings') loadLog();
+      if (view === 'settings') { loadDevices(); loadLog(); }
+      else deviceCode = null;
       tasks = null; // beim nächsten Öffnen wäre die Liste veraltet
       endHover();
       $('main').dataset.view = view;
@@ -5882,7 +6006,7 @@ const scriptJS = `
     if (e.key === MONO_KEY) { monoChoice = stored(MONO_KEY) === '1'; if (terminal && terminal.setMono) terminal.setMono(monoChoice); }
   });
   addEventListener('lilsession', function () {
-    if (view === 'settings') loadLog();
+    if (view === 'settings') { loadDevices(); loadLog(); }
   });
 
   document.addEventListener('DOMContentLoaded', function () {
@@ -5891,6 +6015,7 @@ const scriptJS = `
     monoChoice = stored(MONO_KEY) === '1';
     buildTasks();
     buildLog();
+    $('device-add').onclick = addDevice;
     drawSettingsNote();
     if ($('chat-panel')) {
       chat = buildChat();
@@ -5943,7 +6068,7 @@ const scriptJS = `
     new ResizeObserver(queueDraw).observe($('main'));
     applyLang();
     loadSettings();
-    if (view === 'settings') loadLog();
+    if (view === 'settings') { loadDevices(); loadLog(); }
   });
 })();
 `

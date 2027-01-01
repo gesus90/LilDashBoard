@@ -40,7 +40,7 @@ LilDashBoard creates these files as needed, except for the two keys:
 |---|---|
 | `~/.config/lildashboard/settings.json` | Shared settings and session duration |
 | `~/.config/lildashboard/zai.key`, `openrouter.key` | Your API keys |
-| `~/.local/share/lildashboard/auth/sessions.json` | Hashes of active logins |
+| `~/.local/share/lildashboard/auth/sessions.json` | [Signed-in devices](security.md#logins-and-devices) with the hashes of their tokens |
 | `~/.local/share/lildashboard/log/` | [Activity log](security.md#activity-log) |
 | `~/.local/share/lildashboard/chat/` | LilChat: single-use code and data per working directory |
 | `~/.cache/lildashboard/filetypes.json` | Last count of the file types |

@@ -3,7 +3,8 @@
     var input = $('chat-text'), manager = $('chat-manager'), picker = $('chat-picker'), info = $('chat-right'), sessionDialog = $('chat-session-dialog');
     var headers = panel.querySelectorAll('.chat-provider');
     var providers = [], provider, model, level = '', yolo = false, sessions = [], current = '', archive = false;
-    var parts = new Map(), busy = false, sending = false, retry = null, locale, usageStamp, host;
+    // busy gilt für den gerade gezeigten Chat. In anderen kann gleichzeitig gearbeitet werden.
+    var parts = new Map(), busy = false, sending = false, linked = true, retry = null, locale, usageStamp, host;
     var sessionState = { days: 5, expiresAt: 0, hasTerminal: false };
     var names = { opencode: 'OpenCode Zen', 'zai-coding-plan': 'Z.AI', openrouter: 'OpenRouter', codex: 'OpenAI Codex', claude: 'Anthropic Claude', agy: 'Gemini · agy' };
     var logos = { opencode: 'opencode', 'zai-coding-plan': 'zai', openrouter: 'openrouter', codex: 'codex', claude: 'claude', agy: 'agy' };
@@ -37,7 +38,8 @@
       if (id === 'openrouter') i.firstChild.classList.add('chat-router');
       return i.firstChild;
     }
-    function selected() { return sessions.find(function (s) { return s.id === current; }); }
+    function byID(id) { return sessions.find(function (s) { return s.id === id; }); }
+    function selected() { return byID(current); }
     function providerHeader(session) {
       // Auch nicht mehr angebotene Modelle in alten Sessions benennen.
       var saved = session && session.model;
@@ -57,9 +59,10 @@
       providerHeader(session);
       $('chat-send').hidden = busy;
       $('chat-stop').hidden = !busy;
-      $('chat-send').disabled = sending || readOnly || !model || !input.value.trim();
+      $('chat-send').disabled = sending || readOnly || !linked || !model || !input.value.trim();
       input.disabled = readOnly;
-      $('chat-new').disabled = $('chat-manage').disabled = busy && !demo || sending;
+      setText($('chat-link'), linked ? '' : t('connecting'));
+      $('chat-new').disabled = $('chat-manage').disabled = sending;
       $('chat-model').disabled = $('chat-level').disabled = busy && !demo || sending || readOnly;
       $('chat-yolo').disabled = busy || sending || readOnly;
       $('chat-model').replaceChildren();
@@ -141,7 +144,7 @@
           var b = button(m.id, function () {
             if (m !== model) level = initialLevel(p, m);
             var session = selected();
-            if (session && agent(p.id) !== agent((session.model || {}).providerID)) fresh();
+            if (session && agent(p.id) !== agent((session.model || {}).providerID)) leaveChat(true);
             provider = p;
             model = m;
             controls();
@@ -164,6 +167,11 @@
       $('chat-q').select();
     }
     $('chat-model').onclick = $('chat-level').onclick = function () { showModels(); };
+    $('chat-refresh').hidden = !!demo;
+    $('chat-refresh').onclick = function () {
+      picker.close();
+      send({ action: 'refresh' });
+    };
     $('chat-q').oninput = function () {
       models();
       $('chat-models').scrollTop = 0;
@@ -175,22 +183,27 @@
 
     // Links die zuletzt benutzten Chats, im Dialog auch Archiv und Aktionen.
     function sessionButton(s, detail) {
+      // Auch auf einem anderen Gerät begonnene Aufträge sind hier zu sehen.
       var b = button('', function () {
         manager.close();
         send({ action: 'open', id: s.id });
-      }, 'chat-session' + (s.id === current ? ' current' + (busy ? ' busy' : '') : ''));
+      }, 'chat-session' + (s.id === current ? ' current' : '') + (s.state ? ' ' + s.state : ''));
       var line = el('span'), saved = s.model || {};
-      b.disabled = busy && !demo || sending;
+      b.disabled = sending;
       var name = providerName(saved.providerID);
       b.title = [s.title, name, saved.id].filter(Boolean).join(' · ');
-      var sub = el('small', '', [name, detail ? saved.id : host].filter(Boolean).join(' · '));
+      var sub = el('small', '', [stateText(s), name, detail ? saved.id : host].filter(Boolean).join(' · '));
       if (detail) sub.append(el('span', '', new Date(s.time.updated).toLocaleString(LOCALE)));
       line.append(el('b', '', s.title), sub);
       b.append(logo(saved.providerID), line);
       return b;
     }
+    function stateText(s) { return s.state === 'waiting' ? label('waiting') : s.state ? t('code.running') : ''; }
     function recent() {
       var box = $('chat-recent'), last = '', today = new Date().toDateString();
+      var elsewhere = sessions.filter(function (s) { return s.state && s.id !== current; });
+      // Auf dem Handy steht die Liste hinter diesem Knopf.
+      $('chat-manage').className = elsewhere.some(function (s) { return s.state === 'waiting'; }) ? 'waiting' : elsewhere.length ? 'running' : '';
       box.replaceChildren();
       sessions.forEach(function (s) {
         if (s.time.archived) return;
@@ -215,6 +228,9 @@
     }
     function manage() {
       var list = $('chat-list'), query = $('chat-filter').value.toLowerCase();
+      // Ändert sich die Liste auf einem anderen Gerät, bleiben Auswahl und offene Aktionen.
+      var marked = Array.from(list.querySelectorAll('input:checked'), function (box) { return box.value; });
+      var unfolded = Array.from(list.querySelectorAll('.chat-menu[aria-expanded=true]'), function (b) { return b.dataset.id; });
       list.replaceChildren();
       var archived = sessions.filter(function (s) { return s.time.archived; }).length;
       setText($('chat-active'), label('active') + ' ' + (sessions.length - archived));
@@ -229,11 +245,13 @@
           actions.hidden = !actions.hidden;
           menu.setAttribute('aria-expanded', String(!actions.hidden));
         }, 'chat-menu');
+        menu.dataset.id = s.id;
         menu.setAttribute('aria-label', label('actions'));
-        menu.setAttribute('aria-expanded', 'false');
-        actions.hidden = true;
+        menu.setAttribute('aria-expanded', String(unfolded.includes(s.id)));
+        actions.hidden = !unfolded.includes(s.id);
         check.type = 'checkbox';
         check.value = s.id;
+        check.checked = marked.includes(s.id);
         check.setAttribute('aria-label', s.title);
         check.onchange = bulk;
         row.append(check, sessionButton(s, true), menu, actions);
@@ -338,20 +356,20 @@
       $('chat-error').textContent = input.value = '';
       input.style.height = '';
     }
-    // Die CLIs können Sessions nicht voneinander übernehmen.
-    function fresh() {
-      var draft = input.value;
+    // Ein laufender Auftrag arbeitet weiter, nur diese Ansicht verlässt ihn. Der Entwurf bleibt beim
+    // Wechsel zu einer anderen CLI, sie können Sessions nicht voneinander übernehmen.
+    function leaveChat(keep) {
+      var draft = keep ? input.value : '';
       clearChat();
       remember('');
+      send({ action: 'close' });
       input.value = draft;
       recent();
+      controls();
     }
     $('chat-new').onclick = $('chat-create').onclick = function () {
       manager.close();
-      clearChat();
-      remember('');
-      recent();
-      controls();
+      leaveChat(false);
       input.focus();
     };
 
@@ -383,6 +401,11 @@
     function request(r) {
       var box = el('div', 'chat-box chat-request'), fields = [];
       box.dataset.id = r.id;
+      // Es gilt die erste Antwort, egal von welchem Gerät. Sie nennt den Chat, zu dem sie gehört.
+      function decide(action, answers) {
+        lock(true);
+        send({ action: action, id: r.id, session: current, answers: answers });
+      }
       if (r.questions) {
         r.questions.forEach(function (q, i) {
           var field = el('fieldset');
@@ -410,20 +433,27 @@
             if (extra && extra.value.trim()) return [extra.value.trim()];
             return Array.from(field.querySelectorAll(':checked'), function (ch) { return ch.value; });
           });
-          if (answers.every(function (a) { return a.length; })) send({ action: 'answer', id: r.id, answers: answers });
+          if (answers.every(function (a) { return a.length; })) decide('answer', answers);
         }, 'chat-on'));
       } else {
         var text = el('div', '', agent(((selected() || {}).model || {}).providerID) + ' · ' + r.permission);
         text.append(el('code', '', (r.patterns || []).join('\n')));
-        box.append(text, button(label('allow'), function () { send({ action: 'allow', id: r.id }); }, 'chat-on'));
+        box.append(text, button(label('allow'), function () { decide('allow'); }, 'chat-on'));
       }
-      box.append(button(label('reject'), function () { send({ action: 'reject', id: r.id }); }));
+      box.append(button(label('reject'), function () { decide('reject'); }));
       asks.append(box);
       controls();
+    }
+    function lock(on) {
+      asks.querySelectorAll('button').forEach(function (b) { b.disabled = on; });
     }
     function history(d) {
       var same = current === d.id, last = d.messages[d.messages.length - 1];
       var draft = same ? input.value : '', error = same ? $('chat-error').textContent : '';
+      // Brach die Verbindung beim Senden ab, zeigt der Verlauf, ob die Nachricht noch ankam.
+      var asked = d.messages.filter(function (m) { return m.info.role === 'user'; }).pop();
+      if (unsure && asked && textOf(asked) === draft) draft = '';
+      unsure = false;
       clearChat();
       // Ohne Antwort steht der Fehler nicht im Verlauf.
       if (!last || last.info.role === 'user') $('chat-error').textContent = error;
@@ -436,7 +466,7 @@
       d.messages.forEach(function (m, i) {
         var next = d.messages[i + 1], failed = m.info.error, hint = '';
         if (m.info.role === 'user') {
-          messages.append(el('div', 'chat-me', m.parts.map(function (p) { return p.text; }).join('\n')));
+          messages.append(el('div', 'chat-me', textOf(m)));
           return;
         }
         // Ein Auftrag kann aus mehreren Antworten bestehen. Nur die letzte darf nicht leer sein.
@@ -446,19 +476,36 @@
         var body = reply();
         m.parts.forEach(function (p) { renderPart(p, body); });
         if (hint) body.append(el('small', '', label(hint)));
+        if (d.live && m === last) liveReply = body;
       });
+      // Hier wird gerade gearbeitet, vielleicht auf einem anderen Gerät begonnen.
+      if (d.live) {
+        busy = true;
+        yolo = !!d.live.yolo;
+        retry = d.live.retry || null;
+        d.live.asks.forEach(request);
+      }
       controls();
       recent();
     }
-    var liveReply;
-    function receive(type, d) {
+    function textOf(m) { return m.parts.map(function (p) { return p.text; }).join('\n'); }
+    var liveReply, unsure = false;
+    function receive(type, d, session) {
+      if (session && session !== current) return; // von einem Chat, den diese Ansicht schon verlassen hat
       var bottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
       switch (type) {
         case 'ready':
+          // Nach einem Neuverbinden bleibt die Auswahl, solange es das Modell noch gibt.
+          var was = model && model.id, by = provider && provider.id;
           providers = d.providers;
-          provider = providers.find(function (p) { return p.models.length; });
-          model = provider && provider.models[0];
-          level = initialLevel(provider, model);
+          provider = providers.find(function (p) { return p.id === by; });
+          model = provider && provider.models.find(function (m) { return m.id === was; });
+          if (!model) {
+            provider = providers.find(function (p) { return p.models.length; });
+            model = provider && provider.models[0];
+            level = initialLevel(provider, model);
+          } else if (!model.variants.includes(level)) level = initialLevel(provider, model);
+          linked = true;
           $('chat-folder').textContent = d.folder;
           if (!demo) $('chat-login').hidden = true;
           panel.hidden = false;
@@ -470,10 +517,23 @@
           break;
         case 'sessions':
           sessions = d.sort(function (a, b) { return b.metadata.pinned - a.metadata.pinned || b.time.updated - a.time.updated; });
-          if (current && !selected()) { clearChat(); remember(''); }
+          if (current && !selected()) { // vielleicht auf einem anderen Gerät gelöscht
+            var draft = input.value;
+            clearChat();
+            remember('');
+            input.value = draft;
+          }
           recent();
           if (manager.open) manage();
           controls();
+          break;
+        case 'state':
+          var busyOne = byID(d.id);
+          if (busyOne && busyOne.state !== d.state) {
+            busyOne.state = d.state;
+            recent();
+            if (manager.open) manage();
+          }
           break;
         case 'history':
           // Wer während der Antwort weiter oben liest, bleibt dort.
@@ -484,25 +544,28 @@
           feed.scrollTop = top;
           break;
         case 'sessionModel':
-          var session = sessions.find(function (s) { return s.id === d.id; });
-          if (session) {
-            session.model = d.model;
+          var changed = byID(d.id);
+          if (changed) {
+            changed.model = d.model;
             recent();
           }
           break;
         case 'started':
-          current = d;
-          remember(d);
-          sending = false;
+          // Kommt die Nachricht von einem anderen Gerät, bleibt der eigene Entwurf stehen.
+          if (d.own) {
+            current = d.id;
+            remember(d.id);
+            sending = input.readOnly = false;
+            input.value = input.style.height = '';
+          } else if (current !== d.id) break;
           busy = true;
-          liveReply = null;
-          messages.append(el('div', 'chat-me', input.value));
-          input.value = input.style.height = '';
-          input.readOnly = false;
+          yolo = !!d.yolo;
+          retry = liveReply = null;
+          messages.append(el('div', 'chat-me', d.text));
           $('chat-error').textContent = '';
           controls();
           recent();
-          bottom = true;
+          bottom = bottom || d.own;
           break;
         case 'part':
           if (retry) { retry = null; controls(); }
@@ -520,6 +583,7 @@
         case 'retry': retry = d; controls(); break;
         case 'error':
           sending = input.readOnly = false;
+          lock(false);
           $('chat-error').textContent = label(d === 'model' ? 'modelError' : d === 'request' ? 'error' : d);
           manager.close();
           controls();
@@ -530,7 +594,7 @@
     input.oninput = function () {
       input.style.height = 'auto';
       input.style.height = input.scrollHeight + 'px';
-      $('chat-send').disabled = busy || sending || !model || !input.value.trim();
+      $('chat-send').disabled = busy || sending || !linked || !model || !input.value.trim();
     };
     input.onkeydown = function (e) {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !busy) {
@@ -549,9 +613,7 @@
     // OpenRouter hat nur mit Betrag und Limit einen bestimmbaren Anteil.
     function usagePanel() {
       var rows = (data && data.usage || []).map(function (p) {
-        var windows = p.windows || [], c = p.credit;
-        var w = windows.find(function (v) { return /^(1w|7d)$/.test(v.label) && has(shareOf(v)); }) ||
-          windows.find(function (v) { return has(shareOf(v)); });
+        var c = p.credit, w = [weekOf(p)].concat(p.windows).find(function (v) { return v && has(shareOf(v)); });
         var share = w ? shareOf(w) : c && c.limit > 0 && has(c.left) && !isOver(c) ? Math.max(0, 1 - c.left / c.limit) : null;
         return [PROVIDERS[p.id][0], w ? windowName(w.label, true) : c && has(share) && c.period ? t(c.period === 'day' ? 'today' : c.period) : '', share, p.state === 'old'];
       });
@@ -583,11 +645,9 @@
       });
     }
     function draw() {
+      if (!demo) checkSession(false);
       if (panel.hidden) {
-        if (!demo) {
-          $('chat-code').placeholder = label('code');
-          checkSession(false);
-        }
+        if (!demo) $('chat-code').placeholder = label('code');
         return;
       }
       var nextHost = data && data.host || '—';

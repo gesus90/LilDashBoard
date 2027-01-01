@@ -15,29 +15,61 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
 
 // Codex, Claude Code und agy laufen über ihre installierten CLIs, mit deren eigener
-// Anmeldung. Jeder Auftrag geht an genau einen dieser Adapter oder an OpenCode.
+// Anmeldung. Jeder Auftrag geht an genau einen dieser Adapter oder an OpenCode. Je Session
+// läuft höchstens einer, verschiedene Sessions arbeiten unabhängig voneinander.
 type chatAgent interface {
+	// history darf neben allen anderen Aufrufen laufen.
 	history(id string) ([]chatMessage, error)
 	// prompt beginnt einen Auftrag, ohne ID in einer neuen Session.
 	prompt(cmd chatCommand) (string, error)
 	fork(id string) (string, error)
 	remove(id string) error
-	reply(cmd chatCommand) error
-	abort()
+	reply(id string, cmd chatCommand) error
+	abort(id string)
 	stop()
 }
 
-// agentEvent ist eine Meldung zum laufenden Auftrag, schon in der Form für den Browser.
+// agentEvent ist eine Meldung zu einem laufenden Auftrag, schon in der Form für den Browser.
 type agentEvent struct {
 	Session, Kind string // part, delta, ask, cancel, retry, error, idle oder gone
 	ID, Text      string
 	Part          chatPart
 	Ask           chatRequest
+}
+
+// agentQueue nimmt Meldungen an, ohne je zu warten. Während der Chat auf die Antwort einer CLI
+// wartet, arbeiten Aufträge in anderen Sessions weiter. Müssten ihre Meldungen anstehen, käme
+// auch die Antwort nicht mehr durch.
+type agentQueue struct {
+	mu    sync.Mutex
+	list  []agentEvent
+	ready chan struct{}
+}
+
+func newAgentQueue() *agentQueue { return &agentQueue{ready: make(chan struct{}, 1)} }
+
+func (q *agentQueue) put(e agentEvent) {
+	q.mu.Lock()
+	q.list = append(q.list, e)
+	q.mu.Unlock()
+	select {
+	case q.ready <- struct{}{}:
+	default:
+	}
+}
+
+func (q *agentQueue) take() []agentEvent {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	list := q.list
+	q.list = nil
+	return list
 }
 
 var (

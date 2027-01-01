@@ -57,7 +57,7 @@ func terminalHTML(demo bool) string {
 		`<div class="term-presets" id="term-presets"></div></form>` +
 		`<small id="term-duration-expiry"></small>` +
 		`<p id="term-duration-note" role="status"></p>` +
-		`<small data-t="term.restart"></small></dialog>`
+		`<small data-t="term.restart"></small><a href="#settings" data-t="devices.title"></a></dialog>`
 	if demo {
 		actions = `<button type="button" id="term-duration-btn" aria-haspopup="dialog" data-t-label="chat.duration"></button>`
 		dialogs = `<dialog id="term-duration-dialog" class="term-dialog" data-t-label="chat.duration">` +
@@ -69,7 +69,7 @@ func terminalHTML(demo bool) string {
 			`<div class="term-presets" id="term-presets"></div></form>` +
 			`<small id="term-duration-expiry"></small>` +
 			`<p id="term-duration-note" role="status"></p>` +
-			`<small data-t="term.restart"></small></dialog>`
+			`<small data-t="term.restart"></small><a href="#settings" data-t="devices.title"></a></dialog>`
 		login, screen = "", `<div id="term-screen"></div>`
 	}
 	return `<div id="terminal" hidden>` + login + strings.NewReplacer("/*SCREEN*/", screen, "/*DISCONNECT*/", actions, "/*KEYS*/", terminalKeys).Replace(terminalSession) + dialogs + "</div>\n"

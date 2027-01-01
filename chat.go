@@ -10,9 +10,11 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -22,53 +24,40 @@ import (
 )
 
 // OpenCode, Codex, Claude Code und agy laufen mit den Rechten des Dienstkontos. Nur dieses Konto darf
-// sich anmelden. Der Einmalcode ist lokal (auch per SSH) lesbar und gehört
-// weder in die URL noch in Cookies. Nach gültigem Einmalcode hält ein gehashtes
-// Sitzungstoken (HttpOnly-Cookie) die Anmeldung aufrecht. Während eines Chats gibt es keinen Code.
+// sich anmelden. Der Einmalcode ist lokal (auch per SSH) lesbar und gehört weder in die URL noch in
+// Cookies. Nach gültigem Einmalcode hält ein gehashtes Sitzungstoken (HttpOnly-Cookie) die Anmeldung
+// aufrecht. Solange Agenten laufen, liegt kein Code auf der Festplatte, sie könnten ihn sonst lesen
+// und sich selbst etwas erlauben. Für weitere Geräte zeigt dann ein angemeldeter Browser einen Code,
+// der nur im Arbeitsspeicher steht.
 type chatServer struct {
-	gate       terminalServer
-	dir        *os.File
-	auth       *authStore
-	ownsAuth   bool
-	migrateSSH func(oldHash, newHash string)
-	options    chatOptions
+	gate     terminalServer
+	dir      *os.File
+	auth     *authStore
+	ownsAuth bool
+	options  chatOptions
+	linger   [2]time.Duration // Wartezeit ohne Browser: ohne und mit laufendem Auftrag
+	fresh    time.Duration
 
 	mu      sync.Mutex
 	code    string
+	pair    pairing
 	stopped bool
-	conn    *chatConn
+	hub     *chatHub
+	conns   map[*chatConn]bool
 	wg      sync.WaitGroup
 }
 
-type chatConn struct {
-	hash       string
-	ws         *websocket.Conn
-	cancel     context.CancelFunc
-	done       chan struct{}
-	durationCh chan struct{}
-
-	mu         sync.Mutex
-	closeCode  int
-	superseded bool
+// pairing ist der Code für ein weiteres Gerät.
+type pairing struct {
+	code   string
+	device string // hat ihn erzeugt
+	until  time.Time
 }
 
-func (c *chatConn) stop(code int, superseded bool) {
-	c.mu.Lock()
-	if c.closeCode == 0 {
-		c.closeCode = code
-	}
-	if superseded {
-		c.superseded = true
-	}
-	c.mu.Unlock()
-	c.cancel()
-}
-
-func (c *chatConn) reason() (code int, superseded bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.closeCode, c.superseded
-}
+const (
+	pairingFor      = 10 * time.Minute
+	pairingAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // ohne leicht verwechselbare Zeichen
+)
 
 func newChat(host, home, router, zai, agy, codex, claude string, shared *authStore) (*chatServer, error) {
 	if err := validatePrivateHost(host); err != nil {
@@ -112,9 +101,12 @@ func newChat(host, home, router, zai, agy, codex, claude string, shared *authSto
 		dir:      dir,
 		auth:     auth,
 		ownsAuth: ownsAuth,
+		linger:   [2]time.Duration{chatIdleLinger, chatBusyLinger},
+		fresh:    chatFresh,
+		conns:    map[*chatConn]bool{},
 		options:  chatOptions{cwd: cwd, home: home, root: path, router: router, zai: zai, agy: agy, codex: codex, claude: claude},
 	}
-	auth.addRevokeHook(s.revokeSessions)
+	auth.addRevokeHook(s.recheck)
 	auth.addDurationHook(s.notifyDuration)
 	if err := s.issue(); err != nil {
 		s.close()
@@ -126,9 +118,11 @@ func newChat(host, home, router, zai, agy, codex, claude string, shared *authSto
 func (s *chatServer) close() {
 	s.mu.Lock()
 	s.stopped = true
-	conn := s.conn
-	if conn != nil {
-		conn.stop(websocket.CloseGoingAway, false)
+	if s.hub != nil {
+		s.hub.cancel()
+	}
+	for c := range s.conns {
+		c.stop(websocket.CloseGoingAway)
 	}
 	s.mu.Unlock()
 	s.wg.Wait()
@@ -142,36 +136,46 @@ func (s *chatServer) close() {
 	}
 }
 
-func (s *chatServer) revokeSessions(hashes []string, code int) {
+// recheck folgt jeder Änderung an den Anmeldungen ids. Nur deren Verbindungen enden.
+func (s *chatServer) recheck(ids []string, code int) {
 	s.mu.Lock()
-	conn := s.conn
-	if conn != nil {
-		for _, h := range hashes {
-			if conn.hash == h {
-				conn.stop(code, false)
-				break
-			}
+	defer s.mu.Unlock()
+	for c := range s.conns {
+		if slices.Contains(ids, c.device) && (code == closeRenewed || !s.allowed(c.device)) {
+			c.stop(code)
 		}
 	}
-	s.mu.Unlock()
+	// Ein abgemeldetes Gerät darf auch keinen Code hinterlassen.
+	if s.pair.code != "" && slices.Contains(ids, s.pair.device) && !s.allowed(s.pair.device) {
+		s.pair = pairing{}
+	}
+	// Mit dem letzten Gerät enden auch die Agenten, ohne auf ein Wiederkommen zu warten.
+	if s.hub != nil && !s.auth.anyChat() {
+		s.hub.cancel()
+	}
+}
+
+func (s *chatServer) allowed(device string) bool {
+	rec, _, ok := s.auth.get(device)
+	return ok && rec.Chat
 }
 
 func (s *chatServer) notifyDuration(_ int) {
 	s.mu.Lock()
-	conn := s.conn
-	if conn != nil {
+	defer s.mu.Unlock()
+	for c := range s.conns {
 		select {
-		case conn.durationCh <- struct{}{}:
+		case c.days <- struct{}{}:
 		default:
 		}
 	}
-	s.mu.Unlock()
 }
 
+// issue legt den nächsten Einmalcode ab, sofern keine Agenten laufen.
 func (s *chatServer) issue() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.stopped || s.conn != nil {
+	if s.stopped || s.hub != nil {
 		return nil
 	}
 	code := rand.Text()
@@ -197,9 +201,7 @@ func (s *chatServer) issue() error {
 	return nil
 }
 
-func (s *chatServer) clearCode() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *chatServer) clearCodeLocked() {
 	os.Remove(filepath.Join(s.dir.Name(), "login"))
 	s.code = ""
 }
@@ -214,6 +216,32 @@ func (s *chatServer) login(code string) bool {
 		return false
 	}
 	s.code = ""
+	return true
+}
+
+// invite erzeugt den Code für ein weiteres Gerät. Ein früherer gilt dann nicht mehr.
+func (s *chatServer) invite(device string) (code string, until time.Time) {
+	raw := make([]byte, 8)
+	rand.Read(raw) // bricht bei einem Fehler selbst ab
+	for i, b := range raw {
+		raw[i] = pairingAlphabet[int(b)%len(pairingAlphabet)]
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pair = pairing{code: string(raw), device: device, until: s.auth.now().Add(pairingFor)}
+	return string(raw[:4]) + "-" + string(raw[4:]), s.pair.until
+}
+
+// redeem nimmt so einen Code genau einmal an, auch klein oder ohne Strich geschrieben.
+func (s *chatServer) redeem(code string) bool {
+	code = strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(code))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pair.code == "" || !s.auth.now().Before(s.pair.until) || !s.allowed(s.pair.device) ||
+		subtle.ConstantTimeCompare([]byte(s.pair.code), []byte(code)) != 1 {
+		return false
+	}
+	s.pair = pairing{}
 	return true
 }
 
@@ -242,8 +270,8 @@ func decodeLoginCode(body []byte) (string, bool) {
 	return code, true
 }
 
-// handleLogin tauscht den lokalen Einmalcode einmalig gegen ein gehashtes
-// Sitzungstoken (HttpOnly, SameSite=Strict, Secure bei HTTPS).
+// handleLogin tauscht einen Einmalcode gegen ein eigenes, gehasht gespeichertes Sitzungstoken
+// (HttpOnly, SameSite=Strict, Secure bei HTTPS). Andere Geräte bleiben angemeldet.
 func (s *chatServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ip, ok := s.gate.checkMutate(w, r, "/api/chat/login")
 	if !ok {
@@ -257,91 +285,153 @@ func (s *chatServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	peer := peerString(ip)
 	code, ok := decodeLoginCode(body)
 	if !ok {
-		s.auth.audit.record(auditEvent{Event: "chat.login_failed", Scope: "chat", Outcome: "failed", Peer: peer, Reason: "invalid_request"})
-		http.Error(w, "invalid login code", http.StatusBadRequest)
+		s.refuse(w, ip, "failed", "invalid_request", "invalid login code", http.StatusBadRequest)
 		return
 	}
 	if !s.gate.allowAttempt(ip, s.auth.now()) {
-		s.auth.audit.record(auditEvent{Event: "chat.login_failed", Scope: "chat", Outcome: "rate_limited", Peer: peer, Reason: "rate_limit"})
-		http.Error(w, "too many attempts", http.StatusTooManyRequests)
+		s.refuse(w, ip, "rate_limited", "rate_limit", "too many attempts", http.StatusTooManyRequests)
 		return
 	}
-	if !s.login(code) {
-		s.auth.audit.record(auditEvent{Event: "chat.login_failed", Scope: "chat", Outcome: "failed", Peer: peer, Reason: "invalid_code"})
-		http.Error(w, "invalid code", http.StatusUnauthorized)
+	if !s.auth.room(r) { // der Code bleibt gültig
+		s.refuse(w, ip, "failed", "devices", "too many devices", http.StatusConflict)
 		return
 	}
-	rec, days, oldHash, err := s.auth.issueChat(w, r)
-	if err != nil {
-		_ = s.issue()
-		s.auth.audit.record(auditEvent{Event: "chat.login_failed", Scope: "chat", Outcome: "failed", Peer: peer, Reason: "error"})
-		http.Error(w, "could not create session", http.StatusInternalServerError)
+	if !s.login(code) && !s.redeem(code) {
+		s.refuse(w, ip, "failed", "invalid_code", "invalid code", http.StatusUnauthorized)
 		return
 	}
-	s.auth.audit.record(auditEvent{Event: "chat.login", Scope: "chat", Outcome: "ok", Peer: peer})
-	if oldHash != "" {
-		if s.migrateSSH != nil {
-			s.migrateSSH(oldHash, rec.Hash)
-		}
-		s.mu.Lock()
-		if s.conn != nil && s.conn.hash == oldHash {
-			s.conn.stop(4004, true)
-		}
-		s.mu.Unlock()
+	s.admit(w, r, ip, false)
+	if err := s.issue(); err != nil {
+		log.Print("chat: could not renew login code")
 	}
+}
+
+// handleConsole öffnet LilChat ohne Code, wenn auf diesem Gerät schon das SSH-Passwort des
+// Dienstkontos eingegeben wurde. Diese Anmeldung darf ohnehin mehr als der Chat.
+func (s *chatServer) handleConsole(w http.ResponseWriter, r *http.Request) {
+	ip, ok := s.gate.checkMutate(w, r, "/api/chat/console")
+	if !ok || !emptyObject(w, r) {
+		return
+	}
+	if _, rec, _, ok := s.auth.signedIn(w, r); !ok {
+		return
+	} else if !s.auth.ownsChat(rec) {
+		http.Error(w, "other user", http.StatusForbidden)
+		return
+	}
+	s.admit(w, r, ip, true)
+}
+
+func (s *chatServer) refuse(w http.ResponseWriter, ip netip.Addr, outcome, reason, text string, status int) {
+	s.auth.audit.record(auditEvent{Event: "chat.login_failed", Scope: "chat", Outcome: outcome, Peer: peerString(ip), Reason: reason})
+	http.Error(w, text, status)
+}
+
+func (s *chatServer) admit(w http.ResponseWriter, r *http.Request, ip netip.Addr, owner bool) {
+	rec, days, err := s.auth.enroll(w, r, true, owner)
+	if errors.Is(err, errSignedOut) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	} else if errors.Is(err, errTooManyDevices) {
+		s.refuse(w, ip, "failed", "devices", "too many devices", http.StatusConflict)
+		return
+	} else if err != nil {
+		s.refuse(w, ip, "failed", "error", "could not create session", http.StatusInternalServerError)
+		return
+	}
+	s.auth.audit.record(auditEvent{Event: "chat.login", Scope: "chat", Outcome: "ok", Peer: peerString(ip)})
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(s.auth.infoFor(rec, days))
 }
 
-func (s *chatServer) acquireConn(conn *chatConn) (ok bool, replaced bool) {
-	for range 2 {
-		s.mu.Lock()
-		if s.stopped {
-			s.mu.Unlock()
-			return false, false
-		}
-		old := s.conn
-		if old == nil {
-			s.conn = conn
-			s.wg.Add(1)
-			s.mu.Unlock()
-			return true, replaced
-		}
-		if old.hash != conn.hash {
-			s.mu.Unlock()
-			return false, false
-		}
-		// Gleiche Sitzung (z.B. Neuladen oder zweiter Tab): alte Verbindung
-		// sauber beenden, bevor die neue CLIs startet.
-		old.stop(4004, true)
-		replaced = true
-		s.mu.Unlock()
-		select {
-		case <-old.done:
-		case <-time.After(5 * time.Second):
-			return false, true
-		}
+// handleCode zeigt einem angemeldeten Browser den Code für ein weiteres Gerät.
+func (s *chatServer) handleCode(w http.ResponseWriter, r *http.Request) {
+	ip, ok := s.gate.checkMutate(w, r, devicePath+"code")
+	if !ok || !emptyObject(w, r) {
+		return
 	}
-	return false, replaced
+	_, rec, _, ok := s.auth.signedIn(w, r)
+	if !ok {
+		return
+	}
+	if !rec.Chat {
+		http.Error(w, "chat login required", http.StatusForbidden)
+		return
+	}
+	code, until := s.invite(rec.ID)
+	s.auth.audit.record(auditEvent{Event: "chat.code", Scope: "chat", Outcome: "ok", Peer: peerString(ip)})
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(chatFields{"code": code, "expiresAt": until.UnixMilli()})
 }
 
-func (s *chatServer) releaseConn(conn *chatConn) {
-	s.mu.Lock()
-	if s.conn == conn {
-		s.conn = nil
-	}
-	stopped := s.stopped
-	s.mu.Unlock()
-	_, superseded := conn.reason()
-	if !superseded && !stopped {
-		if s.issue() != nil {
-			log.Print("chat: could not renew login code")
+// attach bringt den Browser in den gemeinsamen Chat und startet ihn bei Bedarf.
+func (s *chatServer) attach(c *chatConn) (*chatHub, int) {
+	for {
+		s.mu.Lock()
+		if s.stopped || c.ctx.Err() != nil { // vielleicht gerade abgemeldet, siehe recheck
+			s.mu.Unlock()
+			return nil, websocket.CloseGoingAway
+		}
+		h := s.hub
+		if h == nil {
+			h = newChatHub(s)
+			s.hub = h
+			s.clearCodeLocked()
+			s.wg.Add(1)
+			go h.run()
+		}
+		s.mu.Unlock()
+		select {
+		case h.join <- c:
+		case <-h.done:
+			if h.code == closeNoStart {
+				return nil, h.code
+			}
+			continue // endete gerade, also von vorn
+		case <-c.ctx.Done():
+			return nil, 0
+		}
+		select {
+		case <-c.joined:
+			return h, 0
+		case <-h.done:
+			return nil, h.code
 		}
 	}
-	close(conn.done)
+}
+
+// ended gibt den Platz des Chats frei, nachdem alle Agenten beendet sind.
+func (s *chatServer) ended(h *chatHub) {
+	s.mu.Lock()
+	s.hub = nil
+	s.mu.Unlock()
+	if s.issue() != nil {
+		log.Print("chat: could not renew login code")
+	}
+	close(h.done)
+	s.wg.Done()
+}
+
+func (s *chatServer) register(c *chatConn) (code int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return websocket.CloseGoingAway
+	}
+	if len(s.conns) >= chatConnCap {
+		return websocket.CloseTryAgainLater
+	}
+	s.conns[c] = true
+	s.wg.Add(1)
+	return 0
+}
+
+func (s *chatServer) unregister(c *chatConn) {
+	s.mu.Lock()
+	delete(s.conns, c)
+	s.mu.Unlock()
 	s.wg.Done()
 }
 
@@ -349,196 +439,113 @@ func (s *chatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.gate.checkWS(w, r, "/api/chat"); !ok {
 		return
 	}
-	if s.auth == nil {
+	token, rec, days, ok := s.auth.signedIn(w, r)
+	if !ok {
+		return
+	}
+	if !rec.Chat {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	token, rec, days, present, valid := s.auth.lookup(r)
-	if !valid || !rec.Chat {
-		if present && !valid {
-			clearSessionCookie(w, r)
-		}
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	hdr := http.Header{}
-	cookie := (&http.Cookie{
-		Name:     sessionCookieName,
-		Value:    token,
-		Path:     "/api",
-		MaxAge:   rec.cookieMaxAge(days, s.auth.now()),
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-		Secure:   r.TLS != nil,
-	}).String()
-	hdr.Add("Set-Cookie", cookie)
+	hdr := http.Header{"Set-Cookie": {sessionCookie(r, token, rec.cookieMaxAge(days, s.auth.now())).String()}}
 	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second, CheckOrigin: sameOrigin}
 	ws, err := up.Upgrade(w, r, hdr)
 	if err != nil {
 		return
 	}
 	defer ws.Close()
-
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	conn := &chatConn{
-		hash:       rec.Hash,
-		ws:         ws,
-		cancel:     cancel,
-		done:       make(chan struct{}),
-		durationCh: make(chan struct{}, 1),
-	}
-	if ok, _ := s.acquireConn(conn); !ok {
-		finishTerminal(ws, websocket.CloseTryAgainLater)
+	c := newChatConn(r.Context(), ws, rec)
+	defer c.cancel()
+	c.view.allowed = func() bool { return s.allowed(c.device) }
+	if code := s.register(c); code != 0 {
+		finishTerminal(ws, code)
 		return
 	}
-	defer s.releaseConn(conn)
-	s.clearCode()
-
-	rec, days, ok := s.auth.touch(conn.hash, s.auth.now())
-	if !ok || !rec.Chat {
-		finishTerminal(ws, 4001)
-		return
-	}
-
+	defer s.unregister(c)
 	commands := make(chan chatCommand, 4)
-	ws.SetReadLimit(64 << 10)
-	alive := func(string) error { return ws.SetReadDeadline(time.Now().Add(time.Minute)) }
-	alive("")
-	ws.SetPongHandler(alive)
-	go func() {
-		defer cancel()
-		for {
-			var cmd chatCommand
-			kind, data, err := ws.ReadMessage()
-			if err != nil || kind != websocket.TextMessage || json.Unmarshal(data, &cmd) != nil {
-				return
-			}
-			select {
-			case commands <- cmd:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-	chat := &chatSession{options: s.options, write: func(message []byte) error {
-		ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		err := ws.WriteMessage(websocket.TextMessage, message)
-		if err != nil {
-			cancel()
-		}
-		return err
-	}}
-	updates := make(chan agentEvent, 256)
+	var wait sync.WaitGroup
+	wait.Go(func() { c.reader(commands) })
+	wait.Go(c.writer)
+	s.serve(c, commands)
+	c.cancel()
+	if code := c.reason(); code != 0 {
+		finishTerminal(ws, code)
+	}
+	ws.Close()
+	wait.Wait()
+	s.auth.flush()
+}
+
+// serve begleitet eine Verbindung bis zu ihrem Ende.
+func (s *chatServer) serve(c *chatConn, commands <-chan chatCommand) {
+	// Erst eingetragen, dann geprüft. Eine Abmeldung dazwischen hätte diese Verbindung sonst
+	// übersehen.
+	rec, days, ok := s.auth.touch(c.device, s.auth.now())
+	if !ok || !rec.Chat {
+		c.stop(closeExpired)
+		return
+	} else if rec.Hash != c.hash {
+		c.stop(closeRenewed)
+		return
+	}
+	hub, code := s.attach(c)
+	if hub == nil {
+		c.stop(code)
+		return
+	}
 	defer func() {
-		cancel()
-		chat.stop()
-		s.auth.flush()
+		select {
+		case hub.leave <- c:
+		case <-hub.ctx.Done(): // das Ende der Agenten muss er nicht abwarten
+		}
 	}()
-	events, err := chat.start(ctx, updates)
-	if err != nil || chat.init() != nil || chat.send("session", s.auth.infoFor(rec, days)) != nil {
-		finishTerminal(ws, 4002)
+	c.send("session", s.auth.infoFor(rec, days))
+	expiry := time.NewTimer(time.Hour)
+	defer expiry.Stop()
+	// watch stellt die Uhr auf den Ablauf der Anmeldung, bei 0 Tagen läuft sie nur leer mit.
+	watch := func() (sessionRecord, int, bool) {
+		rec, days, ok := s.auth.get(c.device)
+		if !ok || !rec.Chat {
+			c.stop(closeExpired)
+			return rec, days, false
+		}
+		left := time.Hour
+		if days > 0 {
+			left = max(time.UnixMilli(rec.expiresAt(days)).Sub(s.auth.now()), 0)
+		}
+		expiry.Reset(left)
+		return rec, days, true
+	}
+	if _, _, ok := watch(); !ok {
 		return
 	}
-	timeout := time.NewTimer(time.Hour)
-	timeout.Stop()
-	defer timeout.Stop()
-	var timeoutCh <-chan time.Time
-	resetTimer := func() (sessionRecord, int, bool) {
-		cur, curDays, valid := s.auth.get(conn.hash)
-		if !valid || !cur.Chat {
-			return sessionRecord{}, curDays, false
-		}
-		if !timeout.Stop() {
-			select {
-			case <-timeout.C:
-			default:
-			}
-		}
-		if curDays == 0 {
-			timeoutCh = nil
-			return cur, curDays, true
-		}
-		rem := time.UnixMilli(cur.expiresAt(curDays)).Sub(s.auth.now())
-		if rem <= 0 {
-			timeoutCh = nil
-			return sessionRecord{}, curDays, false
-		}
-		timeout.Reset(rem)
-		timeoutCh = timeout.C
-		return cur, curDays, true
-	}
-	if _, _, ok := resetTimer(); !ok {
-		finishTerminal(ws, 4001)
-		return
-	}
-	ping := time.NewTicker(25 * time.Second)
-	defer ping.Stop()
 	for {
 		select {
-		case <-ctx.Done():
-			if code, _ := conn.reason(); code != 0 {
-				finishTerminal(ws, code)
-			}
+		case <-c.ctx.Done():
 			return
-		case <-timeoutCh:
-			if s.auth.expireIfNeeded(conn.hash, s.auth.now()) {
-				finishTerminal(ws, 4001)
+		case <-expiry.C:
+			s.auth.expireIfNeeded(c.device, s.auth.now())
+			if _, _, ok := watch(); !ok {
 				return
 			}
-			if _, _, ok := resetTimer(); !ok {
-				finishTerminal(ws, 4001)
-				return
-			}
-		case <-conn.durationCh:
-			cur, curDays, ok := resetTimer()
+		case <-c.days:
+			rec, days, ok := watch()
 			if !ok {
-				finishTerminal(ws, 4001)
 				return
 			}
-			if chat.send("session", s.auth.infoFor(cur, curDays)) != nil {
-				return
-			}
-		case <-ping.C:
-			if ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) != nil {
-				return
-			}
+			c.send("session", s.auth.infoFor(rec, days))
 		case cmd := <-commands:
-			if _, _, ok := s.auth.touch(conn.hash, s.auth.now()); !ok {
-				finishTerminal(ws, 4001)
+			if _, _, ok := s.auth.touch(c.device, s.auth.now()); !ok {
+				c.stop(closeExpired)
 				return
 			}
-			if _, _, ok := resetTimer(); !ok {
-				finishTerminal(ws, 4001)
+			if _, _, ok := watch(); !ok {
 				return
 			}
-			if err := chat.command(cmd); err != nil {
-				why := "request"
-				if errors.Is(err, errAgySlash) {
-					why = "agySlash"
-				}
-				if errors.Is(err, errForked) {
-					why = "forked"
-				}
-				if chat.send("error", why) != nil {
-					return
-				}
-			}
-		case event, ok := <-events:
-			err := errOpenCodeGone
-			if ok {
-				err = chat.event(event)
-			}
-			if err != nil && ctx.Err() == nil { // sonst ist nur der Browser weg
-				log.Printf("chat: closed after an OpenCode error (%v)", err)
-				finishTerminal(ws, 4003)
-				return
-			}
-		case update := <-updates:
-			if chat.agentEvent(update) != nil && ctx.Err() == nil {
-				log.Printf("chat: closed after an agent error (%s)", update.Kind)
-				finishTerminal(ws, 4003)
-				return
+			select {
+			case hub.inbox <- chatInput{c, cmd}:
+			case <-hub.ctx.Done():
+			case <-c.ctx.Done():
 			}
 		}
 	}
@@ -546,7 +553,7 @@ func (s *chatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // start ruft die CLIs gleichzeitig auf. Fehlt eine, nennt ihre Gruppe in
 // der Modellauswahl den Grund, und die anderen bleiben nutzbar.
-func (c *chatSession) start(ctx context.Context, updates chan<- agentEvent) (events <-chan chatEvent, err error) {
+func (c *chatSession) start(ctx context.Context, updates *agentQueue) (events <-chan chatEvent, err error) {
 	if err = os.MkdirAll(c.options.directory(), 0700); err != nil {
 		return nil, err
 	}
@@ -605,15 +612,22 @@ func (c *chatSession) stop() {
 		wait.Go(agent.stop)
 	}
 	if c.api != nil {
-		if _, s := c.agent(c.current); c.busy && s == nil {
-			// Die Browserverbindung ist schon weg. OpenCode kann Werkzeuge in
-			// eigenen Prozessgruppen starten, daher vor SIGTERM selbst abbrechen.
-			cleanup, stop := context.WithTimeout(context.Background(), 2*time.Second)
-			if r, err := c.api.request(cleanup, "POST", "/session/"+c.current+"/abort", nil); err == nil {
-				r.Close()
+		// Die Browser sind schon weg. OpenCode kann Werkzeuge in eigenen Prozessgruppen
+		// starten, daher vor SIGTERM selbst abbrechen.
+		cleanup, stop := context.WithTimeout(context.Background(), 2*time.Second)
+		var aborts sync.WaitGroup
+		for id := range c.jobs {
+			if c.store.find(id) != nil {
+				continue
 			}
-			stop()
+			aborts.Go(func() {
+				if r, err := c.api.request(cleanup, "POST", "/session/"+id+"/abort", nil); err == nil {
+					r.Close()
+				}
+			})
 		}
+		aborts.Wait()
+		stop()
 		c.api.stop()
 	}
 	wait.Wait()

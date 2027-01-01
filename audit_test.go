@@ -219,12 +219,28 @@ func TestAuditLogHTTPSecurity(t *testing.T) {
 		}
 	}
 
-	// Terminal-only cookie when -chat is enabled -> 403.
+	// An open password prompt is no login -> 401.
 	wTerm := httptest.NewRecorder()
-	if _, _, _, err := auth.issueOrReuseTerminal(wTerm, terminalRequest("/api/terminal/sessions")); err != nil {
+	termRec, err := auth.startTerminal(wTerm, terminalRequest("/api/terminal/sessions"), "demo")
+	if err != nil {
 		t.Fatal(err)
 	}
 	termCookie := wTerm.Result().Cookies()[0]
+	log := func(h http.Handler, ck *http.Cookie) int {
+		r := terminalRequest("/api/log")
+		r.AddCookie(ck)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := log(h, termCookie); code != http.StatusUnauthorized {
+		t.Fatalf("unproven terminal cookie got %d, want 401", code)
+	}
+	if _, err := auth.prove(termRec.ID, "demo", false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Terminal-only cookie when -chat is enabled -> 403.
 	reqTerm := terminalRequest("/api/log")
 	reqTerm.AddCookie(termCookie)
 	wTermLog := httptest.NewRecorder()
@@ -235,7 +251,7 @@ func TestAuditLogHTTPSecurity(t *testing.T) {
 
 	// Chat cookie -> 200.
 	wChat := httptest.NewRecorder()
-	if _, _, _, err := auth.issueChat(wChat, terminalRequest("/api/chat/login")); err != nil {
+	if _, _, err := auth.enroll(wChat, terminalRequest("/api/chat/login"), true, false); err != nil {
 		t.Fatal(err)
 	}
 	chatCookie := wChat.Result().Cookies()[0]
@@ -248,7 +264,7 @@ func TestAuditLogHTTPSecurity(t *testing.T) {
 		t.Fatalf("chat cookie /api/log got %d: %s", wChatLog.Code, wChatLog.Body.String())
 	}
 
-	// Terminal-only mode (no -chat): terminal cookie IS allowed to read /api/log.
+	// Terminal-only mode (no -chat): a proven terminal login is allowed to read /api/log.
 	home2 := t.TempDir()
 	audit2, _ := openAudit(home2)
 	defer audit2.close()
@@ -258,13 +274,16 @@ func TestAuditLogHTTPSecurity(t *testing.T) {
 	term2 := &terminalServer{auth: auth2, command: func(string) *exec.Cmd { return exec.Command("true") }}
 	h2 := newHandler(&collector{}, st2, nil, term2, nil)
 	wT2 := httptest.NewRecorder()
-	auth2.issueOrReuseTerminal(wT2, terminalRequest("/api/terminal/sessions"))
-	rT2 := terminalRequest("/api/log")
-	rT2.AddCookie(wT2.Result().Cookies()[0])
-	wResp2 := httptest.NewRecorder()
-	h2.ServeHTTP(wResp2, rT2)
-	if wResp2.Code != http.StatusOK {
-		t.Fatalf("terminal-only mode /api/log got %d, want 200", wResp2.Code)
+	rec2, err := auth2.startTerminal(wT2, terminalRequest("/api/terminal/sessions"), "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := log(h2, wT2.Result().Cookies()[0]); code != http.StatusUnauthorized {
+		t.Fatalf("log readable without a password, got %d", code)
+	}
+	auth2.prove(rec2.ID, "demo", false)
+	if code := log(h2, wT2.Result().Cookies()[0]); code != http.StatusOK {
+		t.Fatalf("terminal-only mode /api/log got %d, want 200", code)
 	}
 }
 
@@ -296,8 +315,7 @@ func TestAuditLogIntegrationLifecycle(t *testing.T) {
 		}
 		return exec.Command("sh", "-c", "exec sleep 10")
 	}}
-	auth.addRevokeHook(term.revokeSessions)
-	chat.migrateSSH = term.migrateOwner
+	auth.addRevokeHook(term.recheck)
 	h := newHandler(&collector{}, st, nil, term, chat)
 
 	do := func(method, path, body string, ck *http.Cookie) *httptest.ResponseRecorder {
@@ -340,6 +358,7 @@ func TestAuditLogIntegrationLifecycle(t *testing.T) {
 	if wFailSSH.Code != 201 {
 		t.Fatalf("start fail ssh: %d", wFailSSH.Code)
 	}
+	ck = wFailSSH.Result().Cookies()[0]
 	time.Sleep(150 * time.Millisecond)
 	sshMode = "stay"
 	wStart := do("POST", "/api/terminal/sessions", `{"user":"demo","cols":80,"rows":24}`, ck)
@@ -348,6 +367,7 @@ func TestAuditLogIntegrationLifecycle(t *testing.T) {
 	}
 	var started terminalSessionInfo
 	json.Unmarshal(wStart.Body.Bytes(), &started)
+	ck = wStart.Result().Cookies()[0] // neues Token vor jeder Passworteingabe
 	if wDel := do("DELETE", "/api/terminal/sessions/"+started.ID, `{}`, ck); wDel.Code != 204 {
 		t.Fatalf("delete ssh: %d", wDel.Code)
 	}

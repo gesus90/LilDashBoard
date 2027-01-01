@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -27,7 +28,8 @@ import (
 const (
 	defaultSessionDays    = 5
 	maxSessionDays        = 365
-	maxStoredSessions     = 32
+	maxDevices            = 10 // angemeldete Browser, eine neue Anmeldung verdrängt keinen davon
+	maxDeviceUsers        = 8  // Linux-Benutzer je Browser
 	sessionCookieName     = "lildashboard_session"
 	sessionTokenBytes     = 32
 	sessionTokenLen       = 43 // base64.RawURLEncoding von 32 Byte
@@ -36,26 +38,52 @@ const (
 	sessionSweepEvery     = 30 * time.Second
 )
 
+// Gründe, aus denen der Server einen WebSocket schließt, neben den üblichen Codes. Bei 1001,
+// 4003, 4005 und 4006 verbindet sich die Seite von selbst neu.
+const (
+	closeNoSession = 4000 // diese SSH-Sitzung gibt es hier nicht (mehr)
+	closeExpired   = 4001
+	closeNoStart   = 4002 // die Agenten starten nicht
+	closeCrashed   = 4003 // ein Agent ist ausgefallen
+	closeRenewed   = 4005 // neues Token, offene Verbindungen müssen es vorweisen
+	closeRefresh   = 4006 // die Agenten starten auf Wunsch neu
+	closeRevoked   = 4007 // abgemeldet, hier oder von einem anderen Gerät aus
+)
+
 var (
 	sessionTokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 	sessionHashPattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	sessionDaysPattern  = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})$`)
+	deviceIDPattern     = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	errTooManyDevices   = errors.New("too many devices")
+	errSignedOut        = errors.New("signed out meanwhile")
 )
 
 type authData struct {
 	Days     *int            `json:"days,omitempty"`
+	Host     string          `json:"host,omitempty"` // SSH-Server, für den die Benutzer gelten, siehe bindHost
 	Sessions []sessionRecord `json:"sessions,omitempty"`
 }
 
-// Nur der SHA-256-Hash des Sitzungstokens wird gespeichert, niemals das Token selbst.
+// sessionRecord ist ein Browser. Jeder meldet sich selbst an und hat ein eigenes Token,
+// von dem nur der SHA-256-Hash gespeichert wird, niemals das Token selbst. Wechselt das
+// Token, bleibt die Kennung gleich.
 type sessionRecord struct {
+	ID       string    `json:"id,omitempty"` // öffentlich, steht in der Geräteliste
 	Hash     string    `json:"hash"`
 	Created  time.Time `json:"created"`
 	LastUsed time.Time `json:"lastUsed"`
-	Chat     bool      `json:"chat,omitempty"`
+	Device   string    `json:"device,omitempty"` // grob wie "Firefox · Linux"
+	Chat     bool      `json:"chat,omitempty"`   // Einmalcode, also Zugriff auf das Dienstkonto
 	Terminal bool      `json:"terminal,omitempty"`
+	Users    []string  `json:"users,omitempty"` // Linux-Benutzer mit geprüftem SSH-Passwort
 	Secure   bool      `json:"secure,omitempty"`
 }
+
+// signedIn gilt erst nach einem Beweis. Wer nur ein Terminal geöffnet und noch kein
+// Passwort eingegeben hat, sieht allein diese eine Sitzung. So ein Eintrag steht nur im
+// Arbeitsspeicher, zählt nicht als Gerät und endet mit der SSH-Sitzung.
+func (s sessionRecord) signedIn() bool { return s.Chat || len(s.Users) > 0 }
 
 func (s sessionRecord) expired(days int, now time.Time) bool {
 	if days == 0 {
@@ -87,20 +115,24 @@ func (s sessionRecord) cookieMaxAge(days int, now time.Time) int {
 }
 
 type sessionInfo struct {
-	Authenticated   bool  `json:"authenticated"`
-	Chat            bool  `json:"chat,omitempty"`
-	Terminal        bool  `json:"terminal,omitempty"`
-	HasChat         bool  `json:"hasChat"`
-	HasTerminal     bool  `json:"hasTerminal"`
-	Days            *int  `json:"days,omitempty"`
-	ExpiresAt       int64 `json:"expiresAt,omitempty"`
-	CanEditDuration bool  `json:"canEditDuration,omitempty"`
-	StorageError    bool  `json:"storageError,omitempty"`
+	Authenticated   bool     `json:"authenticated"`
+	Pending         bool     `json:"pending,omitempty"` // Terminal offen, Passwort noch nicht geprüft
+	Chat            bool     `json:"chat,omitempty"`
+	CanChat         bool     `json:"canChat,omitempty"` // LilChat ist ohne Code zu öffnen
+	Terminal        bool     `json:"terminal,omitempty"`
+	Users           []string `json:"users,omitempty"` // Konsolen dieser Benutzer sind sichtbar
+	HasChat         bool     `json:"hasChat"`
+	HasTerminal     bool     `json:"hasTerminal"`
+	Days            *int     `json:"days,omitempty"`
+	ExpiresAt       int64    `json:"expiresAt,omitempty"`
+	CanEditDuration bool     `json:"canEditDuration,omitempty"`
 }
 
 type authStore struct {
 	dir            *os.File
 	path           string
+	account        string // Linux-Name des Dienstkontos, leer = die Konsole sagt nichts über es aus
+	host           string
 	hasChat        bool
 	hasTerminal    bool
 	settings       *settingsStore
@@ -117,8 +149,16 @@ type authStore struct {
 	closed     bool
 	stopCh     chan struct{}
 	wg         sync.WaitGroup
-	onRevoke   []func(hashes []string, code int)
+	onRevoke   []func(ids []string, code int)
 	onDuration []func(days int)
+}
+
+// serviceAccount ist der Linux-Benutzer, mit dessen Rechten das Dashboard läuft.
+func serviceAccount() string {
+	if u, err := user.Current(); err == nil && u.Uid == strconv.Itoa(os.Geteuid()) && terminalUser.MatchString(u.Username) {
+		return u.Username
+	}
+	return ""
 }
 
 func openAuth(home string, hasChat, hasTerminal bool) (*authStore, error) {
@@ -210,7 +250,15 @@ func (a *authStore) recordExpired(expired []sessionRecord, reason string) {
 }
 
 func (a *authStore) saveCurrentLocked() error {
-	data := authData{Sessions: a.sessions}
+	var data authData
+	for _, s := range a.sessions {
+		if s.signedIn() {
+			data.Sessions = append(data.Sessions, s)
+		}
+		if len(s.Users) > 0 {
+			data.Host = a.host
+		}
+	}
 	if a.keepLegacyDays || a.settings == nil {
 		d := a.days
 		data.Days = &d
@@ -247,16 +295,14 @@ func (a *authStore) load() error {
 	if err != nil || len(raw) >= 1<<20 {
 		return errors.New("could not read session file")
 	}
-	var parsed struct {
-		Days     *int            `json:"days"`
-		Sessions []sessionRecord `json:"sessions"`
-	}
+	var parsed authData
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return errors.New("invalid session file")
 	}
-	if parsed.Days != nil && (*parsed.Days < 0 || *parsed.Days > maxSessionDays) {
+	if parsed.Days != nil && (*parsed.Days < 0 || *parsed.Days > maxSessionDays) || parsed.Host != "" && !sessionHashPattern.MatchString(parsed.Host) {
 		return errors.New("invalid session file")
 	}
+	a.host = parsed.Host
 	rewritten := false
 	if daysFromSettings {
 		if parsed.Days != nil {
@@ -285,31 +331,35 @@ func (a *authStore) load() error {
 	}
 	now := a.now()
 	var kept, expiredIdle, expiredRestart []sessionRecord
-	pruned := false
-	seen := make(map[string]bool, len(parsed.Sessions))
+	seen := make(map[string]bool, 2*len(parsed.Sessions))
 	for _, s := range parsed.Sessions {
-		if !sessionHashPattern.MatchString(s.Hash) || s.Created.IsZero() || s.LastUsed.IsZero() || (!s.Chat && !s.Terminal) || seen[s.Hash] {
+		if s.ID == "" { // bis v1.8.8
+			if s.ID, err = newDeviceID(); err != nil {
+				return err
+			}
+			rewritten = true
+		}
+		if !sessionHashPattern.MatchString(s.Hash) || !deviceIDPattern.MatchString(s.ID) || s.Created.IsZero() || s.LastUsed.IsZero() ||
+			(!s.Chat && !s.Terminal) || seen[s.Hash] || seen[s.ID] || len(s.Users) > maxDeviceUsers ||
+			slices.ContainsFunc(s.Users, func(name string) bool { return !terminalUser.MatchString(name) }) {
 			return errors.New("invalid session record")
 		}
-		seen[s.Hash] = true
-		// SSH-Sitzungen enden bei einem Dienst-Neustart; reine Terminal-Tokens
-		// ohne LilChat-Anmeldung werden deshalb beim Start verworfen.
-		if s.expired(days, now) {
+		seen[s.Hash], seen[s.ID] = true, true
+		s.Device, s.Terminal = cleanDevice(s.Device), len(s.Users) > 0
+		switch {
+		case s.expired(days, now):
 			expiredIdle = append(expiredIdle, s)
-			pruned = true
-			continue
-		}
-		if !s.Chat {
+		case !s.signedIn(): // Terminal bis v1.8.8, das Passwort wurde nie geprüft
+			s.Terminal = true
 			expiredRestart = append(expiredRestart, s)
-			pruned = true
-			continue
+		default:
+			kept = append(kept, s)
 		}
-		kept = append(kept, s)
 	}
 	a.days = days
 	a.sessions = kept
 	a.lastSave = now
-	if pruned || rewritten {
+	if rewritten || len(expiredIdle) > 0 || len(expiredRestart) > 0 {
 		if err := a.saveCurrentLocked(); err != nil {
 			return err
 		}
@@ -317,6 +367,36 @@ func (a *authStore) load() error {
 	a.recordExpired(expiredIdle, "idle")
 	a.recordExpired(expiredRestart, "restart")
 	return nil
+}
+
+// bindHost nennt den Hostschlüssel des SSH-Servers, den die Konsole benutzt. Geprüfte Benutzer gelten
+// nur für ihn: Auf einem anderen, etwa in einem Container, kann derselbe Name jemand anderes sein.
+// Auch das Dienstkonto weist nur der SSH-Server dieses Rechners aus.
+func (a *authStore) bindHost(key string) {
+	sum := sha256.Sum256([]byte(key))
+	host := hex.EncodeToString(sum[:])
+	a.mu.Lock()
+	var kept, gone []sessionRecord
+	for _, s := range a.sessions {
+		if len(s.Users) > 0 && a.host != host {
+			gone = append(gone, sessionRecord{Terminal: true})
+			s.Users, s.Terminal = nil, false
+		}
+		if s.signedIn() {
+			kept = append(kept, s)
+		}
+	}
+	a.sessions, a.host = kept, host
+	if len(gone) > 0 {
+		if err := a.storeLocked(a.now()); err != nil {
+			log.Printf("auth: could not persist the new SSH host: %v", err)
+		}
+	}
+	if a.account = ""; ownHostKey(key) {
+		a.account = serviceAccount()
+	}
+	a.mu.Unlock()
+	a.recordExpired(gone, "restart")
 }
 
 func (a *authStore) saveDataLocked(data authData) error {
@@ -372,7 +452,8 @@ func (a *authStore) close() {
 	a.dir.Close()
 }
 
-func (a *authStore) addRevokeHook(fn func(hashes []string, code int)) {
+// addRevokeHook meldet Geräte, deren Anmeldung endete, kleiner wurde oder ein neues Token hat.
+func (a *authStore) addRevokeHook(fn func(ids []string, code int)) {
 	a.mu.Lock()
 	a.onRevoke = append(a.onRevoke, fn)
 	a.mu.Unlock()
@@ -384,15 +465,15 @@ func (a *authStore) addDurationHook(fn func(days int)) {
 	a.mu.Unlock()
 }
 
-func (a *authStore) notifyRevoke(hashes []string, code int) {
-	if len(hashes) == 0 {
+func (a *authStore) notifyRevoke(ids []string, code int) {
+	if len(ids) == 0 {
 		return
 	}
 	a.mu.Lock()
 	hooks := slices.Clone(a.onRevoke)
 	a.mu.Unlock()
 	for _, fn := range hooks {
-		fn(hashes, code)
+		fn(ids, code)
 	}
 }
 
@@ -412,6 +493,12 @@ func generateSessionToken() (token, hash string, err error) {
 	}
 	token = base64.RawURLEncoding.EncodeToString(raw[:])
 	return token, hashSessionToken(token), nil
+}
+
+func newDeviceID() (string, error) {
+	var raw [8]byte
+	_, err := rand.Read(raw[:])
+	return hex.EncodeToString(raw[:]), err
 }
 
 func hashSessionToken(token string) string {
@@ -446,8 +533,13 @@ func (a *authStore) findLocked(hash string) int {
 	return found
 }
 
-func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{
+// indexLocked sucht nach der Kennung, die bei einem neuen Token gleich bleibt.
+func (a *authStore) indexLocked(id string) int {
+	return slices.IndexFunc(a.sessions, func(s sessionRecord) bool { return id != "" && s.ID == id })
+}
+
+func sessionCookie(r *http.Request, token string, maxAge int) *http.Cookie {
+	return &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    token,
 		Path:     "/api",
@@ -455,391 +547,391 @@ func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, maxA
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
 		Secure:   r.TLS != nil,
-	})
+	}
 }
 
+func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
+	http.SetCookie(w, sessionCookie(r, token, maxAge))
+}
+
+// Nur beim Abmelden und für abgelaufene Anmeldungen. Ein unbekanntes Token kann gerade erst
+// durch ein neues ersetzt worden sein, und der Browser hätte es dann mit gelöscht.
 func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    "",
-		Path:     "/api",
-		MaxAge:   -1,
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-		Secure:   r.TLS != nil,
-	})
+	http.SetCookie(w, sessionCookie(r, "", -1))
+}
+
+// accounts sind die Linux-Benutzer, für die sich dieses Gerät ausgewiesen hat. Den
+// Einmalcode kann nur das Dienstkonto lesen, er steht deshalb für dieses.
+func (a *authStore) accounts(rec sessionRecord) []string {
+	list := slices.Clone(rec.Users)
+	if rec.Chat && a.account != "" && !slices.Contains(list, a.account) {
+		list = append(list, a.account)
+	}
+	return list
+}
+
+func (a *authStore) may(rec sessionRecord, name string) bool {
+	return slices.Contains(a.accounts(rec), name)
+}
+
+// ownsChat: Dieses Gerät gehört dem Dienstkonto, mit dessen Rechten LilChat arbeitet.
+func (a *authStore) ownsChat(rec sessionRecord) bool { return rec.Chat || a.may(rec, a.account) }
+
+// sameUser gilt für Geräte desselben Benutzers. Nur sie sehen einander und dürfen
+// einander abmelden.
+func (a *authStore) sameUser(x, y sessionRecord) bool {
+	return x.Chat && y.Chat || slices.ContainsFunc(a.accounts(x), func(name string) bool { return a.may(y, name) })
 }
 
 func (a *authStore) infoFor(rec sessionRecord, days int) sessionInfo {
 	return sessionInfo{
-		Authenticated:   true,
+		Authenticated:   rec.signedIn(),
+		Pending:         !rec.signedIn(),
 		Chat:            rec.Chat,
+		CanChat:         a.hasChat && !rec.Chat && a.ownsChat(rec),
 		Terminal:        rec.Terminal,
+		Users:           a.accounts(rec),
 		HasChat:         a.hasChat,
 		HasTerminal:     a.hasTerminal,
 		Days:            &days,
 		ExpiresAt:       rec.expiresAt(days),
-		CanEditDuration: rec.Chat || (!a.hasChat && rec.Terminal),
+		CanEditDuration: rec.signedIn() && (rec.Chat || !a.hasChat),
 	}
+}
+
+// storeLocked speichert den aktuellen Stand. Nach einem Fehler versucht es sweep erneut.
+func (a *authStore) storeLocked(now time.Time) error {
+	if err := a.saveCurrentLocked(); err != nil {
+		a.dirty = true
+		return err
+	}
+	a.dirty, a.lastSave = false, now
+	return nil
 }
 
 // lookup prüft den Cookie ohne LastUsed zu verschieben (passive Statusabfragen).
-func (a *authStore) lookup(r *http.Request) (token string, rec sessionRecord, days int, present, ok bool) {
-	token, hash, present := readSessionCookie(r)
+func (a *authStore) lookup(r *http.Request) (token string, rec sessionRecord, days int, ok bool) {
+	token, hash, _ := readSessionCookie(r)
 	if hash == "" {
-		return "", sessionRecord{}, 0, present, false
+		return "", sessionRecord{}, 0, false
 	}
-	now := a.now()
-	var expired []string
 	a.mu.Lock()
 	idx := a.findLocked(hash)
 	if idx < 0 {
 		a.mu.Unlock()
-		return "", sessionRecord{}, 0, true, false
-	}
-	candidate := a.sessions[idx]
-	days = a.days
-	if candidate.Secure && r.TLS == nil {
-		a.mu.Unlock()
-		return "", sessionRecord{}, 0, true, false
-	}
-	if candidate.expired(days, now) {
-		a.sessions = slices.Delete(a.sessions, idx, idx+1)
-		expired = []string{candidate.Hash}
-		if err := a.saveCurrentLocked(); err != nil {
-			log.Printf("auth: could not persist expired session removal: %v", err)
-			a.dirty = true
-		} else {
-			a.dirty = false
-			a.lastSave = now
-		}
-		a.mu.Unlock()
-		a.recordExpired([]sessionRecord{candidate}, "idle")
-		a.notifyRevoke(expired, 4001)
-		return "", sessionRecord{}, 0, true, false
-	}
-	a.mu.Unlock()
-	return token, candidate, days, true, true
-}
-
-func (a *authStore) get(hash string) (rec sessionRecord, days int, ok bool) {
-	if hash == "" {
-		return sessionRecord{}, 0, false
-	}
-	now := a.now()
-	a.mu.Lock()
-	idx := a.findLocked(hash)
-	if idx < 0 {
-		a.mu.Unlock()
-		return sessionRecord{}, 0, false
+		return "", sessionRecord{}, 0, false
 	}
 	rec, days = a.sessions[idx], a.days
 	a.mu.Unlock()
-	if rec.expired(days, now) {
-		return sessionRecord{}, days, false
+	if rec.Secure && r.TLS == nil {
+		return "", sessionRecord{}, 0, false
 	}
-	return rec, days, true
+	if now := a.now(); rec.expired(days, now) {
+		a.expireIfNeeded(rec.ID, now)
+		return "", sessionRecord{}, 0, false
+	}
+	return token, rec, days, true
+}
+
+func (a *authStore) get(id string) (rec sessionRecord, days int, ok bool) {
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	idx := a.indexLocked(id)
+	if idx < 0 {
+		return sessionRecord{}, 0, false
+	}
+	if rec = a.sessions[idx]; rec.expired(a.days, now) {
+		return sessionRecord{}, a.days, false
+	}
+	return rec, a.days, true
 }
 
 // touch verschiebt den gleitenden Ablauf. Zu häufiges Schreiben wird gebündelt;
 // close() sichert Änderungen beim Beenden.
-func (a *authStore) touch(hash string, now time.Time) (rec sessionRecord, days int, ok bool) {
-	if hash == "" {
-		return sessionRecord{}, 0, false
-	}
-	var expired []string
+func (a *authStore) touch(id string, now time.Time) (rec sessionRecord, days int, ok bool) {
 	a.mu.Lock()
-	idx := a.findLocked(hash)
+	idx := a.indexLocked(id)
 	if idx < 0 {
 		a.mu.Unlock()
 		return sessionRecord{}, 0, false
 	}
 	days = a.days
 	if a.sessions[idx].expired(days, now) {
-		victim := a.sessions[idx]
-		expired = []string{victim.Hash}
-		a.sessions = slices.Delete(a.sessions, idx, idx+1)
-		if err := a.saveCurrentLocked(); err != nil {
-			a.dirty = true
-		} else {
-			a.dirty = false
-			a.lastSave = now
-		}
 		a.mu.Unlock()
-		a.recordExpired([]sessionRecord{victim}, "idle")
-		a.notifyRevoke(expired, 4001)
+		a.expireIfNeeded(id, now)
 		return sessionRecord{}, days, false
 	}
 	a.sessions[idx].LastUsed = now
 	rec = a.sessions[idx]
 	a.dirty = true
 	if now.Sub(a.lastSave) >= sessionTouchFlush {
-		if err := a.saveCurrentLocked(); err == nil {
-			a.dirty = false
-			a.lastSave = now
-		}
+		_ = a.storeLocked(now)
 	}
 	a.mu.Unlock()
 	return rec, days, true
 }
 
-func (a *authStore) expireIfNeeded(hash string, now time.Time) bool {
-	var expired []string
+// expireIfNeeded entfernt eine abgelaufene Anmeldung und meldet, ob sie weg ist.
+func (a *authStore) expireIfNeeded(id string, now time.Time) bool {
 	a.mu.Lock()
-	idx := a.findLocked(hash)
+	idx := a.indexLocked(id)
 	if idx < 0 {
 		a.mu.Unlock()
 		return true
 	}
-	if !a.sessions[idx].expired(a.days, now) {
+	victim := a.sessions[idx]
+	if !victim.expired(a.days, now) {
 		a.mu.Unlock()
 		return false
 	}
-	victim := a.sessions[idx]
-	expired = []string{victim.Hash}
-	a.sessions = slices.Delete(a.sessions, idx, idx+1)
-	if err := a.saveCurrentLocked(); err != nil {
-		a.dirty = true
-	} else {
-		a.dirty = false
-		a.lastSave = now
+	a.sessions = slices.Delete(slices.Clone(a.sessions), idx, idx+1)
+	if err := a.storeLocked(now); err != nil {
+		log.Printf("auth: could not persist expired session removal: %v", err)
 	}
 	a.mu.Unlock()
 	a.recordExpired([]sessionRecord{victim}, "idle")
-	a.notifyRevoke(expired, 4001)
+	a.notifyRevoke([]string{id}, closeExpired)
 	return true
 }
 
 func (a *authStore) flush() {
 	a.mu.Lock()
 	if a.dirty {
-		if err := a.saveCurrentLocked(); err == nil {
-			a.dirty = false
-			a.lastSave = a.now()
-		}
+		_ = a.storeLocked(a.now())
 	}
 	a.mu.Unlock()
+}
+
+// splitLocked trennt nach einer Sitzungsdauer abgelaufene Anmeldungen ab.
+func (a *authStore) splitLocked(days int, now time.Time) (kept, expired []sessionRecord) {
+	for _, s := range a.sessions {
+		if s.expired(days, now) {
+			expired = append(expired, s)
+		} else {
+			kept = append(kept, s)
+		}
+	}
+	return kept, expired
 }
 
 func (a *authStore) sweep() {
 	now := a.now()
-	var expired []string
-	var expiredRecs []sessionRecord
 	a.mu.Lock()
-	kept := a.sessions[:0:0]
-	for _, s := range a.sessions {
-		if s.expired(a.days, now) {
-			expired = append(expired, s.Hash)
-			expiredRecs = append(expiredRecs, s)
-			continue
-		}
-		kept = append(kept, s)
-	}
-	changed := len(expired) > 0
-	if changed || (a.dirty && now.Sub(a.lastSave) >= sessionTouchFlush) {
-		orig := a.sessions
-		a.sessions = kept
-		if err := a.saveCurrentLocked(); err != nil {
-			a.sessions = orig
+	kept, expired := a.splitLocked(a.days, now)
+	a.sessions = kept
+	if len(expired) > 0 || (a.dirty && now.Sub(a.lastSave) >= sessionTouchFlush) {
+		if err := a.storeLocked(now); err != nil {
 			log.Printf("auth: could not persist session sweep: %v", err)
-			a.dirty = true
-		} else {
-			a.dirty = false
-			a.lastSave = now
 		}
 	}
 	a.mu.Unlock()
-	a.recordExpired(expiredRecs, "idle")
-	a.notifyRevoke(expired, 4001)
+	a.recordExpired(expired, "idle")
+	a.notifyRevoke(deviceIDs(expired), closeExpired)
 }
 
-func (a *authStore) evictLocked(now time.Time) (expiredRecs, evictedRecs []sessionRecord) {
-	kept := make([]sessionRecord, 0, len(a.sessions))
-	for _, s := range a.sessions {
-		if s.expired(a.days, now) {
-			expiredRecs = append(expiredRecs, s)
-			continue
-		}
-		kept = append(kept, s)
-	}
-	for len(kept) >= maxStoredSessions {
-		oldest := 0
-		for i := 1; i < len(kept); i++ {
-			if kept[i].LastUsed.Before(kept[oldest].LastUsed) {
-				oldest = i
-			}
-		}
-		evictedRecs = append(evictedRecs, kept[oldest])
-		kept = slices.Delete(kept, oldest, oldest+1)
-	}
-	a.sessions = kept
-	return expiredRecs, evictedRecs
-}
-
-func sessionHashes(recs ...[]sessionRecord) []string {
+func deviceIDs(list []sessionRecord) []string {
 	var out []string
-	for _, list := range recs {
-		for _, r := range list {
-			out = append(out, r.Hash)
-		}
+	for _, s := range list {
+		out = append(out, s.ID)
 	}
 	return out
 }
 
-// issueChat legt nach gültigem Einmalcode immer ein neues Token an (Rotation
-// gegen Session-Fixation). Ein bestehendes Terminal-Token derselben Sitzung wird ersetzt.
-func (a *authStore) issueChat(w http.ResponseWriter, r *http.Request) (rec sessionRecord, days int, oldHash string, err error) {
-	token, hash, err := generateSessionToken()
-	if err != nil {
-		return sessionRecord{}, 0, "", err
-	}
-	now := a.now()
-	_, existingHash, _ := readSessionCookie(r)
-	secure := r.TLS != nil
-	var expiredRecs, evictedRecs []sessionRecord
-	a.mu.Lock()
-	next := slices.Clone(a.sessions)
-	hasTerminal := false
-	if existingHash != "" {
-		if idx := a.findLocked(existingHash); idx >= 0 {
-			old := a.sessions[idx]
-			if (!old.Secure || r.TLS != nil) && !old.expired(a.days, now) {
-				oldHash = old.Hash
-				hasTerminal = old.Terminal
-				secure = secure || old.Secure
-				next = slices.Delete(next, idx, idx+1)
-			}
+func (a *authStore) devicesLocked(now time.Time) (n int) {
+	for _, s := range a.sessions {
+		if s.signedIn() && !s.expired(a.days, now) {
+			n++
 		}
 	}
-	// Abgelaufene Einträge und Überlauf vor dem Speichern entfernen.
+	return n
+}
+
+// anyChat meldet, ob noch ein Gerät für LilChat angemeldet ist.
+func (a *authStore) anyChat() bool {
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.ContainsFunc(a.sessions, func(s sessionRecord) bool { return s.Chat && !s.expired(a.days, now) })
+}
+
+// room meldet, ob sich dieser Browser noch anmelden kann.
+func (a *authStore) room(r *http.Request) bool {
+	if _, rec, _, ok := a.lookup(r); ok && rec.signedIn() {
+		return true
+	}
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.devicesLocked(now) < maxDevices
+}
+
+// enroll meldet diesen Browser an oder erweitert seine Anmeldung. Er bekommt immer ein neues
+// Token, damit ein untergeschobenes wertlos wird (Session-Fixation), und offene Verbindungen
+// müssen sich damit neu ausweisen. Ist kein Platz mehr, verdrängt er kein anderes Gerät. Wer LilChat
+// ohne Code öffnet (owner), muss genau in diesem Augenblick noch angemeldet sein. Sonst meldete sich
+// ein Gerät, das gerade abgemeldet wird, damit selbst wieder an.
+func (a *authStore) enroll(w http.ResponseWriter, r *http.Request, chat, owner bool) (rec sessionRecord, days int, err error) {
+	token, hash, err := generateSessionToken()
+	if err != nil {
+		return sessionRecord{}, 0, err
+	}
+	id, err := newDeviceID()
+	if err != nil {
+		return sessionRecord{}, 0, err
+	}
+	now := a.now()
+	_, old, _ := readSessionCookie(r)
+	rec = sessionRecord{ID: id, Created: now, Device: deviceName(r.UserAgent())}
+	a.mu.Lock()
+	known, orig, next := false, a.sessions, slices.Clone(a.sessions)
+	if idx := a.findLocked(old); old != "" && idx >= 0 {
+		if s := a.sessions[idx]; (!s.Secure || r.TLS != nil) && !s.expired(a.days, now) {
+			rec, known = s, true
+			next = slices.Delete(next, idx, idx+1)
+		}
+	}
+	if owner && !(known && a.ownsChat(rec)) {
+		a.mu.Unlock()
+		return sessionRecord{}, 0, errSignedOut
+	}
+	fresh := !rec.signedIn()
+	rec.Hash, rec.LastUsed = hash, now
+	rec.Secure = rec.Secure || r.TLS != nil
+	rec.Chat = rec.Chat || chat
+	if fresh && rec.signedIn() && a.devicesLocked(now) >= maxDevices {
+		a.mu.Unlock()
+		return sessionRecord{}, 0, errTooManyDevices
+	}
+	a.sessions = append(next, rec)
+	days = a.days
+	if err := a.storeLocked(now); err != nil {
+		a.sessions = orig
+		a.mu.Unlock()
+		return sessionRecord{}, 0, err
+	}
+	a.mu.Unlock()
+	if known {
+		a.notifyRevoke([]string{rec.ID}, closeRenewed)
+	}
+	setSessionCookie(w, r, token, rec.cookieMaxAge(days, now))
+	return rec, days, nil
+}
+
+// startTerminal liefert den Eintrag, zu dem eine neue SSH-Sitzung gehört. Gleich gibt jemand
+// darin das Passwort von name ein. Nur wenn sich dieser Browser dafür schon ausgewiesen hat,
+// behält er sein Token.
+func (a *authStore) startTerminal(w http.ResponseWriter, r *http.Request, name string) (rec sessionRecord, err error) {
+	if token, rec, _, ok := a.lookup(r); ok && a.may(rec, name) {
+		now := a.now()
+		if rec, days, ok := a.touch(rec.ID, now); ok {
+			setSessionCookie(w, r, token, rec.cookieMaxAge(days, now))
+			return rec, nil
+		}
+	}
+	rec, _, err = a.enroll(w, r, false, false)
+	return rec, err
+}
+
+// prove hält fest, dass auf diesem Gerät das SSH-Passwort von name eingegeben wurde. Erst
+// damit ist es angemeldet und wird gespeichert. first gilt beim ersten Mal. War es beim Start der
+// Sitzung schon für name angemeldet (known) und ist es nicht mehr, bekommt es nichts zurück: Die
+// Abfrage sehen dann nur noch andere Geräte, und von dort kam das Passwort.
+func (a *authStore) prove(id, name string, known bool) (first bool, err error) {
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	idx := a.indexLocked(id)
+	if known && (idx < 0 || !a.may(a.sessions[idx], name)) {
+		return false, nil
+	}
+	if idx < 0 {
+		return false, errors.New("login is gone")
+	}
+	rec := a.sessions[idx]
+	if slices.Contains(rec.Users, name) {
+		return false, nil
+	}
+	if !rec.signedIn() && a.devicesLocked(now) >= maxDevices {
+		return false, errTooManyDevices
+	}
+	if len(rec.Users) >= maxDeviceUsers {
+		return false, errors.New("too many users on this device")
+	}
+	rec.Users = append(slices.Clone(rec.Users), name)
+	rec.Terminal, rec.LastUsed = true, now
 	orig := a.sessions
-	a.sessions = next
-	expiredRecs, evictedRecs = a.evictLocked(now)
-	rec = sessionRecord{Hash: hash, Created: now, LastUsed: now, Chat: true, Terminal: hasTerminal, Secure: secure}
-	a.sessions = append(a.sessions, rec)
-	days = a.days
-	if err := a.saveCurrentLocked(); err != nil {
+	a.sessions = slices.Clone(orig)
+	a.sessions[idx] = rec
+	if err := a.storeLocked(now); err != nil {
 		a.sessions = orig
-		a.mu.Unlock()
-		return sessionRecord{}, 0, "", err
+		return false, err
 	}
-	a.dirty = false
-	a.lastSave = now
-	a.mu.Unlock()
-	a.recordExpired(expiredRecs, "idle")
-	a.recordExpired(evictedRecs, "evicted")
-	a.notifyRevoke(sessionHashes(expiredRecs, evictedRecs), 4001)
-	setSessionCookie(w, r, token, rec.cookieMaxAge(days, now))
-	return rec, days, oldHash, nil
+	return true, nil
 }
 
-// issueOrReuseTerminal nutzt eine bestehende gültige Sitzung weiter oder legt
-// eine reine Terminal-Sitzung (Chat=false) an.
-func (a *authStore) issueOrReuseTerminal(w http.ResponseWriter, r *http.Request) (rec sessionRecord, days int, created bool, err error) {
-	now := a.now()
-	token, rec, days, _, ok := a.lookup(r)
-	if ok {
-		a.mu.Lock()
-		idx := a.findLocked(rec.Hash)
-		if idx >= 0 {
-			orig := slices.Clone(a.sessions)
-			a.sessions[idx].Terminal = true
-			a.sessions[idx].LastUsed = now
-			updated := a.sessions[idx]
-			if err := a.saveCurrentLocked(); err != nil {
-				a.sessions = orig
-				a.mu.Unlock()
-				return sessionRecord{}, 0, false, err
-			}
-			a.dirty = false
-			a.lastSave = now
-			days = a.days
-			a.mu.Unlock()
-			setSessionCookie(w, r, token, updated.cookieMaxAge(days, now))
-			return updated, days, false, nil
-		}
-		a.mu.Unlock()
-	}
-	token, hash, err := generateSessionToken()
-	if err != nil {
-		return sessionRecord{}, 0, false, err
-	}
-	a.mu.Lock()
-	orig := slices.Clone(a.sessions)
-	expiredRecs, evictedRecs := a.evictLocked(now)
-	rec = sessionRecord{Hash: hash, Created: now, LastUsed: now, Terminal: true, Secure: r.TLS != nil}
-	a.sessions = append(a.sessions, rec)
-	days = a.days
-	if err := a.saveCurrentLocked(); err != nil {
-		a.sessions = orig
-		a.mu.Unlock()
-		return sessionRecord{}, 0, false, err
-	}
-	a.dirty = false
-	a.lastSave = now
-	a.mu.Unlock()
-	a.recordExpired(expiredRecs, "idle")
-	a.recordExpired(evictedRecs, "evicted")
-	a.notifyRevoke(sessionHashes(expiredRecs, evictedRecs), 4001)
-	setSessionCookie(w, r, token, rec.cookieMaxAge(days, now))
-	return rec, days, true, nil
+// revoke beendet die Anmeldung eines Geräts. Auch wenn das Speichern scheitert, gilt das
+// Token ab sofort nicht mehr.
+func (a *authStore) revoke(id string, code int) (sessionRecord, bool) {
+	return a.reduce(id, code, func(rec *sessionRecord) bool {
+		rec.Chat, rec.Users = false, nil
+		return true
+	})
 }
 
-func (a *authStore) revoke(hash string, code int) bool {
-	_, ok := a.revokeRecord(hash, code)
+// dropUnproven entfernt den Eintrag eines Browsers, der nie ein Passwort eingegeben hat.
+func (a *authStore) dropUnproven(id string, code int) bool {
+	_, ok := a.reduce(id, code, func(rec *sessionRecord) bool { return !rec.signedIn() })
 	return ok
 }
 
-func (a *authStore) revokeRecord(hash string, code int) (sessionRecord, bool) {
-	if hash == "" {
-		return sessionRecord{}, false
-	}
+// dismiss meldet für by ein anderes Gerät desselben Benutzers ab. Hat sich dort auch noch
+// ein anderer Linux-Benutzer angemeldet, bleibt dessen Teil bestehen.
+func (a *authStore) dismiss(by sessionRecord, id string) (gone sessionRecord, ok bool) {
+	return a.reduce(id, closeRevoked, func(rec *sessionRecord) bool {
+		if !rec.signedIn() || !a.sameUser(by, *rec) {
+			return false
+		}
+		if a.ownsChat(by) {
+			rec.Chat = false
+		}
+		rec.Users = slices.DeleteFunc(slices.Clone(rec.Users), func(name string) bool { return a.may(by, name) })
+		return true
+	})
+}
+
+// reduce nimmt einem Gerät Rechte. Bleibt keines übrig, verschwindet der Eintrag. gone nennt,
+// was entfallen ist.
+func (a *authStore) reduce(id string, code int, change func(*sessionRecord) bool) (gone sessionRecord, ok bool) {
 	now := a.now()
 	a.mu.Lock()
-	idx := a.findLocked(hash)
+	idx := a.indexLocked(id)
 	if idx < 0 {
 		a.mu.Unlock()
 		return sessionRecord{}, false
 	}
-	victim := a.sessions[idx]
-	orig := slices.Clone(a.sessions)
-	a.sessions = slices.Delete(a.sessions, idx, idx+1)
-	if err := a.saveCurrentLocked(); err != nil {
-		a.sessions = orig
+	gone = a.sessions[idx]
+	rest := gone
+	if !change(&rest) {
 		a.mu.Unlock()
-		log.Printf("auth: could not persist revocation: %v", err)
 		return sessionRecord{}, false
 	}
-	a.dirty = false
-	a.lastSave = now
+	next := slices.Clone(a.sessions)
+	if rest.Terminal = len(rest.Users) > 0; rest.signedIn() {
+		next[idx] = rest
+	} else {
+		next = slices.Delete(next, idx, idx+1)
+	}
+	a.sessions = next
+	if err := a.storeLocked(now); err != nil {
+		log.Printf("auth: could not persist revocation: %v", err)
+	}
 	a.mu.Unlock()
-	a.notifyRevoke([]string{hash}, code)
-	return victim, true
-}
-
-func (a *authStore) revokeIfNoChat(hash string, code int) bool {
-	if hash == "" {
-		return false
-	}
-	now := a.now()
-	a.mu.Lock()
-	idx := a.findLocked(hash)
-	if idx < 0 || a.sessions[idx].Chat {
-		a.mu.Unlock()
-		return false
-	}
-	orig := slices.Clone(a.sessions)
-	a.sessions = slices.Delete(a.sessions, idx, idx+1)
-	if err := a.saveCurrentLocked(); err != nil {
-		a.sessions = orig
-		a.mu.Unlock()
-		return false
-	}
-	a.dirty = false
-	a.lastSave = now
-	a.mu.Unlock()
-	a.notifyRevoke([]string{hash}, code)
-	return true
+	gone.Chat = gone.Chat && !rest.Chat
+	gone.Users = slices.DeleteFunc(slices.Clone(gone.Users), func(name string) bool { return slices.Contains(rest.Users, name) })
+	gone.Terminal = len(gone.Users) > 0
+	a.notifyRevoke([]string{id}, code)
+	return gone, true
 }
 
 func (a *authStore) setDays(days int) error {
@@ -852,34 +944,22 @@ func (a *authStore) setDays(days int) error {
 		}
 	}
 	now := a.now()
-	var expired []string
-	var expiredRecs []sessionRecord
 	a.mu.Lock()
-	surviving := make([]sessionRecord, 0, len(a.sessions))
-	for _, s := range a.sessions {
-		if s.expired(days, now) {
-			expired = append(expired, s.Hash)
-			expiredRecs = append(expiredRecs, s)
-			continue
-		}
-		surviving = append(surviving, s)
-	}
+	kept, expired := a.splitLocked(days, now)
 	origDays, origSessions, origKeep := a.days, a.sessions, a.keepLegacyDays
 	a.days = days
-	a.sessions = surviving
+	a.sessions = kept
 	if a.settings != nil {
 		a.keepLegacyDays = false
 	}
-	if err := a.saveCurrentLocked(); err != nil {
+	if err := a.storeLocked(now); err != nil {
 		a.days, a.sessions, a.keepLegacyDays = origDays, origSessions, origKeep
 		a.mu.Unlock()
 		return err
 	}
-	a.dirty = false
-	a.lastSave = now
 	a.mu.Unlock()
-	a.recordExpired(expiredRecs, "shortened")
-	a.notifyRevoke(expired, 4001)
+	a.recordExpired(expired, "shortened")
+	a.notifyRevoke(deviceIDs(expired), closeExpired)
 	a.notifyDuration(days)
 	return nil
 }
@@ -937,22 +1017,42 @@ func readStrictJSON(w http.ResponseWriter, r *http.Request, limit int64) ([]byte
 	return body, true
 }
 
+// signedIn liefert das angemeldete Gerät hinter einer Anfrage, sonst antwortet es mit 401.
+func (a *authStore) signedIn(w http.ResponseWriter, r *http.Request) (token string, rec sessionRecord, days int, ok bool) {
+	if a != nil {
+		if token, rec, days, ok = a.lookup(r); ok && rec.signedIn() {
+			return token, rec, days, true
+		}
+	}
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
+	return "", sessionRecord{}, 0, false
+}
+
 func (a *authStore) handleStatus(gate *terminalServer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := gate.checkGet(w, r, "/api/session"); !ok {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		token, rec, days, present, ok := a.lookup(r)
+		token, rec, days, ok := a.lookup(r)
 		if !ok {
-			if present {
-				clearSessionCookie(w, r)
-			}
-			json.NewEncoder(w).Encode(sessionInfo{Authenticated: false, HasChat: a.hasChat, HasTerminal: a.hasTerminal})
+			json.NewEncoder(w).Encode(sessionInfo{HasChat: a.hasChat, HasTerminal: a.hasTerminal})
 			return
+		}
+		if rec.Device == "" {
+			a.describe(rec.ID, deviceName(r.UserAgent()))
 		}
 		setSessionCookie(w, r, token, rec.cookieMaxAge(days, a.now()))
 		json.NewEncoder(w).Encode(a.infoFor(rec, days))
+	}
+}
+
+// describe ergänzt den Namen eines Geräts, das sich vor v1.8.9 angemeldet hat.
+func (a *authStore) describe(id, name string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if idx := a.indexLocked(id); idx >= 0 && name != "" {
+		a.sessions[idx].Device, a.dirty = name, true
 	}
 }
 
@@ -971,12 +1071,8 @@ func (a *authStore) handleDuration(gate *terminalServer) http.HandlerFunc {
 			http.Error(w, "days must be an integer from 0 to 365", http.StatusBadRequest)
 			return
 		}
-		token, rec, oldDays, present, valid := a.lookup(r)
-		if !valid {
-			if present {
-				clearSessionCookie(w, r)
-			}
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		token, rec, oldDays, ok := a.signedIn(w, r)
+		if !ok {
 			return
 		}
 		if !rec.Chat && a.hasChat {
@@ -987,7 +1083,7 @@ func (a *authStore) handleDuration(gate *terminalServer) http.HandlerFunc {
 			http.Error(w, "could not save session duration", http.StatusInternalServerError)
 			return
 		}
-		if oldDays != days && a.audit != nil {
+		if oldDays != days {
 			a.audit.record(auditEvent{
 				Event:   "settings.changed",
 				Scope:   "settings",
@@ -999,11 +1095,11 @@ func (a *authStore) handleDuration(gate *terminalServer) http.HandlerFunc {
 			})
 		}
 		// Prüfen, ob die eigene Sitzung durch das Verkürzen sofort abgelaufen ist.
-		rec, days, stillValid := a.get(rec.Hash)
+		rec, days, stillValid := a.get(rec.ID)
 		w.Header().Set("Content-Type", "application/json")
 		if !stillValid {
 			clearSessionCookie(w, r)
-			json.NewEncoder(w).Encode(sessionInfo{Authenticated: false, HasChat: a.hasChat, HasTerminal: a.hasTerminal})
+			json.NewEncoder(w).Encode(sessionInfo{HasChat: a.hasChat, HasTerminal: a.hasTerminal})
 			return
 		}
 		setSessionCookie(w, r, token, rec.cookieMaxAge(days, a.now()))
@@ -1014,30 +1110,34 @@ func (a *authStore) handleDuration(gate *terminalServer) http.HandlerFunc {
 func (a *authStore) handleLogout(gate *terminalServer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ip, ok := gate.checkMutate(w, r, "/api/logout")
-		if !ok {
+		if !ok || !emptyObject(w, r) {
 			return
 		}
-		body, ok := readStrictJSON(w, r, 64)
-		if !ok {
-			return
-		}
-		if !bytes.Equal(bytes.TrimSpace(body), []byte("{}")) {
-			http.Error(w, "no parameters allowed", http.StatusBadRequest)
-			return
-		}
-		_, hash, _ := readSessionCookie(r)
-		if hash != "" {
-			if rec, removed := a.revokeRecord(hash, 1000); removed && a.audit != nil {
-				peer := peerString(ip)
-				if rec.Chat {
-					a.audit.record(auditEvent{Event: "chat.logout", Scope: "chat", Outcome: "ok", Peer: peer, Reason: "logout"})
-				}
-				if rec.Terminal {
-					a.audit.record(auditEvent{Event: "terminal.logout", Scope: "terminal", Outcome: "ok", Peer: peer, Reason: "logout"})
-				}
+		if _, rec, _, ok := a.lookup(r); ok {
+			if gone, ok := a.revoke(rec.ID, closeRevoked); ok {
+				a.recordLogout(gone, peerString(ip), "logout")
 			}
 		}
 		clearSessionCookie(w, r)
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+func (a *authStore) recordLogout(gone sessionRecord, peer, reason string) {
+	if gone.Chat {
+		a.audit.record(auditEvent{Event: "chat.logout", Scope: "chat", Outcome: "ok", Peer: peer, Reason: reason})
+	}
+	if gone.Terminal {
+		a.audit.record(auditEvent{Event: "terminal.logout", Scope: "terminal", Outcome: "ok", Peer: peer, Reason: reason})
+	}
+}
+
+// emptyObject nimmt nur {} an, für Aufrufe ohne Angaben.
+func emptyObject(w http.ResponseWriter, r *http.Request) bool {
+	body, ok := readStrictJSON(w, r, 64)
+	if ok && !bytes.Equal(bytes.TrimSpace(body), []byte("{}")) {
+		http.Error(w, "no parameters allowed", http.StatusBadRequest)
+		return false
+	}
+	return ok
 }

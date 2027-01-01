@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · **[Documentation](docs/README.md)**
 
-![Version: v1.8.8](https://img.shields.io/badge/Version-v1.8.8-178260?style=flat)
+![Version: v1.8.9](https://img.shields.io/badge/Version-v1.8.9-178260?style=flat)
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Go dependencies: 2](https://img.shields.io/badge/Go_dependencies-2-2ed573?style=flat)
@@ -26,6 +26,7 @@ LilDashBoard is a small dashboard for your Linux server. It is a single program 
 - **[AI usage](docs/dashboard.md#ai-usage):** limits and spending of Codex, Claude, Gemini, Z.AI and OpenRouter
 - **[Web terminal](docs/terminal.md)** (optional): local SSH login in the browser
 - **[LilChat](docs/lilchat.md)** (optional): chat with OpenCode, Codex, Claude Code and Antigravity (agy), with approval for tool calls
+- Chats and terminal sessions shared live between all your [signed-in devices](docs/security.md#logins-and-devices)
 - Light and dark theme, eight languages
 
 ## Install and run
@@ -58,7 +59,7 @@ The web terminal and LilChat are off by default and have their own logins. Both 
 | [Dashboard](docs/dashboard.md) | All views, where the values come from, settings |
 | [Web terminal](docs/terminal.md) | Requirements, sessions, keys |
 | [LilChat](docs/lilchat.md) | Setup, agents and their approvals |
-| [Security and privacy](docs/security.md) | Access rules, logins, activity log, outgoing connections |
+| [Security and privacy](docs/security.md) | Access rules, logins and devices, activity log, outgoing connections |
 | [Options](docs/options.md) | Start options, environment variables, files |
 | [Development](docs/development.md) | Code layout, tests, translations, demo |
 

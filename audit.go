@@ -31,7 +31,9 @@ var (
 		"chat.login_failed":     true,
 		"chat.logout":           true,
 		"chat.expired":          true,
+		"chat.code":             true,
 		"terminal.start":        true,
+		"terminal.login":        true,
 		"terminal.login_failed": true,
 		"terminal.logout":       true,
 		"terminal.expired":      true,
@@ -61,6 +63,8 @@ var (
 		"ssh_exit":         true,
 		"closed":           true,
 		"logout":           true,
+		"revoked":          true,
+		"devices":          true,
 		"idle":             true,
 		"shortened":        true,
 		"evicted":          true,
@@ -343,16 +347,8 @@ func (a *auditLog) handleGet(gate *terminalServer, auth *authStore) http.Handler
 		if _, ok := gate.checkGet(w, r, "/api/log"); !ok {
 			return
 		}
-		if auth == nil {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		_, rec, _, present, valid := auth.lookup(r)
-		if !valid {
-			if present {
-				clearSessionCookie(w, r)
-			}
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		_, rec, _, ok := auth.signedIn(w, r)
+		if !ok {
 			return
 		}
 		if !rec.Chat && auth.hasChat {

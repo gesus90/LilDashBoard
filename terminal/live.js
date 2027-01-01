@@ -1,6 +1,7 @@
     var login = $('term-login'), user = $('term-user'), message = $('term-message');
     var sessionsBtn = $('term-sessions-btn'), sessionsDialog = $('term-sessions-dialog');
     var socket, notice, activeId = '', pendingStart = null, list = [], choosing = false, autoAttachNext = true, retryTimer = null, retryDelay = 1000, closing = false;
+    // Nur die Kennung der zuletzt gezeigten Sitzung, sie nützt ohne Anmeldung nichts.
     var lastKey = 'lildashboard-term-session', restoreId = '';
     try { restoreId = sessionStorage.getItem(lastKey) || ''; } catch (_) {}
     $('term-warning').hidden = location.protocol === 'https:';
@@ -22,30 +23,40 @@
         var auto = autoAttachNext;
         autoAttachNext = false;
         refresh(auto);
+      } else if ((sessionState.authenticated || activeId) && Date.now() - refreshed > 10000) {
+        refresh(false); // Sitzungen anderer Geräte kommen und gehen
       }
     }
     function renderMeta() {
-      var meta = $('term-meta'), showMeta = !!sessionState.authenticated;
+      var meta = $('term-meta'), showMeta = !!sessionState.authenticated, names = sessionState.users || [];
       meta.hidden = !showMeta;
+      setText($('term-who'), showMeta && names.length ? t('term.signedIn', { user: names.join(', ') }) : '');
       if (showMeta) {
+        if (!user.value && names.length && document.activeElement !== user) user.value = names[names.length - 1];
         var text = formatDuration(sessionState.days);
         setText($('term-login-duration'), text);
         $('term-login-duration').title = t('chat.duration') + ' · ' + (sessionState.days === 0 ? t('chat.unlimited') : text);
       }
-      var detached = list.filter(function (s) { return !s.attached && s.id !== activeId; }).length;
-      setText(sessionsBtn, list.length + (detached ? ' (' + detached + ')' : ''));
+      // Auch Sitzungen, die auf einem anderen Gerät laufen.
+      if (!sessionsBtn.firstChild) sessionsBtn.append(el('span'), el('b'));
+      setText(sessionsBtn.firstChild, t('chat.sessions'));
+      setText(sessionsBtn.lastChild, String(list.length));
       sessionsBtn.title = t('chat.sessions');
       sessionsBtn.setAttribute('aria-label', t('chat.sessions') + ': ' + list.length);
-      sessionsBtn.classList.toggle('term-warn', detached > 0);
+      sessionsBtn.classList.toggle('term-warn', list.some(function (s) { return s.id !== activeId; }));
     }
     function fillList(box) {
+      // Nur bei Änderungen neu bauen, sonst ginge ein Klick daneben.
+      var key = JSON.stringify([list, activeId, !!socket, lang]);
+      if (box.listKey === key) return;
+      box.listKey = key;
       box.replaceChildren();
       list.forEach(function (s) {
         var row = el('div', 'term-row'), info = el('div', 'term-row-info');
-        var statusText = t(s.attached ? 'term.attached' : 'term.detached');
-        var age = new Date(s.lastUsed).toLocaleString(LOCALE);
-        info.append(el('b', '', s.user), el('small', '', statusText + ' · ' + s.cols + ' × ' + s.rows + ' · ' + age));
-        var join = el('button', 'term-join', t(s.id === activeId ? 'term.active' : 'term.reconnect'));
+        var from = s.own ? t('devices.this') : t('term.from', { device: s.device || t('chat.unknown') });
+        var what = s.waiting ? t('term.waiting') : s.clients > 1 ? t('term.shared', { n: s.clients }) : t(s.attached ? 'term.attached' : 'term.detached');
+        info.append(el('b', '', s.user), el('small', '', [from, what, s.cols + ' × ' + s.rows, new Date(s.lastUsed).toLocaleString(LOCALE)].join(' · ')));
+        var join = el('button', 'term-join', t(s.id === activeId ? 'term.active' : 'term.open'));
         join.type = 'button';
         join.disabled = s.id === activeId && !!socket;
         join.onclick = function () {
@@ -54,7 +65,7 @@
         };
         var kill = el('button', 'term-danger', t('term.end'));
         kill.type = 'button';
-        kill.onclick = function () { endRemote(s.id); };
+        kill.onclick = function () { end(s.id); };
         row.append(info, join, kill);
         box.append(row);
       });
@@ -64,7 +75,13 @@
       wrap.hidden = !list.length;
       fillList($('term-list'));
       fillList($('term-dialog-list'));
-      $('term-new').disabled = list.length >= 4;
+      $('term-new').disabled = list.length >= 10;
+    }
+    // Beenden gilt für alle, Trennen oder Abmelden nur für dieses Gerät.
+    function end(id) {
+      var s = list.find(function (v) { return v.id === id; });
+      if (s && s.clients > (id === activeId && socket ? 1 : 0) && !confirm(t('term.endShared'))) return;
+      endRemote(id);
     }
     function detach(key) {
       stopRetry();
@@ -100,16 +117,17 @@
         old.close();
       }
     }
-    var refreshing = false;
+    var refreshing = false, refreshed = 0;
     async function refresh(autoAttach) {
       if (refreshing || closing) return;
       refreshing = true;
+      refreshed = Date.now();
       try {
         var res = await fetch('/api/session', { credentials: 'same-origin', cache: 'no-store' });
         if (!res.ok) return;
         var info = await res.json();
         setSessionInfo(info);
-        if (!info.authenticated) {
+        if (!info.authenticated && !info.pending) {
           list = [];
           if (activeId) { activeId = ''; remember(''); }
           renderMeta();
@@ -123,10 +141,17 @@
         renderMeta();
         renderLists();
         if (autoAttach && !choosing && session.hidden && !pendingStart && view === 'terminal') {
-          var target = list.find(function (s) { return s.id === restoreId; }) || (list.length === 1 ? list[0] : null);
-          if (target) attach(target.id);
+          // Von selbst nur zur eigenen Sitzung. Die der anderen Geräte stehen zur Auswahl.
+          var own = list.filter(function (s) { return s.own; });
+          var target = there(body, restoreId) ? restoreId : own.length === 1 ? own[0].id : '';
+          if (target) attach(target);
         }
       } catch (_) {} finally { refreshing = false; }
+    }
+    // Eine Passwortabfrage steht nicht in der Liste. Nur die Seite, die sie gestartet hat, kennt ihre
+    // Kennung. So kann niemand jemandem eine fremde unterschieben.
+    function there(body, id) {
+      return !!id && (body.waiting || body.sessions.some(function (s) { return s.id === id; }));
     }
     async function endRemote(id) {
       try {
@@ -165,7 +190,7 @@
       setSessionInfo({ authenticated: false, days: sessionState.days, hasChat: sessionState.hasChat, hasTerminal: sessionState.hasTerminal });
       if (sessionsDialog.open) sessionsDialog.close();
       if (durationDialog.open) durationDialog.close();
-      detach('term.ended');
+      detach('devices.revoked'); // die SSH-Sitzungen laufen auf anderen Geräten vielleicht weiter
       user.value = '';
       choosing = false;
       autoAttachNext = false;
@@ -220,7 +245,7 @@
       else screen.contentWindow.location.replace('/terminal.html');
     }
     $('term-end').addEventListener('click', function () {
-      if (activeId) endRemote(activeId);
+      if (activeId) end(activeId);
       else detach('term.ended');
     });
     $('term-logout').addEventListener('click', logoutAll);
@@ -272,36 +297,69 @@
     screen.addEventListener('load', open);
 
     function start(tty) {
-      var ws = null, dead = false, encoder = new TextEncoder();
+      var ws = null, encoder = new TextEncoder(), lead = false, room = { cols: tty.cols, rows: tty.rows }, told = '';
       function send(bytes) {
         if (!ws || ws.readyState !== WebSocket.OPEN) return;
         for (var i = 0; i < bytes.length; i += 16384) ws.send(bytes.subarray(i, i + 16384));
       }
-      function connectWS(id) {
-        if (dead || closing || session.hidden || view !== 'terminal') return;
+      // Der Server merkt sich, was hier Platz hat. claim übernimmt die Größe für alle.
+      function measure(claim) {
+        var msg = JSON.stringify({ cols: room.cols, rows: room.rows, claim: claim });
+        if (!ws || ws.readyState !== WebSocket.OPEN || !claim && msg === told) return;
+        told = JSON.stringify({ cols: room.cols, rows: room.rows, claim: false });
+        ws.send(msg);
+      }
+      fitted = function (size) { room = size; measure(false); };
+      function claim() { if (!lead && !tty.options.disableStdin) measure(true); }
+      tty.textarea.addEventListener('focus', claim);
+      // Am Handy behält das Feld den Fokus, mit der Maus würde eine Auswahl verrutschen.
+      tty.element.addEventListener('pointerdown', function (e) { if (e.pointerType === 'touch') claim(); });
+      // Fragt ein Programm nach Eigenschaften des Terminals, antwortet nur das führende Gerät.
+      // Sonst stünde die Antwort mehrfach in der Eingabe.
+      function quiet() { return !lead; }
+      [{ final: 'c' }, { prefix: '>', final: 'c' }, { prefix: '=', final: 'c' }, { prefix: '>', final: 'q' }, { final: 'n' }, { prefix: '?', final: 'n' },
+        { intermediates: '$', final: 'p' }, { prefix: '?', intermediates: '$', final: 'p' }].forEach(function (id) { tty.parser.registerCsiHandler(id, quiet); });
+      tty.parser.registerDcsHandler({ intermediates: '$', final: 'q' }, quiet);
+      [4, 10, 11, 12].forEach(function (id) { tty.parser.registerOscHandler(id, function (data) { return !lead && data.includes('?'); }); });
+
+      // Größe und Führung gelten ab genau dieser Stelle der Ausgabe.
+      function apply(next) {
+        if (next.attached) {
+          // Es folgt die letzte Ausgabe in der Größe, in der sie entstand. Dabei nichts beantworten.
+          tty.options.disableStdin = true;
+          tty.reset();
+          lead = false;
+        } else {
+          lead = next.lead;
+          if (tty.options.disableStdin) {
+            tty.options.disableStdin = false;
+            paste.disabled = false;
+            if (document.hasFocus()) tty.focus();
+          }
+        }
+        var others = windows !== next.clients;
+        windows = next.clients;
+        setGrid(lead ? null : { cols: next.cols, rows: next.rows });
+        status('term.ssh');
+        if (next.login) dispatchEvent(new Event('lilsession'));
+        else if (others && !next.attached) refresh(false);
+      }
+      function connectWS(id, watch) {
+        if (closing || session.hidden || view !== 'terminal') return;
         ws = socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/terminal');
         ws.binaryType = 'arraybuffer';
         ws.onopen = function () {
           if (socket !== ws) return;
-          retryDelay = 1000;
-          ws.send(JSON.stringify({ attach: id, cols: tty.cols, rows: tty.rows }));
-          status('term.ssh');
+          told = JSON.stringify({ cols: room.cols, rows: room.rows, claim: false });
+          ws.send(JSON.stringify({ attach: id, cols: room.cols, rows: room.rows, watch: watch }));
         };
         ws.onmessage = function (e) {
           if (socket !== ws) return;
           if (typeof e.data === 'string') {
-            if (tty.options.disableStdin) {
-              tty.options.disableStdin = false;
-              paste.disabled = false;
-              tty.focus();
-            }
-            refresh(false);
+            var next = JSON.parse(e.data);
+            retryDelay = 1000;
+            tty.write('', function () { if (socket === ws && term === tty) apply(next); });
             return;
-          }
-          if (tty.options.disableStdin) {
-            tty.options.disableStdin = false;
-            paste.disabled = false;
-            tty.focus();
           }
           tty.write(new Uint8Array(e.data), function () {
             if (ws.readyState === WebSocket.OPEN) ws.send('ack');
@@ -310,64 +368,53 @@
         ws.onclose = function (e) {
           if (socket !== ws) return;
           socket = null;
-          if (closing || dead) return;
-          if (e.code === 4004) {
+          if (closing) return;
+          var why = { 1000: 'term.ended', 4000: 'term.ended', 4001: 'chat.expired', 4007: 'devices.revoked', 1011: 'term.error', 1008: 'term.error', 1013: 'term.limit' }[e.code];
+          if (why) {
             activeId = '';
+            remember('');
             autoAttachNext = false;
-            detach('term.replaced');
-            return;
-          }
-          if (e.code === 4001) {
-            activeId = ''; remember('');
-            autoAttachNext = false;
-            detach('chat.expired');
+            detach(why);
             refresh(false);
+            if (e.code === 4001 || e.code === 4007) dispatchEvent(new Event('lilsession'));
             return;
           }
-          if (e.code === 1000 || e.code === 4000) {
-            activeId = ''; remember('');
-            autoAttachNext = false;
-            detach('term.ended');
-            refresh(false);
-            return;
-          }
-          if (e.code === 1011) {
-            activeId = ''; remember('');
-            autoAttachNext = false;
-            detach('term.error');
-            refresh(false);
-            return;
-          }
-          // Netzabbruch: SSH läuft serverseitig weiter, automatisch wiederverbinden.
-          status('connecting');
-          var wait = retryDelay;
-          retryDelay = Math.min(5000, retryDelay * 2);
-          retryTimer = setTimeout(function () {
-            retryTimer = null;
-            if (!closing && !dead && session.hidden === false && view === 'terminal' && activeId) {
-              fetch('/api/terminal/sessions', { credentials: 'same-origin', cache: 'no-store' })
-                .then(function (r) { return r.ok ? r.json() : null; })
-                .then(function (body) {
-                  if (!body || !(body.sessions || []).some(function (s) { return s.id === activeId; })) {
-                    activeId = ''; remember('');
-                    detach('term.ended');
-                    refresh(false);
-                    return;
-                  }
-                  connectWS(activeId);
-                })
-                .catch(function () {
-                  if (!closing && !dead && view === 'terminal' && activeId) {
-                    retryTimer = setTimeout(function () { connectWS(activeId); }, retryDelay);
-                  }
-                });
-            }
-          }, wait);
+          // Netzabbruch oder neues Token: SSH läuft serverseitig weiter, automatisch wiederverbinden.
+          again(e.code === 4005 ? 50 : 0);
         };
       }
-      tty.onResize(function (size) {
-        if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(size));
-      });
+      function again(wait) {
+        status('connecting');
+        if (!wait) {
+          wait = retryDelay;
+          retryDelay = Math.min(5000, retryDelay * 2);
+        }
+        stopRetry();
+        retryTimer = setTimeout(async function () {
+          retryTimer = null;
+          if (closing || session.hidden || view !== 'terminal' || !activeId || term !== tty) return;
+          try {
+            var res = await fetch('/api/terminal/sessions', { credentials: 'same-origin', cache: 'no-store' });
+            if (term !== tty || socket || !activeId) return;
+            if (!res.ok || !there(await res.json(), activeId)) {
+              activeId = '';
+              remember('');
+              detach('term.ended');
+              refresh(false);
+              return;
+            }
+            // Im Hintergrund niemandem die Größe nehmen.
+            connectWS(activeId, document.hidden || !document.hasFocus());
+          } catch (_) {
+            if (term === tty && activeId) again(0);
+          }
+        }, wait);
+      }
+      wake = function () {
+        if (document.hidden || socket || !retryTimer || term !== tty) return;
+        retryDelay = 1000;
+        again(1);
+      };
       tty.onBinary(function (s) { send(Uint8Array.from(s, function (ch) { return ch.charCodeAt(0); })); });
       if (pendingStart) {
         var who = pendingStart;
@@ -379,21 +426,22 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ user: who, cols: tty.cols, rows: tty.rows })
         }).then(async function (res) {
-          if (dead || closing) return;
-          if (res.status === 429) { detach('term.limit'); return; }
-          if (!res.ok) { detach(res.status === 400 ? 'term.invalid' : 'term.error'); return; }
-          var created = await res.json();
-          activeId = created.id;
+          if (closing || term !== tty) return;
+          if (!res.ok) { detach({ 400: 'term.invalid', 409: 'devices.full', 429: 'term.limit' }[res.status] || 'term.error'); return; }
+          activeId = (await res.json()).id;
           remember(activeId);
           dispatchEvent(new Event('lilsession'));
-          await refresh(false);
-          connectWS(activeId);
-        }).catch(function () { if (!dead) detach('term.error'); });
+          connectWS(activeId, false);
+        }).catch(function () { if (term === tty) detach('term.error'); });
       } else if (activeId) {
-        connectWS(activeId);
+        connectWS(activeId, false);
       }
       return function (data) { send(encoder.encode(data)); };
     }
+    // Zurück am Handy oder im Netz nicht erst auf den nächsten Versuch warten.
+    var wake = function () {};
+    document.addEventListener('visibilitychange', function () { wake(); });
+    addEventListener('online', function () { wake(); });
     addEventListener('lilsession', function () {
       if (!closing) refresh(false);
     });

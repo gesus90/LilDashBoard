@@ -1,6 +1,6 @@
 # LilChat
 
-[Documentation](README.md) · [Start](#start) · [As a service](#as-a-service) · [Chat](#chat) · [Agents](#agents) · [Sessions](#sessions)
+[Documentation](README.md) · [Start](#start) · [As a service](#as-a-service) · [Chat](#chat) · [Several devices](#several-devices) · [Agents](#agents) · [Sessions](#sessions)
 
 ![LilChat with a session list, a tool call waiting for approval and AI usage](images/chat.png)
 
@@ -26,7 +26,7 @@ LilChat brings coding agents that are installed on your server into the browser.
    cat ~/.local/share/lildashboard/chat/login
    ```
 
-The file only exists while no chat is open. You stay signed in until you log out or the [login expires](security.md#logins-and-sessions).
+The file only exists while LilChat is not open anywhere, so that no agent can read it. You stay signed in until you log out or the [login expires](security.md#logins-and-devices). For more devices see [below](#several-devices).
 
 ## As a service
 
@@ -48,7 +48,27 @@ Every tool call waits for your approval. **YOLO** answers these requests automat
 
 When a provider reports a limit, an outage or a retired model, LilChat says so and shows the time of the next attempt.
 
-Only one browser can use LilChat at a time. Opening it in a second tab of the same browser takes over the connection. Closing the tab stops running agents, but you stay signed in. Logging out also ends linked terminal sessions and creates a new code.
+Requests in different chats can run at the same time, up to four. You can leave a chat while it is working. The list shows where an agent is running or waiting for you.
+
+Running requests stop 30 seconds after the last browser has left LilChat, and at once when the last device logs out. Reloading the page does not stop them.
+
+The agents read their models and logins when they start. After signing in to a CLI or adding a key, reload the page or choose **Refresh** in the model list. Both take effect only while no request is running.
+
+## Several devices
+
+![Signed-in devices with a code for a new one](images/devices.png)
+
+Each device signs in by itself, in one of three ways:
+
+- with the code from the file above
+- with a code from a device that is already signed in: **Settings → Signed-in devices → Add device**. It works once and for ten minutes
+- without a code, if you already signed in to the [web terminal](terminal.md) there as the user that runs LilDashBoard
+
+All devices see the same chats. Open one while an agent is working and you get the answer so far and everything that follows. Each device can look at a different chat.
+
+- An approval counts once: the first answer from any device wins. YOLO still covers a single request, and every device watching it shows that it is on.
+- A chat takes one request at a time. Your draft stays when a message arrives from another device.
+- Logging out affects only this device.
 
 ## Agents
 

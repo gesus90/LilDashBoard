@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,12 +23,12 @@ import (
 type claudeAgent struct {
 	ctx      context.Context
 	o        chatOptions
-	events   chan<- agentEvent
+	events   *agentQueue
 	provider chatProvider
 	serial   int
 
-	mu  sync.Mutex
-	run *claudeRun
+	mu   sync.Mutex
+	runs map[string]*claudeRun // laufende Aufträge je Session
 }
 
 type claudeRun struct {
@@ -154,7 +155,7 @@ func (t *claudeText) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-func startClaude(ctx context.Context, o chatOptions, events chan<- agentEvent) (*claudeAgent, string) {
+func startClaude(ctx context.Context, o chatOptions, events *agentQueue) (*claudeAgent, string) {
 	if o.claude == "off" {
 		return nil, "providerOff"
 	}
@@ -165,7 +166,7 @@ func startClaude(ctx context.Context, o chatOptions, events chan<- agentEvent) (
 	if err != nil {
 		return nil, "nocli"
 	}
-	c := &claudeAgent{ctx: ctx, o: o, events: events, provider: chatProvider{ID: "claude", Models: []chatModel{}}}
+	c := &claudeAgent{ctx: ctx, o: o, events: events, runs: map[string]*claudeRun{}, provider: chatProvider{ID: "claude", Models: []chatModel{}}}
 	// Die Ausgabe nennt E-Mail und Organisation und wird verworfen. Ohne
 	// Anmeldung ist der Exit-Code 1.
 	p, err := startAgent(cmd, func([]byte) {}, func() {})
@@ -276,7 +277,7 @@ func (c *claudeAgent) prompt(cmd chatCommand) (string, error) {
 		return "", err
 	}
 	c.mu.Lock()
-	c.run = run
+	c.runs[run.id] = run
 	c.mu.Unlock()
 	close(ready)
 	err = errors.Join(run.process.send(claudeControl("init", "initialize")),
@@ -292,24 +293,17 @@ func (c *claudeAgent) finish(run *claudeRun) {
 	run.once.Do(func() {
 		run.process.stop()
 		c.mu.Lock()
-		if c.run == run {
-			c.run = nil
+		if c.runs[run.id] == run {
+			delete(c.runs, run.id)
 		}
 		failed := run.failed && !run.aborted
 		c.mu.Unlock()
 		close(run.done)
 		if failed {
-			c.emit(agentEvent{Session: run.id, Kind: "error"})
+			c.events.put(agentEvent{Session: run.id, Kind: "error"})
 		}
-		c.emit(agentEvent{Session: run.id, Kind: "idle"})
+		c.events.put(agentEvent{Session: run.id, Kind: "idle"})
 	})
-}
-
-func (c *claudeAgent) emit(e agentEvent) {
-	select {
-	case c.events <- e:
-	case <-c.ctx.Done():
-	}
 }
 
 func (c *claudeAgent) receive(run *claudeRun, line []byte) {
@@ -372,14 +366,15 @@ func (c *claudeAgent) receive(run *claudeRun, line []byte) {
 		for _, q := range r.Questions {
 			ask.questions = append(ask.questions, q.Question)
 		}
-		r.ID = "claude_" + m.RequestID
+		r.ID = "claude_" + rand.Text() // siehe chatRequest
 		run.asks[r.ID] = ask
 		send = append(send, agentEvent{Kind: "ask", Ask: r})
 	case "control_cancel_request":
-		id := "claude_" + m.RequestID
-		if _, open := run.asks[id]; open {
-			delete(run.asks, id)
-			send = append(send, agentEvent{Kind: "cancel", ID: id})
+		for id, ask := range run.asks {
+			if ask.id == m.RequestID {
+				delete(run.asks, id)
+				send = append(send, agentEvent{Kind: "cancel", ID: id})
+			}
 		}
 	case "result":
 		run.failed = run.failed || m.IsError
@@ -388,7 +383,7 @@ func (c *claudeAgent) receive(run *claudeRun, line []byte) {
 	c.mu.Unlock()
 	for _, e := range send {
 		e.Session = run.id
-		c.emit(e)
+		c.events.put(e)
 	}
 }
 
@@ -474,9 +469,9 @@ func claudeRequest(tool string, input map[string]any) (r chatRequest, ok bool) {
 	return r, true
 }
 
-func (c *claudeAgent) reply(cmd chatCommand) error {
+func (c *claudeAgent) reply(id string, cmd chatCommand) error {
 	c.mu.Lock()
-	run := c.run
+	run := c.runs[id]
 	var ask claudeAsk
 	ok := false
 	if run != nil {
@@ -504,19 +499,19 @@ func (c *claudeAgent) reply(cmd chatCommand) error {
 	return run.process.send(chatFields{"type": "control_response", "response": chatFields{"subtype": "success", "request_id": ask.id, "response": answer}})
 }
 
-func (c *claudeAgent) abort() {
+func (c *claudeAgent) abort(id string) {
 	c.mu.Lock()
-	run := c.run
+	run := c.runs[id]
 	if run != nil {
 		run.aborted = true
 	}
 	c.serial++
-	id := fmt.Sprint("abort-", c.serial)
+	request := fmt.Sprint("abort-", c.serial)
 	c.mu.Unlock()
 	if run == nil {
 		return
 	}
-	run.process.send(claudeControl(id, "interrupt"))
+	run.process.send(claudeControl(request, "interrupt"))
 	// Antwortet die CLI nicht, endet der Auftrag trotzdem.
 	go func() {
 		select {
@@ -529,18 +524,21 @@ func (c *claudeAgent) abort() {
 
 func (c *claudeAgent) stop() {
 	c.mu.Lock()
-	run := c.run
+	runs := maps.Clone(c.runs)
 	c.mu.Unlock()
-	if run == nil {
-		return
+	var wait sync.WaitGroup
+	for id, run := range runs {
+		wait.Go(func() {
+			c.abort(id)
+			select {
+			case <-run.done:
+			case <-time.After(2 * time.Second):
+				c.finish(run)
+			}
+			<-run.done
+		})
 	}
-	c.abort()
-	select {
-	case <-run.done:
-	case <-time.After(2 * time.Second):
-		c.finish(run)
-	}
-	<-run.done
+	wait.Wait()
 }
 
 // history liest das Protokoll, das Claude Code je Session schreibt.

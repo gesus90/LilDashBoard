@@ -12,21 +12,20 @@
     }
     function sample(title, selection, age) {
       var s = { id: String(++serial), title: title, metadata: { pinned: false },
-        time: { updated: Date.now() - age }, model: selection, history: [] };
+        time: { updated: Date.now() - age }, model: selection, history: [], state: '' };
       records.set(s.id, s);
       return s;
     }
     function entry(role, text) {
       return { info: { role: role }, parts: [{ type: 'text', id: String(++serial), text: text }] };
     }
-    function listing() { receive('sessions', Array.from(records.values())); }
+    function listing() {
+      records.forEach(function (s) { s.state = s.ask ? 'waiting' : s.state; });
+      receive('sessions', Array.from(records.values()));
+    }
     function open(s) {
-      receive('history', { id: s.id, messages: s.history });
-      if (s.ask) {
-        busy = true;
-        receive('ask', { id: s.id, permission: s.ask[0], patterns: [s.ask[1]] });
-        recent();
-      }
+      var asks = s.ask ? [{ id: s.id, permission: s.ask[0], patterns: [s.ask[1]] }] : [];
+      receive('history', { id: s.id, messages: s.history, live: s.state ? { asks: asks } : null });
     }
     function send(cmd) {
       if (cmd.ids) {
@@ -40,9 +39,15 @@
         else s.model = selection;
         s.time.updated = Date.now();
         s.history.push(entry('user', cmd.text));
+        s.state = 'running';
         listing();
-        receive('started', s.id);
-        timer = setTimeout(function () { s.history.push(entry('assistant', label('demo'))); if (current === s.id) open(s); }, 1000);
+        receive('started', { id: s.id, text: cmd.text, yolo: cmd.yolo, own: true });
+        timer = setTimeout(function () {
+          s.state = '';
+          s.history.push(entry('assistant', label('demo')));
+          listing();
+          if (current === s.id) open(s);
+        }, 1000);
         return;
       }
       if (!s) return;
@@ -51,7 +56,9 @@
         case 'allow': case 'reject': case 'abort':
           clearTimeout(timer);
           s.ask = null;
+          s.state = '';
           s.history.push(entry('assistant', label(cmd.action === 'allow' ? 'demo' : 'aborted')));
+          listing();
           open(s);
           return;
         case 'pin': case 'unpin': s.metadata.pinned = cmd.action === 'pin'; break;
@@ -64,6 +71,7 @@
           listing();
           open(fork);
           return;
+        default: return;
       }
       listing();
     }

@@ -2,6 +2,8 @@
     var box = $('terminal'), screen = $('term-screen'), session = $('term-session');
     var font = $('term-font'), expand = $('term-expand'), pref = MONO_KEY;
     var mono = monoChoice, term, fit, palette, revision = 0, state;
+    // grid ist die Größe, die gerade ein anderes Gerät vorgibt. fitted erfährt, was hier Platz hat.
+    var grid = null, gridKey = '', fitted = null, windows = 1;
     var paste = $('term-paste'), copy = $('term-copy'), ctrl = $('term-ctrl');
     var durationBtn = $('term-duration-btn'), durationDialog = $('term-duration-dialog');
     var sessionState = { authenticated: false, days: 5, expiresAt: 0, canEditDuration: true, hasChat: false, hasTerminal: true };
@@ -34,7 +36,8 @@
         expiresAt: d.expiresAt || 0,
         canEditDuration: !!d.canEditDuration,
         hasChat: !!d.hasChat,
-        hasTerminal: d.hasTerminal !== false
+        hasTerminal: d.hasTerminal !== false,
+        users: d.users || []
       };
       renderDuration();
     }
@@ -73,7 +76,8 @@
     }
     function status(key) {
       state = key;
-      setText($('term-state'), t(key));
+      var extra = key !== 'term.ssh' ? '' : grid ? t('term.follow') : windows > 1 ? t('term.shared', { n: windows }) : '';
+      setText($('term-state'), t(key) + (extra && ' · ' + extra));
     }
     function full(on) {
       root.classList.toggle('term-full', on);
@@ -100,14 +104,41 @@
       var family = (mono ? '' : 'LilTTY, ') + 'ui-monospace, "DejaVu Sans Mono", monospace';
       var size = mono ? (mode() === 'm' ? 14 : 16) : Math.min(10 * P, mode() === 'm' ? 17 : 20);
       if (term.options.fontFamily !== family) term.options.fontFamily = family;
-      if (term.options.fontSize !== size) term.options.fontSize = size;
+      if (!grid && term.options.fontSize !== size) term.options.fontSize = size;
       if (palette !== root.dataset.theme) {
         palette = root.dataset.theme;
         term.options.theme = theme();
       }
       if (!demo) screen.contentDocument.body.style.backgroundColor = term.options.theme.background;
-      fit.fit();
+      if (grid) follow(size);
+      else {
+        fit.fit();
+        if (fitted) fitted({ cols: term.cols, rows: term.rows });
+      }
       setText($('term-size'), term.cols + ' × ' + term.rows);
+    }
+    // Zeigt das Raster des führenden Geräts, bei Bedarf in kleinerer Schrift.
+    function follow(size) {
+      var key = [screen.clientWidth, screen.clientHeight, term.options.fontFamily, size, grid.cols, grid.rows].join();
+      if (key === gridKey) return;
+      gridKey = key;
+      term.options.fontSize = size;
+      var room = fit.proposeDimensions();
+      if (!room) { gridKey = ''; return; }
+      if (fitted) fitted(room);
+      function tight() {
+        var now = fit.proposeDimensions();
+        return now && (now.cols < grid.cols || now.rows < grid.rows);
+      }
+      size = Math.max(4, Math.floor(2 * size * Math.min(1, room.cols / grid.cols, room.rows / grid.rows)) / 2);
+      term.options.fontSize = size;
+      while (size > 4 && tight()) term.options.fontSize = size -= 0.5;
+      term.resize(grid.cols, grid.rows);
+    }
+    function setGrid(next) {
+      grid = next;
+      gridKey = '';
+      resize();
     }
     function viewport() {
       if (window.visualViewport) box.style.setProperty('--tty-height', Math.round(visualViewport.height) + 'px');
@@ -173,7 +204,8 @@
       modifier(false);
       copy.disabled = paste.disabled = true;
       if (term) term.dispose();
-      term = fit = null;
+      term = fit = grid = fitted = null;
+      windows = 1;
       full(false);
       session.hidden = true;
     }

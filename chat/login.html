@@ -1,9 +1,11 @@
 <div id="chat-login" class="card chat-login">
   <div class="chat-brand"><i class="ic" aria-hidden="true">/*bubble*/</i>LilChat</div>
+  <button type="button" id="chat-console" class="chat-on" data-t="chat.console" hidden></button>
   <p data-t="chat.login"></p>
   <code>cat ~/.local/share/lildashboard/chat/login</code>
+  <p class="chat-hint" data-t="chat.other"></p>
   <form id="chat-auth" autocomplete="off">
-    <input id="chat-code" type="password" required autocomplete="one-time-code" spellcheck="false" maxlength="80" data-t-label="chat.code">
+    <input id="chat-code" type="text" required autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="80" data-t-label="chat.code">
     <button class="chat-go" data-t="term.open"></button>
   </form>
   <button type="button" id="chat-reconnect" class="chat-on" data-t="chat.reconnect" hidden></button>

@@ -6,7 +6,7 @@ Everything is read without root. What your server does not report shows as `—`
 
 ## Overview
 
-The first view shows CPU, RAM, disks, temperature, network, disk I/O, storage, uptime, load, containers, [your services](installation.md#add-your-services) and a short version of the AI usage. Values refresh every two seconds. The history covers up to one hour, lives in memory and starts again after a restart.
+The first view shows CPU, RAM, disks, temperature, network, disk I/O, storage, uptime, load, containers, [your services](installation.md#add-your-services) and the [AI usage](#ai-usage) of the week. Values refresh every two seconds. The history covers up to one hour, lives in memory and starts again after a restart.
 
 - A warning at the top links to [Drives](#drives) when a disk or array needs attention.
 - Containers are counted if your user may access the Docker or Podman socket.
@@ -70,6 +70,7 @@ LilDashBoard uses the logins that already exist on your server. Set up only what
 
 Protect the key files with `chmod 600`. Other locations are possible with [start options](options.md#start-options).
 
+- The first view shows the current week of each provider: the share of the weekly limit, or the amount spent at OpenRouter. If a provider reports no weekly value, its longest other window appears under its own name with the note “no weekly value”. Nothing is converted. A shorter window that is almost used up is mentioned next to the week.
 - Values are updated every five minutes. After a short failure the last values stay for up to an hour.
 - The Claude login is only read, never renewed. If it has expired, open Claude Code once.
 - Z.AI limits come from an unofficial endpoint. Team plans may return none.
@@ -82,4 +83,4 @@ Choose the language and a light, dark or system theme. Available are English, Ge
 
 Language, theme, process sorting, the kernel thread switch, the terminal font and the session duration are stored on the server and shared across your devices. This needs a [direct private connection](security.md#direct-private-connections). Otherwise, for example behind a proxy, language, theme and sorting stay in that browser.
 
-The settings also show the [activity log](security.md#activity-log).
+The settings also show your [signed-in devices](security.md#logins-and-devices) and the [activity log](security.md#activity-log).

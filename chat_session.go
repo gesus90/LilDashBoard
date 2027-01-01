@@ -16,31 +16,73 @@ import (
 // Arbeitsverzeichnis noch die OpenCode-Konfiguration vorgeben.
 type chatCommand struct {
 	Action, ID, Text, Provider, Model, Variant string
+	Session                                    string // zu welchem Chat eine Antwort auf eine Rückfrage gehört
 	IDs                                        []string
 	Yolo                                       bool
 	Answers                                    [][]string
 }
 
+// chatSession ist der gemeinsame Chat aller verbundenen Browser. Jeder hat seine eigene Ansicht
+// und öffnet darin eine Session. In verschiedenen Sessions können Aufträge gleichzeitig laufen.
+// Nur eine Goroutine arbeitet mit diesen Werten (chatHub.run), deshalb gilt von mehreren Antworten
+// auf eine Rückfrage immer genau die erste.
 type chatSession struct {
-	options     chatOptions
-	api         *openCode // nil, wenn OpenCode fehlt
-	offline     string    // Grund dafür
-	agents      map[string]chatAgent
-	store       *chatStore
-	logins      []string // Token der CLIs
-	write       func([]byte) error
-	providers   []chatProvider
-	sessions    map[string]*chatSummary
-	listed      []chatSummary // zuletzt von OpenCode gemeldet
-	current     string
-	busy, yolo  bool
-	retrying    bool
+	options   chatOptions
+	api       *openCode // nil, wenn OpenCode fehlt
+	offline   string    // Grund dafür
+	agents    map[string]chatAgent
+	store     *chatStore
+	logins    []string // Token der CLIs
+	providers []chatProvider
+	sessions  map[string]*chatSummary
+	listed    []chatSummary // zuletzt von OpenCode gemeldet
+	views     []*chatView
+	jobs      map[string]*chatJob      // laufende Aufträge je Session
+	shown     map[string][]chatMessage // Verläufe der gerade geöffneten Sessions
+	changes   map[string]int           // zählt Beginn und Ende der Aufträge je Session
+	// later erledigt work nebenher und finish danach wieder in der Goroutine des Chats.
+	later func(work, finish func())
+}
+
+// chatView ist ein verbundener Browser.
+type chatView struct {
+	write   func([]byte)
+	allowed func() bool // das Gerät ist noch angemeldet
+	current string      // angezeigte Session, leer bei einem neuen Chat
+	opening string      // soll als Nächstes erscheinen
+	loading bool        // ein Verlauf wird gelesen, höchstens einer je Browser
+	ticket  int
+}
+
+// chatJob ist ein laufender Auftrag mit allem, was ein später dazukommendes Gerät braucht.
+type chatJob struct {
+	id          string // Session
+	yolo        bool
+	before      []chatMessage // Verlauf vor der Nachricht
+	text        string        // die Nachricht
+	parts       []*livePart   // bisherige Antwort, so wie sie im Browser steht
+	asks        []chatRequest // offene Rückfragen
+	retry       chatFields
 	userMessage string
 	pending     map[string]string
 	commands    map[string]string // zu offenen Rückfragen der Shell von OpenCode
 	// Noch nicht versendete mögliche Schlüsselanfänge je Textteil.
 	tails map[string]string
 }
+
+type livePart struct {
+	part chatPart
+	text []byte
+}
+
+const maxChatJobs = 4
+
+var (
+	errBusy    = errors.New("session is busy")
+	errJobs    = errors.New("too many running requests")
+	errStale   = errors.New("request is no longer open")
+	errRefresh = errors.New("restart requested")
+)
 
 type chatProvider struct {
 	ID     string      `json:"id"`
@@ -193,6 +235,9 @@ func providerReason(name string, status int, text string) string {
 	return ""
 }
 
+// chatRequest ist eine Rückfrage. Ihre Kennung gibt es nur einmal. Codex zählt in jedem Prozess von
+// vorn, und nach einem Neustart der Agenten könnte die alte Rückfrage auf einem anderen Gerät sonst
+// einen neuen Befehl erlauben, den dort niemand gesehen hat.
 type chatRequest struct {
 	ID         string         `json:"id"`
 	SessionID  string         `json:"sessionID"`
@@ -215,17 +260,71 @@ type chatOption struct {
 
 type chatFields map[string]any
 
-func (c *chatSession) send(kind string, data any) error {
-	msg, err := json.Marshal(chatFields{"type": kind, "data": data})
+// send verschickt eine Nachricht an diese Browser. session nennt den Chat, zu dem sie gehört,
+// ein Browser mit einer anderen Ansicht verwirft sie dann.
+func (c *chatSession) send(to []*chatView, kind, session string, data any) {
+	if len(to) == 0 {
+		return
+	}
+	fields := chatFields{"type": kind, "data": data}
+	if session != "" {
+		fields["session"] = session
+	}
+	msg, err := json.Marshal(fields)
 	if err != nil {
-		return err
+		return // nur eigene Typen, das kann nicht scheitern
 	}
 	// Auch in Werkzeugausgaben oder im Verlauf können Zugangsdaten auftauchen.
 	for _, secret := range c.secrets() {
 		quoted, _ := json.Marshal(secret)
 		msg = bytes.ReplaceAll(msg, quoted[1:len(quoted)-1], []byte("[…]"))
 	}
-	return c.write(msg)
+	for _, v := range to {
+		v.write(msg)
+	}
+}
+
+// watching sind die Browser, die diese Session gerade zeigen.
+func (c *chatSession) watching(id string) (list []*chatView) {
+	for _, v := range c.views {
+		if id != "" && v.current == id {
+			list = append(list, v)
+		}
+	}
+	return list
+}
+
+func (c *chatSession) fail(v *chatView, err error) {
+	why := "request"
+	for code, known := range map[string]error{"agySlash": errAgySlash, "forked": errForked, "busy": errBusy, "jobs": errJobs, "stale": errStale} {
+		if errors.Is(err, known) {
+			why = code
+		}
+	}
+	c.send([]*chatView{v}, "error", "", why)
+}
+
+// join begrüßt einen Browser. Seine Session öffnet er selbst.
+func (c *chatSession) join(v *chatView) {
+	c.views = append(c.views, v)
+	c.send([]*chatView{v}, "ready", "", chatFields{"providers": c.providers, "folder": c.options.folder()})
+	c.send([]*chatView{v}, "sessions", "", c.list())
+}
+
+func (c *chatSession) leave(v *chatView) {
+	c.views = slices.DeleteFunc(c.views, func(o *chatView) bool { return o == v })
+	v.ticket++
+	v.opening = ""
+	c.forget()
+}
+
+// forget behält nur Verläufe, die jemand zeigt.
+func (c *chatSession) forget() {
+	for id := range c.shown {
+		if c.jobs[id] == nil && len(c.watching(id)) == 0 {
+			delete(c.shown, id)
+		}
+	}
 }
 
 func (c *chatSession) secrets() []string {
@@ -259,7 +358,7 @@ func isAgent(provider string) bool {
 	return provider == "codex" || provider == "claude" || provider == "agy"
 }
 
-// init meldet die Modelle. Die Gründe für fehlende Agenten stehen schon in providers.
+// init liest Modelle und Sessions. Die Gründe für fehlende Agenten stehen schon in providers.
 func (c *chatSession) init() error {
 	ready := c.providers
 	c.providers = nil
@@ -323,10 +422,7 @@ func (c *chatSession) init() error {
 		c.providers = append(c.providers, p)
 	}
 	c.providers = append(c.providers, ready...)
-	if err := c.send("ready", chatFields{"providers": c.providers, "folder": c.options.folder()}); err != nil {
-		return err
-	}
-	return c.list()
+	return c.reload()
 }
 
 func compareVariants(a, b string) int {
@@ -365,7 +461,8 @@ func (c *chatSession) validModel(cmd chatCommand) bool {
 
 var chatID = regexp.MustCompile(`^(ses|per|que)_[a-zA-Z0-9_-]{1,128}$`)
 
-func (c *chatSession) list() error {
+// reload liest die Liste von OpenCode neu.
+func (c *chatSession) reload() error {
 	list := []chatSummary{}
 	if c.api != nil {
 		if err := c.api.call("GET", "/session?roots=true&limit=1000", nil, &list); err != nil {
@@ -378,47 +475,130 @@ func (c *chatSession) list() error {
 		}
 	}
 	c.listed = list
-	return c.publish()
+	c.publish()
+	return nil
 }
 
 // publish genügt, wenn sich nur Sessions von Codex, Claude oder agy geändert haben.
 // Ihre Aufträge hängen so nicht von OpenCode ab.
-func (c *chatSession) publish() error {
-	list := append([]chatSummary{}, c.listed...)
-	c.sessions = make(map[string]*chatSummary, len(list))
-	for i := range list {
-		c.sessions[list[i].ID] = &list[i]
+func (c *chatSession) publish() {
+	c.sessions = make(map[string]*chatSummary, len(c.listed))
+	for i := range c.listed {
+		c.sessions[c.listed[i].ID] = &c.listed[i]
 	}
-	if c.store != nil {
-		for i := range c.store.list {
-			c.sessions[c.store.list[i].ID] = &c.store.list[i]
+	for i := range c.store.all() {
+		c.sessions[c.store.list[i].ID] = &c.store.list[i]
+	}
+	for _, v := range c.views { // auf einem anderen Gerät gelöscht
+		if c.sessions[v.current] == nil {
+			v.current = ""
 		}
-		list = append(list, c.store.list...)
 	}
-	return c.send("sessions", list)
+	c.forget()
+	c.send(c.views, "sessions", "", c.list())
 }
 
-func (c *chatSession) history() error {
-	agent, s := c.agent(c.current)
+type chatListed struct {
+	chatSummary
+	State string `json:"state,omitempty"`
+}
+
+func (c *chatSession) list() []chatListed {
+	list := []chatListed{}
+	for _, s := range slices.Concat(c.listed, c.store.all()) {
+		list = append(list, chatListed{s, c.state(s.ID)})
+	}
+	return list
+}
+
+// state zeigt allen Geräten, wo gerade gearbeitet oder auf eine Antwort gewartet wird.
+func (c *chatSession) state(id string) string {
+	if job := c.jobs[id]; job == nil {
+		return ""
+	} else if len(job.asks) > 0 {
+		return "waiting"
+	}
+	return "running"
+}
+
+func (c *chatSession) announce(id string) {
+	c.send(c.views, "state", "", chatFields{"id": id, "state": c.state(id)})
+}
+
+// loader liefert den Aufruf, der den Verlauf einer Session liest. Er darf nebenher laufen.
+func (c *chatSession) loader(id string) (func() ([]chatMessage, error), error) {
+	agent, s := c.agent(id)
 	if s == nil {
-		list, err := c.messages()
-		if err != nil {
-			return err
+		if c.api == nil {
+			return nil, errOpenCode
 		}
-		return c.show(list)
+		return func() ([]chatMessage, error) { return c.messages(id) }, nil
 	}
 	if agent == nil {
-		return errAgent
+		return nil, errAgent
 	}
-	list, err := agent.history(c.current)
+	return func() ([]chatMessage, error) { return agent.history(id) }, nil
+}
+
+// open zeigt einem Browser eine Session. Läuft dort ein Auftrag, kennt ihn der Chat schon
+// vollständig, sonst wird der Verlauf nebenher geladen. Bis dahin bleibt die alte Ansicht.
+func (c *chatSession) open(v *chatView, id string) error {
+	v.ticket++
+	v.opening = ""
+	if job := c.jobs[id]; job != nil {
+		v.current = id
+		c.forget()
+		c.send([]*chatView{v}, "history", "", job.snapshot())
+		return nil
+	}
+	load, err := c.loader(id)
 	if err != nil {
 		return err
 	}
-	return c.show(list)
+	if v.opening = id; v.loading {
+		return nil // danach ist diese Session an der Reihe
+	}
+	v.loading = true
+	ticket, seen := v.ticket, c.changes[id]
+	var list []chatMessage
+	c.background(func() { list, err = load() }, func() {
+		v.loading = false
+		if v.ticket != ticket { // inzwischen etwas anderes geöffnet oder getrennt
+			if next := v.opening; next != "" && c.sessions[next] != nil {
+				if err := c.open(v, next); err != nil {
+					c.fail(v, err)
+				}
+			}
+			return
+		}
+		if v.opening = ""; c.sessions[id] == nil {
+			err = errOpenCode
+		}
+		if err == nil && c.changes[id] != seen {
+			err = c.open(v, id) // währenddessen kam eine Antwort dazu
+		} else if err == nil {
+			v.current = id
+			c.forget()
+			c.show(id, list, []*chatView{v})
+		}
+		if err != nil {
+			c.fail(v, err)
+		}
+	})
+	return nil
 }
 
-func (c *chatSession) show(list []chatMessage) error {
-	s, model := c.sessions[c.current], chatSelection{}
+func (c *chatSession) background(work, finish func()) {
+	if c.later != nil {
+		c.later(work, finish)
+		return
+	}
+	work()
+	finish()
+}
+
+func (c *chatSession) show(id string, list []chatMessage, to []*chatView) {
+	s, model := c.sessions[id], chatSelection{}
 	for i, m := range list {
 		list[i].Parts = slices.DeleteFunc(m.Parts, func(p chatPart) bool { return !p.visible() })
 		if m.Info.Model.Provider != "" {
@@ -428,54 +608,74 @@ func (c *chatSession) show(list []chatMessage) error {
 	// Eine Verzweigung kennt ihr Modell in OpenCode erst nach der nächsten Nachricht.
 	if s != nil && s.Model.Provider == "" && model.Provider != "" {
 		s.Model = model
-		if err := c.send("sessionModel", chatFields{"id": s.ID, "model": model}); err != nil {
-			return err
-		}
+		c.send(c.views, "sessionModel", "", chatFields{"id": s.ID, "model": model})
 	}
 	// OpenCode fasst lange Verläufe mit eigenen Nachrichten ohne sichtbaren Text zusammen.
 	list = slices.DeleteFunc(list, func(m chatMessage) bool { return m.Info.Role == "user" && len(m.Parts) == 0 })
-	return c.send("history", chatFields{"id": c.current, "messages": list})
+	if len(to) == 0 {
+		return
+	}
+	if c.shown == nil {
+		c.shown = map[string][]chatMessage{}
+	}
+	c.shown[id] = list
+	c.send(to, "history", "", chatFields{"id": id, "messages": list})
 }
 
-func (c *chatSession) messages() (list []chatMessage, err error) {
-	err = c.api.call("GET", "/session/"+c.current+"/message", nil, &list)
+func (c *chatSession) messages(id string) (list []chatMessage, err error) {
+	err = c.api.call("GET", "/session/"+id+"/message", nil, &list)
 	return list, err
 }
 
 // settle wartet bis zu einer Sekunde auf die abgeschlossene Nachricht. Nach einem Fehler
 // meldet OpenCode das Ende, bevor es ihn und den Stand offener Werkzeuge gespeichert hat.
-func (c *chatSession) settle() error {
-	list, err := c.messages()
+func (c *chatSession) settle(id string) ([]chatMessage, error) {
+	list, err := c.messages(id)
 	for tries := 0; err == nil && tries < 10 && len(list) > 0; tries++ {
 		if last := list[len(list)-1].Info; last.Role != "assistant" || last.Time.Completed > 0 {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
-		list, err = c.messages()
+		list, err = c.messages(id)
 	}
-	if err != nil {
-		return err
-	}
-	return c.show(list)
+	return list, err
 }
 
-func (c *chatSession) command(cmd chatCommand) error {
-	if c.busy {
-		switch cmd.Action {
-		case "abort":
-			c.yolo = false
-			if agent, _ := c.agent(c.current); agent != nil {
-				agent.abort()
-				return nil
-			}
-			return c.api.call("POST", "/session/"+c.current+"/abort", nil, nil)
-		case "allow", "reject", "answer":
-			return c.reply(cmd)
-		}
-		return errOpenCode
+func (c *chatSession) command(v *chatView, cmd chatCommand) error {
+	if v.allowed != nil && !v.allowed() {
+		return nil // gerade abgemeldet, die Verbindung endet gleich
 	}
-	if cmd.Action == "send" {
-		return c.prompt(cmd)
+	switch cmd.Action {
+	case "abort":
+		job := c.jobs[v.current]
+		if job == nil {
+			return nil
+		}
+		job.yolo = false
+		if agent, _ := c.agent(job.id); agent != nil {
+			agent.abort(job.id)
+			return nil
+		}
+		return c.api.call("POST", "/session/"+job.id+"/abort", nil, nil)
+	case "allow", "reject", "answer":
+		// Nur für den Chat, den dieser Browser gerade zeigt.
+		job := c.jobs[v.current]
+		if job == nil || cmd.Session != job.id {
+			return errStale
+		}
+		return c.reply(job, cmd)
+	case "send":
+		return c.prompt(v, cmd)
+	case "close":
+		v.ticket++
+		v.current, v.opening = "", ""
+		c.forget()
+		return nil
+	case "refresh":
+		if len(c.jobs) > 0 {
+			return errJobs
+		}
+		return errRefresh
 	}
 	ids := cmd.IDs
 	if len(ids) == 0 {
@@ -491,21 +691,23 @@ func (c *chatSession) command(cmd chatCommand) error {
 		seen[id] = true
 	}
 	if cmd.Action == "open" {
-		c.current = cmd.ID
-		return c.history()
+		return c.open(v, cmd.ID)
+	}
+	if slices.ContainsFunc(ids, func(id string) bool { return c.jobs[id] != nil }) {
+		return errBusy
 	}
 	if cmd.Action == "fork" {
 		if agent, s := c.agent(cmd.ID); s != nil {
-			return c.forkAgent(agent, *s)
+			return c.forkAgent(v, agent, *s)
 		}
 		var fork chatSummary
 		if err := c.api.call("POST", "/session/"+cmd.ID+"/fork", chatFields{}, &fork); err != nil {
 			return err
 		}
-		if err := c.list(); err != nil {
+		if err := c.reload(); err != nil {
 			return err
 		}
-		return c.command(chatCommand{Action: "open", ID: fork.ID})
+		return c.command(v, chatCommand{Action: "open", ID: fork.ID})
 	}
 	method := "PATCH"
 	var patch any
@@ -548,15 +750,16 @@ func (c *chatSession) command(cmd chatCommand) error {
 		}
 		if err != nil {
 			if len(ids) > 1 {
-				c.list()
+				c.reload()
 			}
 			return err
 		}
 	}
 	if !foreign {
-		return c.publish()
+		c.publish()
+		return nil
 	}
-	return c.list()
+	return c.reload()
 }
 
 // manageAgent ändert die eigene Liste. Nur Löschen erreicht auch die CLI.
@@ -584,7 +787,7 @@ func (c *chatSession) manageAgent(agent chatAgent, s *chatSummary, cmd chatComma
 	return c.store.save()
 }
 
-func (c *chatSession) forkAgent(agent chatAgent, s chatSummary) error {
+func (c *chatSession) forkAgent(v *chatView, agent chatAgent, s chatSummary) error {
 	if agent == nil {
 		return errAgent
 	}
@@ -595,10 +798,12 @@ func (c *chatSession) forkAgent(agent chatAgent, s chatSummary) error {
 	s.Title = strings.TrimSuffix(s.Title, " (2)") + " (2)"
 	s.Time.Updated, s.Time.Archived, s.Metadata.Pinned = time.Now().UnixMilli(), 0, false
 	c.store.list = append(c.store.list, s)
-	if err = errors.Join(c.store.save(), c.publish()); err != nil {
+	err = c.store.save()
+	c.publish()
+	if err != nil {
 		return err
 	}
-	return c.command(chatCommand{Action: "open", ID: s.ID})
+	return c.command(v, chatCommand{Action: "open", ID: s.ID})
 }
 
 func (c *chatSession) title(text string) string {
@@ -609,7 +814,7 @@ func (c *chatSession) title(text string) string {
 	return string(title[:min(64, len(title))])
 }
 
-func (c *chatSession) promptAgent(cmd chatCommand) error {
+func (c *chatSession) promptAgent(v *chatView, cmd chatCommand, before []chatMessage) error {
 	agent, s := c.agent(cmd.ID)
 	if cmd.ID == "" {
 		agent = c.agents[cmd.Provider]
@@ -624,36 +829,77 @@ func (c *chatSession) promptAgent(cmd chatCommand) error {
 		return err
 	}
 	// Ab hier läuft der Auftrag. Das Trennen bricht ihn auch nach einem Fehler ab.
-	c.begin(id, cmd.Yolo)
+	job := c.begin(id, cmd.Text, cmd.Yolo, before)
 	if s == nil {
 		c.store.list = append(c.store.list, chatSummary{ID: id, Title: c.title(cmd.Text)})
 		s = &c.store.list[len(c.store.list)-1]
 	}
 	s.Time.Updated = time.Now().UnixMilli()
 	s.Model = chatSelection{ID: cmd.Model, Provider: cmd.Provider, Variant: cmd.Variant}
-	if err := errors.Join(c.store.save(), c.publish()); err != nil {
-		agent.abort()
+	err = c.store.save()
+	c.publish()
+	if err != nil {
+		agent.abort(id)
 		return err
 	}
-	return c.send("started", id)
+	c.started(v, job)
+	return nil
 }
 
-func (c *chatSession) begin(id string, yolo bool) {
-	c.current = id
-	c.busy, c.yolo = true, yolo
-	c.userMessage = ""
-	c.tails = map[string]string{}
-	c.pending = map[string]string{}
-	c.commands = map[string]string{}
+func (c *chatSession) begin(id, text string, yolo bool, before []chatMessage) *chatJob {
+	job := &chatJob{id: id, text: text, yolo: yolo, before: before, tails: map[string]string{}, pending: map[string]string{}, commands: map[string]string{}}
+	if c.jobs == nil {
+		c.jobs, c.changes = map[string]*chatJob{}, map[string]int{}
+	}
+	c.jobs[id] = job
+	c.changes[id]++
+	return job
 }
 
-func (c *chatSession) prompt(cmd chatCommand) error {
+// started meldet den Beginn. Wer die Session auch gerade zeigt, sieht die Nachricht des anderen
+// Geräts und behält seinen eigenen Entwurf.
+func (c *chatSession) started(v *chatView, job *chatJob) {
+	data := chatFields{"id": job.id, "text": job.text, "yolo": job.yolo}
+	others := slices.DeleteFunc(c.watching(job.id), func(o *chatView) bool { return o == v })
+	c.send(others, "started", "", data)
+	v.ticket++
+	v.current, v.opening = job.id, ""
+	data["own"] = true
+	c.send([]*chatView{v}, "started", "", data)
+	for _, o := range c.views { // sie warten noch auf den Verlauf, der sich gerade ändert
+		if o.opening == job.id {
+			c.open(o, job.id)
+		}
+	}
+	c.forget()
+}
+
+func (c *chatSession) prompt(v *chatView, cmd chatCommand) error {
 	if strings.TrimSpace(cmd.Text) == "" || !c.validModel(cmd) {
 		return errOpenCode
 	}
+	if cmd.ID != "" && c.sessions[cmd.ID] == nil {
+		return errOpenCode
+	}
+	if c.jobs[cmd.ID] != nil {
+		return errBusy
+	}
+	if len(c.jobs) >= maxChatJobs {
+		return errJobs
+	}
 	c.readLogins()
+	before, known := c.shown[cmd.ID]
+	if cmd.ID != "" && !known {
+		load, err := c.loader(cmd.ID)
+		if err == nil {
+			before, err = load()
+		}
+		if err != nil {
+			return err
+		}
+	}
 	if isAgent(cmd.Provider) {
-		return c.promptAgent(cmd)
+		return c.promptAgent(v, cmd, before)
 	}
 	if cmd.ID == "" {
 		var s chatSummary
@@ -664,7 +910,7 @@ func (c *chatSession) prompt(cmd chatCommand) error {
 		if err := c.api.call("POST", "/session", create, &s); err != nil {
 			return err
 		}
-		if err := c.list(); err != nil {
+		if err := c.reload(); err != nil {
 			return err
 		}
 		cmd.ID = s.ID
@@ -672,7 +918,6 @@ func (c *chatSession) prompt(cmd chatCommand) error {
 	if s := c.sessions[cmd.ID]; s == nil || s.Time.Archived > 0 || c.store.find(cmd.ID) != nil {
 		return errOpenCode
 	}
-	c.current = cmd.ID
 	model := chatFields{"modelID": cmd.Model, "providerID": cmd.Provider}
 	body := chatFields{"agent": "build", "model": model, "parts": []chatFields{{"type": "text", "text": cmd.Text}}}
 	if cmd.Variant != "" {
@@ -681,14 +926,16 @@ func (c *chatSession) prompt(cmd chatCommand) error {
 	if err := c.api.call("POST", "/session/"+cmd.ID+"/prompt_async", body, nil); err != nil {
 		return err
 	}
-	c.begin(cmd.ID, cmd.Yolo)
-	return c.send("started", cmd.ID)
+	job := c.begin(cmd.ID, cmd.Text, cmd.Yolo, before)
+	c.announce(job.id)
+	c.started(v, job)
+	return nil
 }
 
-func (c *chatSession) reply(cmd chatCommand) error {
-	kind := c.pending[cmd.ID]
+func (c *chatSession) reply(job *chatJob, cmd chatCommand) error {
+	kind := job.pending[cmd.ID]
 	if kind == "" {
-		return errOpenCode
+		return errStale // schon auf einem anderen Gerät beantwortet oder zurückgezogen
 	}
 	path := "/" + kind + "/" + cmd.ID
 	var body any
@@ -697,7 +944,7 @@ func (c *chatSession) reply(cmd chatCommand) error {
 		reply := "once"
 		if cmd.Action == "reject" {
 			reply = "reject"
-		} else if command := c.commands[cmd.ID]; command != "" {
+		} else if command := job.commands[cmd.ID]; command != "" {
 			if err := c.options.approve(cmd.ID, command); err != nil {
 				return err
 			}
@@ -712,30 +959,48 @@ func (c *chatSession) reply(cmd chatCommand) error {
 	default:
 		return errOpenCode
 	}
-	if agent, _ := c.agent(c.current); agent != nil {
-		if err := agent.reply(cmd); err != nil {
+	if agent, _ := c.agent(job.id); agent != nil {
+		if err := agent.reply(job.id, cmd); err != nil {
 			return err
 		}
 	} else if err := c.api.call("POST", path, body, nil); err != nil {
 		return err
 	}
-	delete(c.pending, cmd.ID)
-	return c.send("resolved", cmd.ID)
+	c.resolve(job, cmd.ID)
+	return nil
+}
+
+func (c *chatSession) resolve(job *chatJob, id string) {
+	delete(job.pending, id)
+	open := len(job.asks)
+	job.asks = slices.DeleteFunc(job.asks, func(r chatRequest) bool { return r.ID == id })
+	c.send(c.watching(job.id), "resolved", job.id, id)
+	if open > 0 && len(job.asks) == 0 {
+		c.announce(job.id)
+	}
+}
+
+func (c *chatSession) request(job *chatJob, r chatRequest) {
+	job.asks = append(job.asks, r)
+	c.send(c.watching(job.id), "ask", job.id, r)
+	if len(job.asks) == 1 {
+		c.announce(job.id)
+	}
 }
 
 // ask zeigt eine Rückfrage aus dem Ereignis von OpenCode. Die Liste offener Rückfragen
 // scheitert in 1.19.5, sobald ein Werkzeug eine Angabe weglässt, und enthält auch die
 // Rückfragen abgebrochener Aufträge.
-func (c *chatSession) ask(kind string, e chatEvent) error {
+func (c *chatSession) ask(job *chatJob, kind string, e chatEvent) {
 	r, details := e.Properties.chatRequest, e.Properties.Metadata
-	if !chatID.MatchString(r.ID) || c.pending[r.ID] != "" {
-		return nil
+	if !chatID.MatchString(r.ID) || job.pending[r.ID] != "" {
+		return
 	}
-	c.pending[r.ID] = kind
+	job.pending[r.ID] = kind
 	// Die Muster lassen bei Befehlen cd weg und nennen bei Änderungen nur die Datei.
 	switch {
 	case details.Command != "" && r.Permission == "bash":
-		r.Patterns, c.commands[r.ID] = []string{details.Command}, details.Command
+		r.Patterns, job.commands[r.ID] = []string{details.Command}, details.Command
 	case details.Command != "":
 		r.Patterns = append(r.Patterns, details.Command)
 	case details.Diff != "":
@@ -743,15 +1008,74 @@ func (c *chatSession) ask(kind string, e chatEvent) error {
 		r.Patterns = append(r.Patterns, clip(details.Diff[max(0, strings.Index(details.Diff, "@@")):]))
 	}
 	// YOLO gilt ausschließlich für diesen Auftrag, nie "always" speichern.
-	if c.yolo && kind == "permission" && c.reply(chatCommand{Action: "allow", ID: r.ID}) == nil {
-		return nil
+	if job.yolo && kind == "permission" && c.reply(job, chatCommand{Action: "allow", ID: r.ID}) == nil {
+		return
 	}
-	return c.send("ask", r)
+	c.request(job, r)
+}
+
+// part ergänzt die Antwort und zeigt sie allen, die zusehen.
+func (c *chatSession) part(job *chatJob, p chatPart) {
+	if p.Type == "text" {
+		p.Text = c.stream(job, p.ID, p.Text)
+	}
+	live := &livePart{part: p, text: []byte(p.Text)}
+	if i := slices.IndexFunc(job.parts, func(l *livePart) bool { return l.part.ID == p.ID }); i >= 0 {
+		job.parts[i] = live
+	} else {
+		job.parts = append(job.parts, live)
+	}
+	job.retry = nil
+	c.send(c.watching(job.id), "part", job.id, p)
+}
+
+func (c *chatSession) delta(job *chatJob, id, text string) {
+	tail, ok := job.tails[id]
+	if !ok {
+		return
+	}
+	text = c.stream(job, id, tail+text)
+	if i := slices.IndexFunc(job.parts, func(l *livePart) bool { return l.part.ID == id }); i >= 0 {
+		job.parts[i].text = append(job.parts[i].text, text...)
+	}
+	c.send(c.watching(job.id), "delta", job.id, chatFields{"id": id, "text": text})
+}
+
+func (c *chatSession) retry(job *chatJob, retry chatFields) {
+	job.retry = retry
+	c.send(c.watching(job.id), "retry", job.id, retry)
+}
+
+// messages ist der Verlauf samt der laufenden Antwort.
+func (j *chatJob) messages() []chatMessage {
+	list := slices.Clone(j.before)
+	var user, reply chatMessage
+	user.Info.Role, reply.Info.Role = "user", "assistant"
+	user.Parts = []chatPart{{Type: "text", Text: j.text}}
+	for _, l := range j.parts {
+		p := l.part
+		if p.Type == "text" {
+			p.Text = string(l.text)
+		}
+		reply.Parts = append(reply.Parts, p)
+	}
+	if list = append(list, user); reply.Parts != nil {
+		list = append(list, reply)
+	}
+	return list
+}
+
+func (j *chatJob) snapshot() chatFields {
+	live := chatFields{"yolo": j.yolo, "asks": append([]chatRequest{}, j.asks...)}
+	if j.retry != nil {
+		live["retry"] = j.retry
+	}
+	return chatFields{"id": j.id, "messages": j.messages(), "live": live}
 }
 
 // Ein Schlüssel kann über mehrere SSE-Nachrichten verteilt sein. Erst senden,
 // wenn der Rest kein Präfix eines Geheimnisses mehr sein kann.
-func (c *chatSession) stream(id, text string) string {
+func (c *chatSession) stream(job *chatJob, id, text string) string {
 	secrets := c.secrets()
 	for _, secret := range secrets {
 		text = strings.ReplaceAll(text, secret, "[…]")
@@ -765,88 +1089,96 @@ func (c *chatSession) stream(id, text string) string {
 			}
 		}
 	}
-	c.tails[id] = text[len(text)-n:]
+	job.tails[id] = text[len(text)-n:]
 	return text[:len(text)-n]
 }
 
+// event verarbeitet eine Meldung von OpenCode. Zu Sessions ohne laufenden Auftrag ist sie egal.
 func (c *chatSession) event(e chatEvent) error {
 	p := e.Properties
-	if !c.busy {
-		return nil
+	id := p.SessionID
+	switch e.Type {
+	case "message.updated":
+		id = p.Info.SessionID
+	case "message.part.updated":
+		id = p.Part.SessionID
 	}
-	if e.Type == "message.updated" && p.Info.SessionID == c.current && p.Info.Role == "user" {
-		c.userMessage = p.Info.ID
-	}
-	if e.Type == "message.part.updated" {
-		part := p.Part
-		if part.SessionID == c.current && part.MessageID != c.userMessage && part.visible() {
-			if part.Type == "text" {
-				part.Text = c.stream(part.ID, part.Text)
-			}
-			return c.send("part", part)
-		}
-		return nil
-	}
-	if p.SessionID != c.current {
+	job := c.jobs[id]
+	if job == nil || c.store.find(id) != nil {
 		return nil
 	}
 	switch e.Type {
+	case "message.updated":
+		if p.Info.Role == "user" {
+			job.userMessage = p.Info.ID
+		}
+	case "message.part.updated":
+		if p.Part.MessageID != job.userMessage && p.Part.visible() {
+			c.part(job, p.Part)
+		}
 	case "session.updated":
 		// In der Liste erst nach Bestätigung durch OpenCode umschalten.
-		s := c.sessions[c.current]
-		if s != nil && p.Info.ID == c.current && s.Model != p.Info.Model {
+		if s := c.sessions[id]; s != nil && p.Info.ID == id && s.Model != p.Info.Model {
 			s.Model = p.Info.Model
-			return c.send("sessionModel", chatFields{"id": s.ID, "model": s.Model})
+			c.send(c.views, "sessionModel", "", chatFields{"id": s.ID, "model": s.Model})
 		}
-		return nil
 	case "message.part.delta":
-		if tail, ok := c.tails[p.PartID]; ok && p.Field == "text" {
-			return c.send("delta", chatFields{"id": p.PartID, "text": c.stream(p.PartID, tail+p.Delta)})
+		if p.Field == "text" {
+			c.delta(job, p.PartID, p.Delta)
 		}
-		return nil
 	case "permission.asked":
-		return c.ask("permission", e)
+		c.ask(job, "permission", e)
 	case "question.asked":
-		return c.ask("question", e)
+		c.ask(job, "question", e)
 	case "permission.replied", "question.replied", "question.rejected":
 		// Eine Ablehnung beendet auch die übrigen Rückfragen der Session.
-		if c.pending[p.RequestID] == "" {
-			return nil
+		if job.pending[p.RequestID] != "" {
+			c.resolve(job, p.RequestID)
 		}
-		delete(c.pending, p.RequestID)
-		return c.send("resolved", p.RequestID)
 	case "session.status":
 		switch p.Status.Type {
 		case "retry":
-			c.retrying = true
 			// OpenCode wiederholt nur, was es für eine vorübergehende Störung hält.
 			reason := cmp.Or(providerReason("", 0, p.Status.Message), "down")
-			return c.send("retry", chatFields{"reason": reason, "next": p.Status.Next})
+			c.retry(job, chatFields{"reason": reason, "next": p.Status.Next})
 		case "busy":
-			if !c.retrying {
-				return nil
+			if job.retry != nil {
+				c.retry(job, nil)
 			}
-			c.retrying = false
-			return c.send("retry", nil)
 		case "idle":
-		default:
-			return nil
+			return c.idle(job)
 		}
 	case "session.error":
 		if p.Error.Name != "MessageAbortedError" {
-			return c.send("error", cmp.Or(p.Error.Reason, "model"))
+			c.send(c.watching(id), "error", id, cmp.Or(p.Error.Reason, "model"))
 		}
-		return nil
 	case "session.idle":
-	default:
-		return nil
+		return c.idle(job)
 	}
+	return nil
+}
 
-	c.reset()
-	if err := c.list(); err != nil {
+func (c *chatSession) idle(job *chatJob) error {
+	c.end(job)
+	if err := c.reload(); err != nil {
 		return err
 	}
-	return c.settle()
+	list, err := c.settle(job.id)
+	c.final(job, list, err)
+	return nil
+}
+
+func (c *chatSession) end(job *chatJob) {
+	delete(c.jobs, job.id)
+	c.changes[job.id]++
+}
+
+// final zeigt nach dem Auftrag den gespeicherten Verlauf, notfalls den mitgelesenen.
+func (c *chatSession) final(job *chatJob, list []chatMessage, err error) {
+	if err != nil {
+		list = job.messages()
+	}
+	c.show(job.id, list, c.watching(job.id))
 }
 
 // agentEvent verarbeitet die Meldungen der CLI-Adapter.
@@ -854,57 +1186,48 @@ func (c *chatSession) agentEvent(e agentEvent) error {
 	if e.Kind == "gone" {
 		return errAgent
 	}
-	if !c.busy || e.Session != c.current {
+	job := c.jobs[e.Session]
+	if job == nil {
 		return nil
 	}
 	switch e.Kind {
 	case "part":
-		if e.Part.Type == "text" {
-			e.Part.Text = c.stream(e.Part.ID, e.Part.Text)
-		}
-		return c.send("part", e.Part)
+		c.part(job, e.Part)
 	case "delta":
-		if tail, ok := c.tails[e.ID]; ok {
-			return c.send("delta", chatFields{"id": e.ID, "text": c.stream(e.ID, tail+e.Text)})
-		}
+		c.delta(job, e.ID, e.Text)
 	case "ask":
 		kind := "permission"
 		if len(e.Ask.Questions) > 0 {
 			kind = "question"
 		}
-		c.pending[e.Ask.ID] = kind
-		if c.yolo && kind == "permission" {
+		job.pending[e.Ask.ID] = kind
+		if job.yolo && kind == "permission" {
 			// Schlägt fehl, wenn die CLI die Rückfrage gerade zurückgezogen hat.
-			c.reply(chatCommand{Action: "allow", ID: e.Ask.ID})
+			c.reply(job, chatCommand{Action: "allow", ID: e.Ask.ID})
 			return nil
 		}
-		return c.send("ask", e.Ask)
+		c.request(job, e.Ask)
 	case "cancel":
-		delete(c.pending, e.ID)
-		return c.send("resolved", e.ID)
+		c.resolve(job, e.ID)
 	case "retry":
-		return c.send("retry", chatFields{})
+		c.retry(job, chatFields{})
 	case "error":
-		return c.send("error", "model")
+		c.send(c.watching(job.id), "error", job.id, "model")
 	case "idle":
-		if s := c.store.find(c.current); s != nil {
+		agent, s := c.agent(job.id)
+		if s != nil {
 			s.Time.Updated = time.Now().UnixMilli()
 			if err := c.store.save(); err != nil {
 				return err
 			}
 		}
 		c.readLogins()
-		c.reset()
-		if err := c.publish(); err != nil {
-			return err
+		c.end(job)
+		c.publish()
+		if agent != nil {
+			list, err := agent.history(job.id)
+			c.final(job, list, err)
 		}
-		return c.history()
 	}
 	return nil
-}
-
-func (c *chatSession) reset() {
-	c.busy, c.yolo, c.retrying = false, false, false
-	c.pending, c.commands = nil, nil
-	c.tails = nil
 }

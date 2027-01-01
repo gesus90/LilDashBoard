@@ -15,7 +15,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -195,6 +198,31 @@ func TestTerminalSSH(t *testing.T) {
 			t.Errorf("accepted DNS name %q", bad)
 		}
 	}
+	// Nur der SSH-Server dieses Rechners weist das Dienstkonto aus.
+	auth, err := openAuth(t.TempDir(), true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(auth.close)
+	known := systemKeys
+	t.Cleanup(func() { systemKeys = known })
+	if auth.account != "" {
+		t.Error("nobody has proven the service account yet")
+	}
+	for _, own := range []bool{true, false} {
+		account := ""
+		if systemKeys = filepath.Join(t.TempDir(), "*.pub"); own {
+			systemKeys, account = filepath.Join(filepath.Dir(file), "*.pub"), serviceAccount()
+		}
+		s, err := newTerminal(2222, file, "", auth)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.close()
+		if auth.account != account {
+			t.Errorf("own host key %t, service account %q", own, auth.account)
+		}
+	}
 	s, err := newTerminal(2222, file, "dash.example.test", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -217,6 +245,7 @@ func TestTerminalSSH(t *testing.T) {
 	}
 	for _, want := range []string{"user user-1", "hostname 127.0.0.1", "port 2222", "requesttty force",
 		"escapechar none", "preferredauthentications password", "pubkeyauthentication false",
+		"permitlocalcommand yes", "localcommand exec sleep 5",
 		"identityagent none", "identityfile none", "identitiesonly yes", "nohostauthenticationforlocalhost no", "clearallforwardings yes", "forwardagent no",
 		"numberofpasswordprompts 1", "stricthostkeychecking true", "userknownhostsfile " + s.knownHosts,
 		"globalknownhostsfile /dev/null", "hostkeyalias localhost"} {
@@ -265,11 +294,23 @@ func TestTerminalLimits(t *testing.T) {
 	now = now.Add(5 * time.Minute)
 	admit("after-window", ip, true)
 	s.dropReservation("after-window")
+	// Nach dem richtigen Passwort zählt eine Sitzung nicht mehr als offene Abfrage.
+	for n := range terminalSessionCap {
+		if n%5 == 0 {
+			now = now.Add(5 * time.Minute)
+		}
+		id := fmt.Sprintf("in%d", n)
+		admit(id, ip, true)
+		s.sessions[id].proven = true
+	}
+	now = now.Add(5 * time.Minute)
+	admit("eleventh", ip, false)
+	s.sessions = nil
 	s.close()
 	admit("after-close", ip, false)
 }
 
-func startTerminalTest(t *testing.T, serverURL, user string, cols, rows uint16, cookie *http.Cookie) (terminalSessionInfo, *http.Cookie) {
+func startTerminalTest(t *testing.T, serverURL, user string, cols, rows uint16) (terminalSessionInfo, *http.Cookie) {
 	t.Helper()
 	body := fmt.Sprintf(`{"user":%q,"cols":%d,"rows":%d}`, user, cols, rows)
 	req, err := http.NewRequest(http.MethodPost, serverURL+"/api/terminal/sessions", strings.NewReader(body))
@@ -278,9 +319,6 @@ func startTerminalTest(t *testing.T, serverURL, user string, cols, rows uint16, 
 	}
 	req.Header.Set("Origin", serverURL)
 	req.Header.Set("Content-Type", "application/json")
-	if cookie != nil {
-		req.AddCookie(cookie)
-	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -293,7 +331,7 @@ func startTerminalTest(t *testing.T, serverURL, user string, cols, rows uint16, 
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
 		t.Fatal(err)
 	}
-	outCookie := cookie
+	var outCookie *http.Cookie
 	for _, c := range resp.Cookies() {
 		if c.Name == sessionCookieName {
 			outCookie = c
@@ -307,10 +345,7 @@ func startTerminalTest(t *testing.T, serverURL, user string, cols, rows uint16, 
 
 func dialTerminal(t *testing.T, serverURL string, cookie *http.Cookie) *websocket.Conn {
 	t.Helper()
-	hdr := http.Header{"Origin": {serverURL}}
-	if cookie != nil {
-		hdr.Set("Cookie", cookie.Name+"="+cookie.Value)
-	}
+	hdr := http.Header{"Origin": {serverURL}, "Cookie": {cookie.Name + "=" + cookie.Value}}
 	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(serverURL, "http")+"/api/terminal", hdr)
 	if err != nil {
 		t.Fatal(err)
@@ -328,8 +363,8 @@ func readTerminal(t *testing.T, ws *websocket.Conn, end string) {
 		if err != nil {
 			t.Fatalf("read: %v after %q", err, got)
 		}
-		if kind == websocket.TextMessage && string(data) == `{"attached":true}` {
-			continue
+		if kind == websocket.TextMessage && strings.Contains(string(data), `"lead":`) {
+			continue // Größe und Führung, siehe shellConn
 		}
 		if kind != websocket.BinaryMessage {
 			t.Fatalf("read: type %d %q after %q", kind, data, got)
@@ -407,7 +442,7 @@ func TestTerminalPTY(t *testing.T) {
 			srv := httptest.NewServer(newHandler(&collector{}, nil, nil, s, nil))
 			defer srv.Close()
 			defer s.close()
-			info, cookie := startTerminalTest(t, srv.URL, "user-1", 80, 24, nil)
+			info, cookie := startTerminalTest(t, srv.URL, "user-1", 80, 24)
 			ws := dialTerminal(t, srv.URL, cookie)
 			send := func(conn *websocket.Conn, kind int, msg string) {
 				t.Helper()
@@ -501,6 +536,349 @@ func TestTerminalPTY(t *testing.T) {
 				t.Error("child was not reaped")
 			}
 		})
+	}
+}
+
+// Das SSH-Passwort macht das Gerät zum angemeldeten Gerät, nicht schon die Passwortabfrage.
+func TestTerminalLoginProof(t *testing.T) {
+	d := newDashTest(t, t.TempDir(), false)
+	wrong := d.browser("")
+	c, _ := wrong.shell("owner", 80, 24)
+	c.expect("password: ")
+	c.send("wrong\n")
+	c.closed(websocket.CloseInternalServerErr)
+	if wrong.info().Authenticated {
+		t.Fatal("signed in with a wrong password")
+	}
+	wrong.want(http.StatusUnauthorized, "GET", "/api/devices", "")
+	eventually(t, "the unproven entry is gone", func() bool {
+		d.auth.mu.Lock()
+		defer d.auth.mu.Unlock()
+		return len(d.auth.sessions) == 0
+	})
+
+	right, c, _ := d.consoleBrowser("Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0", "owner")
+	if got := right.info(); !got.Authenticated || !got.Terminal || !got.CanEditDuration || !slices.Equal(got.Users, []string{"owner"}) {
+		t.Fatalf("%+v", got)
+	}
+	// Die Anmeldung bleibt auch ohne laufende SSH-Sitzung bestehen.
+	c.send("exit\n")
+	c.closed(websocket.CloseNormalClosure)
+	if got := right.device(); got.Name != "Firefox · Linux" || got.Chat || !slices.Equal(got.Users, []string{"owner"}) {
+		t.Fatalf("%+v", got)
+	}
+	log := readString(d.audit.path)
+	for _, want := range []string{"terminal.login_failed", "terminal.login\"", "terminal.logout"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("missing %s in the log", want)
+		}
+	}
+	for _, secret := range []string{"owner", "right", "wrong", right.cookie.Value} {
+		if strings.Contains(log, secret) || secret != "owner" && strings.Contains(readString(d.auth.path), secret) {
+			t.Errorf("%q was stored", secret)
+		}
+	}
+}
+
+// Beide Wege finden nur das eigene Kind, auch wenn sein Name Klammern enthält.
+func TestChildOf(t *testing.T) {
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := filepath.Join(t.TempDir(), "a) S 1 (b")
+	if err := os.Symlink(binary, tool); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", "-c", `"$0" "$@"; exit 0`, tool, "-test.run=^TestSSHProcess$", "--", "ssh", "user")
+	if _, err := cmd.StdinPipe(); err != nil { // wartet auf ein Passwort
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Wait()
+	var child int
+	eventually(t, "a child process", func() bool { child = scanChild(cmd.Process.Pid); return child > 0 })
+	defer syscall.Kill(child, syscall.SIGKILL)
+	if pid, known := childOf(cmd.Process.Pid); known && pid != child {
+		t.Errorf("found %d and %d", pid, child)
+	}
+	if got := scanChild(child); got != 0 {
+		t.Errorf("the child has none itself, got %d", got)
+	}
+}
+
+// Ein Fremder darf weder eine Sitzung sehen noch einem angemeldeten Gerät seine Passwortabfrage
+// unterschieben. Sonst tippte dort jemand sein Passwort ein, und der Fremde läse mit.
+func TestTerminalStrangers(t *testing.T) {
+	d := newDashTest(t, t.TempDir(), false)
+	desk, _, work := d.consoleBrowser("", "owner")
+	stranger := d.browser("")
+	_, trap := stranger.shell("owner", 80, 24)
+	guest, _, other := d.consoleBrowser("", "guest")
+	for _, tc := range []struct {
+		name string
+		who  *browser
+		want string
+		list []string
+	}{{"desk", desk, work.ID, []string{work.ID}}, {"stranger", stranger, trap.ID, nil}, {"guest", guest, other.ID, []string{other.ID}}} {
+		if got := tc.who.shells(); !slices.Equal(got, tc.list) {
+			t.Errorf("%s sees %v, want only %s", tc.name, got, tc.list)
+		}
+		tc.who.attach(tc.want, 80, 24, true).until("output", func() bool { return true })
+		for _, id := range []string{work.ID, trap.ID, other.ID} {
+			if id == tc.want {
+				continue
+			}
+			tc.who.attach(id, 80, 24, false).closed(closeNoSession)
+			tc.who.want(http.StatusNotFound, "DELETE", terminalIDPath+id, "{}")
+		}
+	}
+	if len(d.term.running()) != 3 {
+		t.Error("a foreign session ended")
+	}
+}
+
+// Ein Fremder öffnet eine Passwortabfrage und schiebt jemandem sein Cookie unter, etwa über einen
+// anderen Dienst auf demselben Rechner. Dessen Terminal darf nichts erfahren, womit es sich von
+// selbst mit der fremden Abfrage verbindet, und die eigene Anmeldung nützt dem Fremden nichts.
+func TestTerminalPlantedPrompt(t *testing.T) {
+	d := newDashTest(t, t.TempDir(), true)
+	stranger := d.browser("")
+	_, trap := stranger.shell(testAccount, 80, 24)
+	victim := d.browser("")
+	victim.cookie = stranger.cookie
+	got := victim.want(200, "GET", "/api/terminal/sessions", "")
+	if strings.Contains(got, trap.ID) || !strings.Contains(got, `"sessions":[]`) || !strings.Contains(got, `"waiting":true`) {
+		t.Fatal(got)
+	}
+	c, _ := victim.shell(testAccount, 80, 24)
+	c.expect("password: ")
+	c.send("right\n")
+	c.expect("welcome")
+	eventually(t, "the victim is signed in", func() bool { return victim.info().Authenticated })
+	if len(victim.shells()) != 1 {
+		t.Error("a proven session belongs in the list")
+	}
+	if info := stranger.info(); info.Authenticated || info.Pending {
+		t.Errorf("the stranger shares the login: %+v", info)
+	}
+	stranger.want(http.StatusUnauthorized, "POST", "/api/chat/console", "{}")
+}
+
+// Auf einem Browser sind zwei Linux-Benutzer angemeldet. Meldet der eine sich dort von seinem
+// Schreibtisch aus ab, hilft auch eine dort noch offene Passwortabfrage nicht wieder hinein.
+func TestTerminalSharedBrowser(t *testing.T) {
+	d := newDashTest(t, t.TempDir(), false)
+	kiosk, _, _ := d.consoleBrowser("", "guest")
+	c, _ := kiosk.shell("owner", 80, 24)
+	c.send("right\n")
+	eventually(t, "both are signed in", func() bool { return len(kiosk.info().Users) == 2 })
+	d.forgive()
+	prompt, open := kiosk.shell("owner", 80, 24)
+	prompt.expect("password: ")
+	desk, _, _ := d.consoleBrowser("", "owner")
+	if !slices.Contains(desk.shells(), open.ID) {
+		t.Fatal("started by a signed-in device, so the others may see it")
+	}
+	desk.want(http.StatusNoContent, "DELETE", devicePath+kiosk.id(), "{}")
+	prompt.closed(closeRevoked)
+	join := desk.attach(open.ID, 80, 24, false)
+	join.expect("password: ")
+	join.send("right\n")
+	join.expect("welcome")
+	join.until("login", func() bool { return slices.ContainsFunc(join.seen, func(s terminalState) bool { return s.Login }) })
+	if got := kiosk.info().Users; !slices.Equal(got, []string{"guest"}) {
+		t.Errorf("signed in again as %v", got)
+	}
+	if slices.Contains(kiosk.shells(), open.ID) {
+		t.Error("the kiosk still sees the session")
+	}
+	kiosk.attach(open.ID, 80, 24, false).closed(closeNoSession)
+}
+
+// Jeder kann eine Passwortabfrage öffnen und ihre Größe beliebig oft ändern. Ein hängendes Gerät
+// darf dabei keinen Speicher sammeln.
+func TestTerminalFrozenQueue(t *testing.T) {
+	d := newDashTest(t, t.TempDir(), false)
+	stranger := d.browser("")
+	one, info := stranger.shell("owner", 80, 24)
+	one.expect("password: ")
+	frozen := stranger.attach(info.ID, 80, 24, true)
+	frozen.until("start", func() bool { return len(frozen.seen) > 0 })
+	ps := d.term.running()[0]
+	ps.mu.Lock()
+	c := ps.clients[1]
+	c.unacked = terminalQueueCap // es bestätigt nichts mehr
+	c.pushLocked(terminalFrame{data: []byte("x")})
+	ps.mu.Unlock()
+	for i := range 3000 {
+		one.ws.WriteJSON(map[string]any{"cols": 81 + i%2, "rows": 24, "claim": true})
+	}
+	one.ws.WriteJSON(map[string]any{"cols": 99, "rows": 24, "claim": true})
+	one.size(99, 24, true)
+	ps.mu.Lock()
+	if len(c.queue) != 2 || !strings.Contains(string(c.queue[1].data), `"cols":99`) || c.waiting != c.queue[0].cost()+c.queue[1].cost() {
+		t.Errorf("%d blocks with %d bytes are waiting", len(c.queue), c.waiting)
+	}
+	ps.mu.Unlock()
+	// Einzelne Zeichen brauchen mehr Platz, als sie lang sind.
+	var slow terminalClient
+	for range terminalLagCap / 32 {
+		slow.pushLocked(terminalFrame{data: []byte("x")})
+	}
+	if slow.waiting <= terminalLagCap {
+		t.Errorf("only %d bytes counted", slow.waiting)
+	}
+	// Ein Ereignis geht dabei nie verloren.
+	var c2 terminalClient
+	for _, f := range []terminalFrame{{text: true, event: true}, {text: true}, {text: true}, {text: true, event: true}, {text: true}} {
+		c2.pushLocked(f)
+	}
+	if len(c2.queue) != 3 || !c2.queue[0].event || !c2.queue[1].event {
+		t.Errorf("%+v", c2.queue)
+	}
+}
+
+// Zwei Geräte an derselben Sitzung: gleiche Ausgabe, beide tippen, das zuletzt benutzte
+// bestimmt die Größe.
+func TestTerminalShared(t *testing.T) {
+	d := newDashTest(t, t.TempDir(), false)
+	desk, one, info := d.consoleBrowser("", "owner")
+	phone, two, own := d.consoleBrowser("", "owner")
+	if got := phone.shells(); len(got) != 2 || !slices.Contains(got, info.ID) {
+		t.Fatal("phone does not see the session of the desk: ", got)
+	}
+	one.send("first\n")
+	one.expect("got first")
+	one.size(80, 24, true)
+
+	join := phone.attach(info.ID, 40, 20, false)
+	join.until("start", func() bool { return len(join.seen) > 0 })
+	if first := join.seen[0]; !first.Attached || first.terminalSize != (terminalSize{80, 24}) {
+		t.Fatalf("old output needs its old size, got %+v", first)
+	}
+	join.expect("got first")
+	join.size(40, 20, true)
+	one.size(40, 20, false)
+
+	// Beide sehen jede Ausgabe in derselben Reihenfolge, und keine Zeile geht verloren.
+	for i := range 20 {
+		for _, c := range []*shellConn{one, join} {
+			c.send(fmt.Sprintf("line %d\n", i))
+			one.expect(fmt.Sprintf("got line %d\r\n", i))
+			join.expect(fmt.Sprintf("got line %d\r\n", i))
+			one.out, join.out = "", ""
+		}
+	}
+	one.send("mine\n")
+	join.size(80, 24, false)
+
+	// Ein Fenster in neuer Größe zählt erst, wenn es führt. Anklicken genügt.
+	join.ws.WriteJSON(map[string]any{"cols": 44, "rows": 22})
+	join.ws.WriteJSON(map[string]any{"cols": 45, "rows": 23, "claim": true})
+	join.size(45, 23, true)
+	one.size(45, 23, false)
+	for _, s := range one.seen {
+		if s.Cols == 44 {
+			t.Error("a passive window changed the size")
+		}
+	}
+	// Ein zweiter Tab, der sich im Hintergrund neu verbindet, übernimmt nicht.
+	tab := desk.attach(info.ID, 100, 30, true)
+	tab.size(45, 23, false)
+	// Geht das führende Gerät, folgt das zuletzt benutzte.
+	join.ws.Close()
+	one.size(80, 24, true)
+	tab.size(80, 24, false)
+
+	// Abmelden betrifft nur das eigene Gerät.
+	desk.want(http.StatusNoContent, "POST", "/api/logout", "{}")
+	one.closed(closeRevoked)
+	tab.closed(closeRevoked)
+	if got := phone.shells(); len(got) != 2 {
+		t.Fatal("logout of one device ended a shared session: ", got)
+	}
+	join = phone.attach(info.ID, 40, 20, false)
+	join.expect("got mine")
+	join.send("still here\n")
+	join.expect("got still here")
+	two.send("me too\n")
+	two.expect("got me too")
+	phone.want(http.StatusNoContent, "DELETE", terminalIDPath+own.ID, "{}")
+	two.closed(websocket.CloseNormalClosure)
+	// Mit dem letzten Gerät endet auch die Sitzung.
+	phone.want(http.StatusNoContent, "POST", "/api/logout", "{}")
+	join.closed(closeRevoked)
+	eventually(t, "end of all sessions", func() bool { return len(d.term.running()) == 0 })
+}
+
+// Ein Gerät, das nichts mehr abnimmt, hält die anderen nicht auf.
+func TestTerminalSlowDevice(t *testing.T) {
+	d := newDashTest(t, t.TempDir(), false)
+	desk, one, info := d.consoleBrowser("", "owner")
+	frozen := desk.attach(info.ID, 80, 24, true)
+	frozen.until("start", func() bool { return len(frozen.seen) > 0 })
+	one.send("flood 6000\n") // mehr als terminalLagCap
+	one.expect("flooded")
+	ps := d.term.running()[0]
+	eventually(t, "the frozen device is cut off", func() bool { return ps.info("").Clients == 1 })
+	again := desk.attach(info.ID, 80, 24, true)
+	again.expect("flooded")
+}
+
+// Abmelden und Verbinden gleichzeitig: Keine Verbindung überlebt ihre Anmeldung.
+func TestRevokeWhileConnecting(t *testing.T) {
+	d := newDashTest(t, t.TempDir(), true)
+	keep := d.chatBrowser("")
+	_, info := keep.shell(testAccount, 80, 24)
+	hello := fmt.Sprintf(`{"attach":%q,"cols":80,"rows":24}`, info.ID)
+	for range 25 {
+		d.forgive()
+		var invite struct{ Code string }
+		json.Unmarshal([]byte(keep.want(200, "POST", "/api/devices/code", "{}")), &invite)
+		b := d.browser("")
+		b.want(200, "POST", "/api/chat/login", fmt.Sprintf(`{"code":%q}`, invite.Code))
+		id := b.id()
+		var wait sync.WaitGroup
+		for _, path := range []string{"/api/chat", "/api/chat", "/api/terminal", "/api/terminal"} {
+			wait.Go(func() {
+				ws, _, err := b.dial(path)
+				if err != nil {
+					return
+				}
+				defer ws.Close()
+				if path == "/api/terminal" {
+					ws.WriteMessage(websocket.TextMessage, []byte(hello))
+				}
+				for {
+					if _, _, err := ws.ReadMessage(); err != nil {
+						return
+					}
+				}
+			})
+		}
+		wait.Go(func() {
+			other := *keep
+			if status, _, err := other.try("DELETE", devicePath+id, "{}"); err != nil || status != http.StatusNoContent {
+				t.Error("dismiss: ", status, err)
+			}
+		})
+		wait.Wait()
+		if _, _, ok := d.auth.get(id); ok {
+			t.Fatal("device still signed in")
+		}
+	}
+	d.chat.mu.Lock()
+	for c := range d.chat.conns {
+		if c.ctx.Err() == nil {
+			t.Error("chat connection outlived its login")
+		}
+	}
+	d.chat.mu.Unlock()
+	if ps := d.term.running(); len(ps) != 1 || ps[0].info("").Clients != 1 {
+		t.Error("terminal connection outlived its login, or the session of the other device ended")
 	}
 }
 

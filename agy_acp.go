@@ -18,18 +18,18 @@ import (
 // einer vom chatStore geprüften Session ab. Keine globale session/list.
 // https://antigravity.google/docs/ide/extensions/acp/
 type agyRun struct {
-	ctx, parent context.Context
-	cancel      context.CancelFunc
-	events      chan<- agentEvent
-	process     *agentProcess
-	lines       chan []byte
-	done        chan struct{}
-	id          string
-	seq         int
-	live        bool
-	messages    []chatMessage
-	tools       map[string]agyPosition
-	serial      int
+	ctx      context.Context
+	cancel   context.CancelFunc
+	events   *agentQueue
+	process  *agentProcess
+	lines    chan []byte
+	done     chan struct{}
+	id       string
+	seq      int
+	live     bool
+	messages []chatMessage
+	tools    map[string]agyPosition
+	serial   int
 
 	mu        sync.Mutex
 	cancelled bool
@@ -62,7 +62,7 @@ func (a *agyAgent) open(method, id string) (*agyRun, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
-	r := &agyRun{parent: a.ctx, ctx: ctx, cancel: cancel, id: id, events: a.events, lines: make(chan []byte, 16), done: make(chan struct{}),
+	r := &agyRun{ctx: ctx, cancel: cancel, id: id, events: a.events, lines: make(chan []byte, 16), done: make(chan struct{}),
 		messages: []chatMessage{}, tools: map[string]agyPosition{}, asks: map[string]agyAsk{}, rejected: map[string]bool{}}
 	r.process, err = startAgent(cmd, func(b []byte) {
 		select {
@@ -125,7 +125,7 @@ func (a *agyAgent) fork(id string) (string, error) {
 
 func (a *agyAgent) history(id string) ([]chatMessage, error) {
 	// Direkt nach dem Auftrag stehen auch Abbruch und Ablehnung noch fest.
-	if r := a.run; r != nil && r.id == id {
+	if r := a.run(id); r != nil {
 		<-r.done
 		return r.messages, nil
 	}
@@ -164,7 +164,9 @@ func (a *agyAgent) prompt(cmd chatCommand) (string, error) {
 	}
 	r.text("user", cmd.Text)
 	r.live = true
-	a.run = r
+	a.mu.Lock()
+	a.runs[r.id] = r
+	a.mu.Unlock()
 	go r.turn(cmd.Text)
 	return r.id, nil
 }
@@ -189,19 +191,12 @@ func (r *agyRun) turn(text string) {
 		}
 	}
 	r.close()
-	// Nach close ist der Prozesskontext beendet, nicht unbedingt der Chat.
-	select {
-	case r.events <- agentEvent{Session: r.id, Kind: "idle"}:
-	case <-r.parent.Done():
-	}
+	r.emit(agentEvent{Kind: "idle"})
 }
 
 func (r *agyRun) emit(e agentEvent) {
 	e.Session = r.id
-	select {
-	case r.events <- e:
-	case <-r.ctx.Done():
-	}
+	r.events.put(e)
 }
 
 // Nur ein ausgehender RPC gleichzeitig. Auch beim Laden eines Verlaufs
@@ -255,8 +250,8 @@ func (r *agyRun) call(method string, params chatFields) (acpResult, error) {
 	}
 }
 
-func (a *agyAgent) abort() {
-	r := a.run
+func (a *agyAgent) abort(id string) {
+	r := a.run(id)
 	if r == nil {
 		return
 	}
@@ -275,9 +270,14 @@ func (a *agyAgent) abort() {
 }
 
 func (a *agyAgent) stop() {
-	if a.run != nil {
-		a.abort()
-		<-a.run.done
+	a.mu.Lock()
+	runs := maps.Clone(a.runs)
+	a.mu.Unlock()
+	for id := range runs {
+		a.abort(id)
+	}
+	for _, r := range runs {
+		<-r.done
 	}
 }
 
@@ -383,8 +383,8 @@ func (r *agyRun) decision(id json.RawMessage, option string) error {
 	return r.process.send(chatFields{"jsonrpc": "2.0", "id": id, "result": chatFields{"outcome": outcome}})
 }
 
-func (a *agyAgent) reply(cmd chatCommand) error {
-	r := a.run
+func (a *agyAgent) reply(id string, cmd chatCommand) error {
+	r := a.run(id)
 	if r == nil {
 		return errAgent
 	}

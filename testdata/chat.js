@@ -33,11 +33,12 @@ Object.assign(globalThis, {
   setText: function (n, text) { n.textContent = text; },
   clock: function (ms) { return new Date(ms).toISOString().slice(11, 19); },
   dayMonth: function (ms) { return new Date(ms).toISOString().slice(5, 10); },
+  weekOf: function () { return null; },
   PROVIDERS: new Proxy({}, { get: function () { return ['', '<svg/>']; } }),
   LOCALE: 'en', lang: 'en', demo: null, data: null, view: 'chat', root: { dataset: {} },
   location: { protocol: 'https:', host: 'test' },
   sessionStorage: { getItem: (k) => store[k] || null, setItem: (k, v) => { store[k] = v; }, removeItem: (k) => { delete store[k]; } },
-  addEventListener: function () {}, dispatchEvent: function () {},
+  addEventListener: function () {}, dispatchEvent: function () {}, document: { addEventListener: function () {}, hidden: false },
   fetch: async function () { return { ok: true, json: async () => ({ authenticated: true, chat: true, days: 5 }) }; },
   WebSocket: class { constructor() { this.readyState = 1; this.sent = []; sockets.push(this); } send(raw) { this.sent.push(JSON.parse(raw)); } close() {} },
 });
@@ -49,8 +50,9 @@ const chat = (0, eval)('(function () {\n' + require('node:fs').readFileSync(proc
 (async function () {
   chat.draw();
   await new Promise(setImmediate);
-  const ws = sockets[0], feed = $('chat-feed');
-  const receive = function (type, data) { ws.onmessage({ data: JSON.stringify({ type: type, data: data }) }); };
+  let ws = sockets[0];
+  const feed = $('chat-feed');
+  const receive = function (type, data, session) { ws.onmessage({ data: JSON.stringify({ type: type, data: data, session: session }) }); };
   const session = function (id) { return { id: id, title: id, metadata: {}, time: { updated: 1, archived: 0 }, model: { id: 'free', providerID: 'opencode' } }; };
   const message = function (role, text, error) { return { info: { role: role, error: error }, parts: text ? [{ id: text, type: 'text', text: text }] : [] }; };
   const shown = function () { return $('chat-messages').children.map(function (n) { return n.textContent; }); };
@@ -66,11 +68,13 @@ const chat = (0, eval)('(function () {\n' + require('node:fs').readFileSync(proc
   // Bis 1.8.4 öffnete jede Liste wieder die alte Session, mitten im Senden eines neuen Chats.
   $('chat-new').onclick();
   assert.equal(store['lildashboard-chat-session'], undefined, 'a new chat must survive a reload');
+  assert.deepEqual(sent(), [{ action: 'close' }], 'the server must stop sending the old chat');
   $('chat-text').value = 'hello';
   $('chat-send').onclick();
   receive('sessions', [session('ses_old'), session('ses_new')]);
-  receive('started', 'ses_new');
+  receive('started', { id: 'ses_new', text: 'hello', own: true });
   assert.deepEqual(sent().map(function (c) { return c.action + c.id; }), ['send'], 'no second command while sending');
+  assert.equal($('chat-text').value, '');
 
   const status = function () { return $('chat-thinking').lastChild.textContent; };
   const soon = new Date(); soon.setHours(23, 59, 0, 0);
@@ -114,8 +118,88 @@ const chat = (0, eval)('(function () {\n' + require('node:fs').readFileSync(proc
     assert.equal($('chat-error').textContent, want);
   }
 
+  // ---- Mehrere Geräte
+  // Die Nachricht kommt von einem anderen Gerät, der eigene Entwurf bleibt stehen.
+  $('chat-text').value = 'my draft';
+  receive('started', { id: 'ses_old', text: 'from the phone', yolo: true });
+  assert.equal($('chat-text').value, 'my draft');
+  assert.equal(shown().pop(), 'from the phone');
+  assert.equal($('chat-yolo').textContent, 'YOLO chat.on', 'everyone sees that approvals are automatic');
+  assert.equal($('chat-stop').hidden, false, 'every device can stop it');
+  receive('part', { id: 'x', type: 'text', text: 'foreign' }, 'ses_new');
+  receive('started', { id: 'ses_new', text: 'elsewhere' });
+  assert.equal(shown().pop(), 'from the phone', 'output of another chat stays out');
+  receive('part', { id: 'y', type: 'text', text: 'Hi' }, 'ses_old');
+  receive('history', { id: 'ses_old', messages: [message('user', 'from the phone'), message('assistant', 'Hi')] });
+  assert.equal($('chat-text').value, 'my draft');
+  assert.equal($('chat-yolo').textContent, 'YOLO chat.off', 'only for that one message');
+
+  // Mitten in einer Antwort dazugekommen: alles Bisherige, offene Rückfragen, danach geht es weiter.
+  sent();
+  receive('history', { id: 'ses_new', messages: [message('user', 'q'), message('assistant', 'Hel')],
+    live: { yolo: false, asks: [{ id: 'ask_1', permission: 'bash', patterns: ['ls'] }] } });
+  receive('delta', { id: 'Hel', text: 'lo' }, 'ses_new');
+  receive('part', { id: 'z', type: 'text', text: 'more' }, 'ses_new');
+  assert.deepEqual(shown(), ['q', '/*bubble*/Hellomore'], 'the same answer goes on');
+  assert.equal(status(), 'chat.waiting');
+  $('chat-asks').children[0].children[1].onclick();
+  assert.deepEqual(sent(), [{ action: 'allow', id: 'ask_1', session: 'ses_new' }], 'an approval names its chat');
+  receive('error', 'stale');
+  assert.equal($('chat-error').textContent, 'chat.stale');
+  receive('resolved', 'ask_1', 'ses_new');
+  assert.equal($('chat-asks').childElementCount, 0);
+  assert.equal(status(), 'code.running');
+
+  // In einem anderen Chat wartet etwas.
+  receive('state', { id: 'ses_old', state: 'waiting' });
+  assert.equal($('chat-manage').className, 'waiting');
+  receive('state', { id: 'ses_old', state: '' });
+  assert.equal($('chat-manage').className, '');
+
+  // Nach einem Abbruch ist eine offene Rückfrage gesperrt, bis der neue Stand da ist.
+  $('chat-asks').querySelectorAll = function () { return this.children.flatMap(function (box) { return box.children.slice(1); }); };
+  receive('history', { id: 'ses_old', messages: [message('user', 'a')], live: { asks: [{ id: 'ask_2', permission: 'bash', patterns: ['ls'] }] } });
+  const buttons = $('chat-asks').querySelectorAll();
+  assert.deepEqual(buttons.map(function (b) { return !!b.disabled; }), [false, false]);
+  const gone = sockets.length;
+  ws.onclose({ code: 1006 });
+  assert.deepEqual(buttons.map(function (b) { return b.disabled; }), [true, true], 'an old request must not be answered blindly');
+  while (sockets.length === gone) await new Promise(function (r) { setTimeout(r, 20); });
+  ws = sockets[sockets.length - 1];
+  receive('ready', { folder: '~', providers: [{ id: 'opencode', models: [{ id: 'free', name: 'Free', variants: [] }] }] });
+  receive('sessions', [session('ses_old'), session('ses_new')]);
+  assert.deepEqual(sent(), [{ action: 'open', id: 'ses_old' }]);
+
+  // Die Verbindung reißt beim Senden ab. Ansicht und Entwurf bleiben, und kam die Nachricht
+  // noch an, steht sie nicht zum zweiten Mal im Eingabefeld.
+  receive('history', { id: 'ses_old', messages: [message('user', 'a')] });
+  for (const [last, want] of [['lost?', ''], ['a', 'lost?']]) {
+    $('chat-text').value = 'lost?';
+    $('chat-send').onclick();
+    ws.onclose({ code: 1006 });
+    assert.equal($('chat-panel').hidden, false);
+    assert.equal($('chat-link').textContent, 'connecting');
+    assert.equal($('chat-send').disabled, true);
+    const before = sockets.length;
+    while (sockets.length === before) await new Promise(function (r) { setTimeout(r, 20); });
+    ws = sockets[sockets.length - 1];
+    receive('ready', { folder: '~', providers: [{ id: 'codex', models: [{ id: 'other', name: 'Other', variants: [] }] }, { id: 'opencode', models: [{ id: 'free', name: 'Free', variants: [] }] }] });
+    assert.equal($('chat-link').textContent, '');
+    assert.equal($('chat-model').title, 'OpenCode Zen · free', 'the selected model survives');
+    receive('sessions', [session('ses_old'), session('ses_new')]);
+    assert.deepEqual(sent(), [{ action: 'open', id: 'ses_old' }]);
+    receive('history', { id: 'ses_old', messages: [message('user', 'a'), message('user', last)] });
+    assert.equal($('chat-text').value, want);
+  }
+
   $('chat-models').scrollTop = 500;
   $('chat-q').value = 'free';
   $('chat-q').oninput();
   assert.equal($('chat-models').scrollTop, 0, 'matches must not stay out of sight');
+
+  // Von einem anderen Gerät abgemeldet: Nichts vom Chat bleibt auf der Seite.
+  ws.onclose({ code: 4007 });
+  assert.equal($('chat-panel').hidden, true);
+  assert.equal($('chat-notice').textContent, 'devices.revoked');
+  assert.deepEqual([shown(), $('chat-recent').children, $('chat-text').value, store], [[], [], '', {}]);
 })().catch(function (e) { console.error(e); process.exit(1); });

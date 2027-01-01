@@ -218,6 +218,7 @@ func TestChatSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.linger = [2]time.Duration{}
 	server := httptest.NewServer(newHandler(&collector{}, nil, nil, nil, s))
 	defer server.Close()
 	defer s.close()
@@ -279,16 +280,20 @@ func TestChatSocket(t *testing.T) {
 	var frames bytes.Buffer
 	read := func(kind string) string {
 		t.Helper()
-		_, raw, err := ws.ReadMessage()
-		if err != nil {
-			t.Fatal(err)
+		for {
+			_, raw, err := ws.ReadMessage()
+			if err != nil {
+				t.Fatal(err)
+			}
+			frames.Write(raw)
+			var msg struct{ Type string }
+			if json.Unmarshal(raw, &msg) == nil && msg.Type == "state" {
+				continue
+			} else if msg.Type != kind {
+				t.Fatalf("expected %s, got %s", kind, msg.Type)
+			}
+			return string(raw)
 		}
-		frames.Write(raw)
-		var msg struct{ Type string }
-		if json.Unmarshal(raw, &msg) != nil || msg.Type != kind {
-			t.Fatalf("expected %s, got %s", kind, msg.Type)
-		}
-		return string(raw)
 	}
 	if ready := read("ready"); !strings.Contains(ready, "from-api") || !strings.Contains(ready, "high") || strings.Contains(ready, "wrong") {
 		t.Fatal("provider filter")
@@ -312,7 +317,7 @@ func TestChatSocket(t *testing.T) {
 			if ask := read("ask"); !strings.Contains(ask, `"patterns":["cd / \u0026\u0026 pwd"]`) {
 				t.Fatal("approval hides part of the command ", ask)
 			}
-			ws.WriteJSON(chatCommand{Action: "allow", ID: "per_1"})
+			ws.WriteJSON(chatCommand{Action: "allow", ID: "per_1", Session: "ses_1"})
 		}
 		read("resolved")
 		read("sessions")
@@ -345,14 +350,30 @@ func TestChatSocket(t *testing.T) {
 	}
 }
 
+// viewer ist ein Browser, der nur mitschreibt.
+func viewer(frames *[]string) *chatView {
+	return &chatView{write: func(raw []byte) { *frames = append(*frames, string(raw)) }}
+}
+
+func only(frames []string, kind string) (list []string) {
+	for _, f := range frames {
+		if strings.Contains(f, `"type":"`+kind+`"`) {
+			list = append(list, f)
+		}
+	}
+	return list
+}
+
 func TestChatEvents(t *testing.T) {
-	var received []string
-	chat := chatSession{api: &openCode{secrets: []string{testRouter}}, current: "ses_current", busy: true, tails: map[string]string{}, write: func(raw []byte) error {
-		received = append(received, string(raw))
-		return nil
-	}}
+	var received, elsewhere []string
+	here, other := viewer(&received), viewer(&elsewhere)
+	here.current, other.current = "ses_current", "ses_other"
+	chat := chatSession{api: &openCode{secrets: []string{testRouter}}, views: []*chatView{here, other}}
+	job := chat.begin("ses_current", "question", false, nil)
 	for _, raw := range []string{
 		`{"type":"session.idle","properties":{"sessionID":"ses_other"}}`,
+		`{"type":"message.updated","properties":{"info":{"id":"mine","role":"user","sessionID":"ses_current"}}}`,
+		`{"type":"message.part.updated","properties":{"part":{"id":"u","sessionID":"ses_current","messageID":"mine","type":"text","text":"private"}}}`,
 		`{"type":"message.part.updated","properties":{"part":{"id":"a","sessionID":"ses_current","messageID":"m","type":"reasoning","text":"private"}}}`,
 		`{"type":"message.part.delta","properties":{"sessionID":"ses_current","partID":"a","field":"text","delta":"private"}}`,
 		`{"type":"message.part.updated","properties":{"part":{"id":"b","sessionID":"ses_current","messageID":"m","type":"text","text":"visible"}}}`,
@@ -367,8 +388,64 @@ func TestChatEvents(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !chat.busy || len(received) != 2 || !strings.Contains(received[0], "visible") || !strings.Contains(received[1], "!") || strings.Contains(strings.Join(received, ""), "private") {
+	if chat.jobs["ses_current"] != job || len(received) != 2 || !strings.Contains(received[0], "visible") || !strings.Contains(received[1], "!") || strings.Contains(strings.Join(received, ""), "private") {
 		t.Fatal("unexpected streamed content")
+	}
+	if len(elsewhere) != 0 {
+		t.Fatal("another chat got ", elsewhere)
+	}
+	// Wer später dazukommt, sieht dasselbe.
+	if raw, _ := json.Marshal(job.snapshot()); !strings.Contains(string(raw), `"text":"question"`) || !strings.Contains(string(raw), `"text":"visible!"`) || strings.Contains(string(raw), "private") {
+		t.Fatal(string(raw))
+	}
+}
+
+// historyAgent kennt nur Verläufe.
+type historyAgent struct {
+	chatAgent
+	loads []string
+}
+
+func (a *historyAgent) history(id string) ([]chatMessage, error) {
+	a.loads = append(a.loads, id)
+	return nil, nil
+}
+
+// Wer schnell durch die Liste klickt, lädt höchstens einen Verlauf zur Zeit und am Ende den letzten.
+// agy startet für jeden einen Prozess.
+func TestChatOneLoadPerView(t *testing.T) {
+	var frames []string
+	var work []func()
+	v, agent, store := viewer(&frames), &historyAgent{}, &chatStore{}
+	for _, id := range []string{"a", "b", "c"} {
+		store.list = append(store.list, chatSummary{ID: id, Model: chatSelection{Provider: "agy"}})
+	}
+	c := chatSession{store: store, agents: map[string]chatAgent{"agy": agent}, views: []*chatView{v},
+		later: func(load, finish func()) { work = append(work, func() { load(); finish() }) }}
+	c.publish()
+	for _, id := range []string{"a", "b", "a", "b", "c"} {
+		if err := c.command(v, chatCommand{Action: "open", ID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(work) != 1 {
+		t.Fatalf("%d loads at once", len(work))
+	}
+	for len(work) > 0 {
+		next := work[0]
+		work = work[1:]
+		next()
+	}
+	if !slices.Equal(agent.loads, []string{"a", "c"}) || v.current != "c" || len(only(frames, "history")) != 1 || len(only(frames, "error")) != 0 {
+		t.Fatal(agent.loads, v.current, frames)
+	}
+	// Inzwischen verlassen: Es folgt nichts mehr.
+	c.command(v, chatCommand{Action: "open", ID: "a"})
+	c.command(v, chatCommand{Action: "open", ID: "b"})
+	c.command(v, chatCommand{Action: "close"})
+	work[0]()
+	if len(work) != 1 || v.current != "" || len(only(frames, "history")) != 1 {
+		t.Fatal(len(work), v.current)
 	}
 }
 
@@ -385,6 +462,8 @@ func TestChatSessionModels(t *testing.T) {
 			io.WriteString(w, `[{"id":"ses_new","model":{"id":"shared","providerID":"openrouter","variant":"high"}},
 				{"id":"ses_old","model":{"id":"shared","providerID":"opencode"},"time":{"archived":1}},
 				{"id":"ses_unknown"}]`)
+		case "GET /session/ses_old/message":
+			io.WriteString(w, "[]")
 		case "POST /session/ses_new/prompt_async":
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -394,17 +473,18 @@ func TestChatSessionModels(t *testing.T) {
 	}))
 	defer server.Close()
 	var frames []string
+	v := viewer(&frames)
 	c := chatSession{
 		api:       &openCode{ctx: context.Background(), client: server.Client(), url: server.URL},
 		providers: []chatProvider{{ID: "openrouter", Models: []chatModel{{ID: "shared", Variants: []string{"high"}}}}},
-		write:     func(raw []byte) error { frames = append(frames, string(raw)); return nil },
+		views:     []*chatView{v},
 	}
 	cmd := chatCommand{Action: "send", Text: "test", Provider: "openrouter", Model: "shared", Variant: "high"}
-	if err := c.command(cmd); err != nil {
+	if err := c.command(v, cmd); err != nil {
 		t.Fatal(err)
 	}
 	var list struct{ Data []chatSummary }
-	if len(frames) != 2 || json.Unmarshal([]byte(frames[0]), &list) != nil || len(list.Data) != 3 ||
+	if len(only(frames, "started")) != 1 || json.Unmarshal([]byte(only(frames, "sessions")[0]), &list) != nil || len(list.Data) != 3 ||
 		list.Data[0].Model.Provider != "openrouter" || list.Data[1].Model.Provider != "opencode" || list.Data[2].Model.Provider != "" {
 		t.Fatal("expected per-session providers and no fallback for missing data")
 	}
@@ -421,13 +501,16 @@ func TestChatSessionModels(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(frames) != 3 || !strings.Contains(frames[2], `"type":"sessionModel"`) || !strings.Contains(frames[2], "zai-coding-plan") || strings.Contains(frames[2], "private") {
-		t.Fatal("expected only the current session's filtered model change")
+	if got := only(frames, "sessionModel"); len(got) != 1 || !strings.Contains(got[0], "zai-coding-plan") || strings.Contains(strings.Join(frames, ""), "private") {
+		t.Fatal("expected only the running session's filtered model change")
 	}
-	c.busy = false
 	cmd.ID = "ses_old"
-	if c.command(cmd) == nil {
+	if c.command(v, cmd) == nil {
 		t.Fatal("accepted send to archived session")
+	}
+	cmd.ID = "ses_new"
+	if c.command(v, cmd) != errBusy {
+		t.Fatal("accepted a second request in a busy session")
 	}
 }
 
@@ -471,13 +554,17 @@ func TestChatReplies(t *testing.T) {
 		io.WriteString(w, "true")
 	}))
 	defer server.Close()
-	c := chatSession{api: &openCode{ctx: context.Background(), client: server.Client(), url: server.URL}, write: func([]byte) error { return nil },
-		pending: map[string]string{"per_1": "permission", "que_2": "question", "que_3": "question"}, current: "ses_1", busy: true}
+	v := &chatView{write: func([]byte) {}, current: "ses_1"}
+	c := chatSession{api: &openCode{ctx: context.Background(), client: server.Client(), url: server.URL}, views: []*chatView{v}}
+	c.begin("ses_1", "", false, nil).pending = map[string]string{"per_1": "permission", "que_2": "question", "que_3": "question"}
+	c.begin("ses_2", "", false, nil).pending = map[string]string{"per_2": "permission"}
 	for _, tc := range []struct {
 		cmd  chatCommand
 		want string
 	}{
 		{chatCommand{Action: "allow", ID: "per_unknown"}, ""},
+		{chatCommand{Action: "allow", ID: "per_2"}, ""},
+		{chatCommand{Action: "allow", ID: "per_2", Session: "ses_2"}, ""}, // zeigt dieser Browser nicht
 		{chatCommand{Action: "allow", ID: "que_2"}, ""},
 		{chatCommand{Action: "reject", ID: "per_1"}, `POST /permission/per_1/reply {"reply":"reject"}`},
 		{chatCommand{Action: "allow", ID: "per_1"}, ""},
@@ -485,7 +572,10 @@ func TestChatReplies(t *testing.T) {
 		{chatCommand{Action: "reject", ID: "que_3"}, "POST /question/que_3/reject "},
 		{chatCommand{Action: "abort", ID: "ses_other"}, "POST /session/ses_1/abort "},
 	} {
-		err := c.command(tc.cmd)
+		if tc.cmd.Session == "" {
+			tc.cmd.Session = "ses_1"
+		}
+		err := c.command(v, tc.cmd)
 		if tc.want == "" {
 			if err == nil || len(got) != 0 {
 				t.Fatal("accepted stale or wrong request")

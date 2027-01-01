@@ -249,17 +249,29 @@ const demoJS = `
         types: types(now, 0.12 * 457.4, [9.8, 412009, 0.4, 2106, 6.1, 640, 0.9, 3318, 4.4, 1207, 0.3, 21440, 0.1, 866, 2.2, 74, 30.1, 918345]) }
     ] };
   }
+  // Drei erfundene Geräte. Abmelden und Hinzufügen ändern nur diese Seite.
+  function signedIn() {
+    var now = Date.now();
+    function device(id, name, chat, users, used) {
+      return { id: id, name: name, current: id === 1, chat: chat, users: users, created: now - used - DAY, lastUsed: now - used };
+    }
+    var list = [device(1, 'Firefox · Linux', true, ['demo'], 0), device(2, 'Chrome · Android', true, [], 9 * MINUTE), device(3, 'Safari · iPad', false, ['demo'], 26 * HOUR)];
+    return { devices: list, used: list.length, max: 10, canAdd: true };
+  }
+  function inviteCode() { return { code: 'DEMO-CODE', expiresAt: Date.now() + 10 * MINUTE }; }
   function logEntries() {
     var now = Date.now(), min = MINUTE;
     return [
       { time: new Date(now - 2 * min).toISOString(), event: 'settings.changed', scope: 'settings', outcome: 'ok', peer: '127.0.0.1', changes: { theme: 'light -> dark' } },
-      { time: new Date(now - 9 * min).toISOString(), event: 'terminal.start', scope: 'terminal', outcome: 'ok', peer: '127.0.0.1' },
+      { time: new Date(now - 9 * min).toISOString(), event: 'chat.login', scope: 'chat', outcome: 'ok', peer: '127.0.0.1' },
+      { time: new Date(now - 10 * min).toISOString(), event: 'chat.code', scope: 'chat', outcome: 'ok', peer: '127.0.0.1' },
+      { time: new Date(now - 12 * min).toISOString(), event: 'terminal.start', scope: 'terminal', outcome: 'ok', peer: '127.0.0.1' },
       { time: new Date(now - 18 * min).toISOString(), event: 'settings.changed', scope: 'settings', outcome: 'ok', peer: '127.0.0.1', changes: { sessionDays: '5 -> 30' } },
       { time: new Date(now - 25 * min).toISOString(), event: 'chat.login', scope: 'chat', outcome: 'ok', peer: '127.0.0.1' },
       { time: new Date(now - 26 * min).toISOString(), event: 'chat.login_failed', scope: 'chat', outcome: 'failed', peer: '127.0.0.1', reason: 'invalid_code' }
     ];
   }
-  window.lilDemo = { status: status, drives: drives, log: logEntries, processes: function () {
+  window.lilDemo = { status: status, drives: drives, log: logEntries, devices: signedIn, code: inviteCode, processes: function () {
     var now = Date.now(), i = loop(Math.floor(now / 1000 / STEP));
     return processes(now, i, memory(tape.ram[i] / 100));
   } };

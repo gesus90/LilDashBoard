@@ -81,6 +81,25 @@ func (o chatOptions) private() []string {
 	return append(o.logins(), o.router, o.zai, o.root)
 }
 
+// inputs ändert sich, sobald eine CLI, ihre Anmeldung, ihre Regeln oder ein Schlüssel dazukommt,
+// wegfällt oder anders aussieht.
+func (o chatOptions) inputs() string {
+	rules, _ := filepath.Glob(filepath.Join(o.codexHome(), "rules", "*.rules"))
+	files := append(o.logins(), o.router, o.zai)
+	for _, name := range []string{"opencode", o.codex, "claude", o.agy} {
+		if cmd, err := toolCommand(context.Background(), name); err == nil {
+			files = append(files, cmd.Path)
+		}
+	}
+	var out strings.Builder
+	for _, file := range append(files, rules...) {
+		if fi, err := os.Stat(file); err == nil {
+			fmt.Fprintln(&out, file, fi.Size(), fi.ModTime().UnixNano())
+		}
+	}
+	return out.String()
+}
+
 // 1.19.5 schreibt Fehler auch mit --print-logs in opencode.log. In der
 // privaten Instanz keine unkontrollierten Provider-Fehler aufbewahren.
 func (o chatOptions) discardLog() error {
