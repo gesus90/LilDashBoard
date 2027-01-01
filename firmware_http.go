@@ -8,7 +8,6 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,7 +18,7 @@ import (
 type firmwareService struct {
 	ctx   context.Context
 	path  string
-	check func(context.Context) (map[string]string, string)
+	check func(ctx context.Context, newest time.Time) firmwareResult // nil = abgeschaltet
 
 	writeMu               sync.Mutex // serialisiert Dateizugriffe, ohne Leser beim Sync zu blockieren
 	mu                    sync.Mutex
@@ -27,8 +26,8 @@ type firmwareService struct {
 	pending, storageError bool
 }
 
-func newFirmware(ctx context.Context, home string) *firmwareService {
-	f := &firmwareService{ctx: ctx, check: checkFirmware}
+func newFirmware(ctx context.Context, home string, check func(context.Context, time.Time) firmwareResult) *firmwareService {
+	f := &firmwareService{ctx: ctx, check: check}
 	if filepath.IsAbs(home) {
 		f.path = filepath.Join(home, ".config/lildashboard/settings.json")
 	}
@@ -58,7 +57,7 @@ func (f *firmwareService) run() {
 func (f *firmwareService) start(now time.Time, manual bool) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.pending || now.Before(f.state.Last.Add(checkInterval)) || f.ctx.Err() != nil {
+	if f.check == nil || f.pending || now.Before(f.state.Last.Add(checkInterval)) || f.ctx.Err() != nil {
 		return false
 	}
 	if !manual {
@@ -67,12 +66,12 @@ func (f *firmwareService) start(now time.Time, manual bool) bool {
 		}
 	}
 	f.pending = true
-	go f.runCheck()
+	go f.runCheck(f.state.Catalog)
 	return true
 }
 
-func (f *firmwareService) runCheck() {
-	results, reason := f.check(f.ctx)
+func (f *firmwareService) runCheck(newest time.Time) {
+	result := f.check(f.ctx, newest)
 	f.writeMu.Lock()
 	defer f.writeMu.Unlock()
 	f.mu.Lock()
@@ -84,7 +83,7 @@ func (f *firmwareService) runCheck() {
 	next := f.state // Plan kann sich während der Prüfung geändert haben
 	f.mu.Unlock()
 
-	next.Last, next.Reason, next.Results = time.Now(), reason, results
+	next.Last, next.Reason, next.Results, next.Catalog = time.Now(), result.Reason, result.Drives, result.Catalog
 	failed := next.save(f.path) != nil
 	f.mu.Lock()
 	f.state, f.storageError, f.pending = next, failed, false
@@ -94,7 +93,7 @@ func (f *firmwareService) runCheck() {
 func (f *firmwareService) results() (map[string]string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.state.Results, !f.state.Last.IsZero() // nach der Veröffentlichung unveränderlich
+	return f.state.Results, f.check != nil && !f.state.Last.IsZero() // nach der Veröffentlichung unveränderlich
 }
 
 func (f *firmwareService) change(s firmwareSchedule) bool {
@@ -133,10 +132,9 @@ func (f *firmwareService) status(w http.ResponseWriter, _ *http.Request) {
 	if until := s.Last.Add(checkInterval); until.After(now) {
 		retry = format(until)
 	}
-	if s.Last.IsZero() {
-		if _, err := exec.LookPath("fwupdmgr"); err != nil {
-			s.Reason = "missing"
-		}
+	if f.check == nil {
+		// Der gespeicherte Zeitplan ruht, bis der Check wieder eingeschaltet ist.
+		s, retry = firmwareSettings{Schedule: firmwareSchedule{Mode: "off"}, Reason: "disabled"}, ""
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(struct {
@@ -146,11 +144,12 @@ func (f *firmwareService) status(w http.ResponseWriter, _ *http.Request) {
 		Next         string           `json:"next"`
 		Retry        string           `json:"retry,omitempty"`
 		Reason       string           `json:"reason,omitempty"`
+		Catalog      string           `json:"catalog,omitempty"`
 		Pending      bool             `json:"pending"`
 		StorageError bool             `json:"storageError,omitempty"`
 	}{
 		Schedule: s.Schedule, Server: format(now), Last: format(s.Last), Next: format(s.next()),
-		Retry: retry, Reason: s.Reason, Pending: pending, StorageError: storageError,
+		Retry: retry, Reason: s.Reason, Catalog: format(s.Catalog), Pending: pending, StorageError: storageError,
 	})
 }
 
@@ -174,6 +173,10 @@ func sameOrigin(r *http.Request) bool {
 func (f *firmwareService) write(w http.ResponseWriter, r *http.Request) {
 	if !sameOrigin(r) {
 		http.Error(w, "same origin required", http.StatusForbidden)
+		return
+	}
+	if f.check == nil {
+		http.Error(w, "firmware check is turned off", http.StatusForbidden)
 		return
 	}
 	media, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))

@@ -167,7 +167,7 @@ func readDrives(root string) []drive {
 		}
 		nvme := strings.HasPrefix(name, "nvme")
 		serials := d.identity(root, dir, nvme)
-		d.key = firmwareKey(d, boot, seq) // vor dem vollen Modellnamen, den der Firmware-Check nicht kennt
+		d.key = firmwareKey(d, boot, seq)
 		if nvme {
 			d.Reading = nvmeLog(root+logs, d.Model, serials[0], dir)
 		} else if log := found[name]; owners[log.path] == 1 {

@@ -87,9 +87,50 @@ func firmwareRequest(h http.Handler, method, path, body string, headers ...strin
 	return w
 }
 
+func noCheck(context.Context, time.Time) firmwareResult { return firmwareResult{} }
+
+func TestFirmwareOff(t *testing.T) {
+	home := t.TempDir()
+	saved := firmwareSettings{Since: time.Now().AddDate(0, 0, -3), Last: time.Now().AddDate(0, 0, -3),
+		Schedule: firmwareSchedule{Mode: "daily"}, Results: map[string]string{"key": "update"}}
+	f := newFirmware(context.Background(), home, nil)
+	if err := saved.save(f.path); err != nil {
+		t.Fatal(err)
+	}
+	f = newFirmware(context.Background(), home, nil)
+	h := newHandler(&collector{}, f, nil)
+	if _, checked := f.results(); checked || f.start(time.Now(), false) || f.start(time.Now(), true) {
+		t.Error("still active")
+	}
+	body := firmwareRequest(h, "GET", "/api/firmware", "").Body.String()
+	if !strings.Contains(body, `"reason":"disabled"`) || !strings.Contains(body, `"next":""`) {
+		t.Error("state not reported:", body)
+	}
+	for path, method := range map[string]string{checkPath: "POST", schedulePath: "PUT"} {
+		if w := firmwareRequest(h, method, path, `{"mode":"off"}`); w.Code != 403 {
+			t.Errorf("%s: got %d", path, w.Code)
+		}
+	}
+	if s, err := loadSettings(f.path); err != nil || s.Schedule.Mode != "daily" {
+		t.Error("lost the schedule")
+	}
+}
+
+// Ein Plan aus v1.6.4 muss die Umstellung von fwupdmgr überstehen.
+func TestOldSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	old := `{"schedule":{"mode":"daily"},"since":"2027-01-01T08:00:00Z","last":"2027-01-01T09:00:00Z","reason":"missing"}`
+	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := loadSettings(path); err != nil || s.Schedule.Mode != "daily" || s.Reason != "" || s.Last.IsZero() {
+		t.Error("settings lost:", s, err)
+	}
+}
+
 func TestFirmwareRoutes(t *testing.T) {
 	home := t.TempDir()
-	f := newFirmware(context.Background(), home)
+	f := newFirmware(context.Background(), home, noCheck)
 	h := newHandler(&collector{}, f, nil)
 	const daily = `{"mode":"daily"}`
 	for _, tc := range []struct {
@@ -167,14 +208,15 @@ func waitForCheck(t *testing.T, f *firmwareService) {
 
 func TestCheckSharedAndLimited(t *testing.T) {
 	home := t.TempDir()
-	f := newFirmware(context.Background(), home)
+	f := newFirmware(context.Background(), home, noCheck)
 	h := newHandler(&collector{}, f, nil)
 	release := make(chan struct{})
 	var calls atomic.Int32
-	f.check = func(context.Context) (map[string]string, string) {
+	signed := time.Now().Add(-time.Hour).Truncate(time.Second)
+	f.check = func(context.Context, time.Time) firmwareResult {
 		calls.Add(1)
 		<-release
-		return map[string]string{"key": "update"}, ""
+		return firmwareResult{Drives: map[string]string{"key": "update"}, Catalog: signed}
 	}
 	for range 3 {
 		w := firmwareRequest(h, "GET", "/api/firmware", "")
@@ -208,29 +250,29 @@ func TestCheckSharedAndLimited(t *testing.T) {
 	f.change(firmwareSchedule{Mode: "daily"})
 	close(release)
 	waitForCheck(t, f)
-	restarted := newFirmware(context.Background(), home)
+	restarted := newFirmware(context.Background(), home, noCheck)
 	cached, checked := restarted.results()
-	if restarted.state.Schedule.Mode != "daily" || !checked || cached["key"] != "update" || calls.Load() != 1 || restarted.start(time.Now(), true) {
+	if !restarted.state.Catalog.Equal(signed) || restarted.state.Schedule.Mode != "daily" || !checked || cached["key"] != "update" || calls.Load() != 1 || restarted.start(time.Now(), true) {
 		t.Fatal("lost schedule, cached result or cooldown after restart")
 	}
 }
 
 func TestMissedRuns(t *testing.T) {
 	home := t.TempDir()
-	f := newFirmware(context.Background(), home)
+	f := newFirmware(context.Background(), home, noCheck)
 	now := time.Now()
 	f.state = firmwareSettings{Since: now.AddDate(0, 0, -12), Schedule: firmwareSchedule{Mode: "daily"}}
 	if err := f.state.save(f.path); err != nil {
 		t.Fatal(err)
 	}
-	f = newFirmware(context.Background(), home)
-	f.check = func(context.Context) (map[string]string, string) { return nil, "missing" }
+	f = newFirmware(context.Background(), home, noCheck)
+	f.check = func(context.Context, time.Time) firmwareResult { return firmwareResult{Reason: "network"} }
 	if !f.start(now, false) {
 		t.Fatal("missed runs discarded")
 	}
 	waitForCheck(t, f)
-	f = newFirmware(context.Background(), home)
-	if f.state.Last.IsZero() || f.state.Reason != "missing" || f.start(time.Now(), false) || !f.state.next().After(time.Now()) {
+	f = newFirmware(context.Background(), home, noCheck)
+	if f.state.Last.IsZero() || f.state.Reason != "network" || f.start(time.Now(), false) || !f.state.next().After(time.Now()) {
 		t.Fatal("replayed more than once")
 	}
 }

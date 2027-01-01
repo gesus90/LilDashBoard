@@ -4,10 +4,10 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.6.4](https://img.shields.io/badge/Version-v1.6.4-178260?style=flat)
-![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00add8?style=flat)
+![Version: v1.6.5](https://img.shields.io/badge/Version-v1.6.5-178260?style=flat)
+![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
-![Dependencies: none](https://img.shields.io/badge/Dependencies-none-2ed573?style=flat)
+![Dependencies: 1](https://img.shields.io/badge/Dependencies-1-2ed573?style=flat)
 ![UI: 8 languages](https://img.shields.io/badge/UI-8_languages-4b5d86?style=flat)
 
 LilDashBoard is a small dashboard for your Linux server. It is a single program that serves one web page for desktop, tablet and phone.
@@ -30,7 +30,7 @@ Containers share the host kernel. Hardware readings depend on what the host expo
 
 ## Build
 
-You need [Go](https://go.dev/dl/) 1.22 or newer.
+You need [Go](https://go.dev/dl/) 1.25 or newer. The build downloads one pinned library, [klauspost/compress](https://github.com/klauspost/compress), to unpack the firmware catalog.
 
 ```bash
 git clone https://github.com/gesus90/LilDashBoard.git
@@ -145,7 +145,14 @@ For the SATA health verdict, including SATA behind a SAS HBA, install the [optio
 
 ### Firmware checks
 
-**Check now** asks an existing `fwupdmgr` about the local catalog. It never refreshes the catalog, installs software or flashes firmware. A missing update in the catalog does not prove that the installed version is the latest. Missing tools, unsupported drives and ambiguous matches give “Cannot determine”. To protect sleeping disks, the check skips the whole machine if it detects an HDD or an unknown drive type.
+**Check now** compares your NVMe drives with the firmware catalog of the [Linux Vendor Firmware Service](https://fwupd.org/) (LVFS). You do not need `fwupdmgr`. LilDashBoard never downloads or flashes firmware.
+
+- **Network:** The only source is `https://cdn.fwupd.org/downloads/firmware.xml.zst` with its signature file, about 2 MB. Nothing is loaded until you start or schedule a check. The request names LilDashBoard and its version, but sends no drive data or serial numbers. An unchanged catalog comes from `~/.cache/lildashboard/lvfs.json`. Start with `-firmware off` to disable the check.
+- **Signature:** The catalog only counts if its RSA signature leads to the built-in LVFS certificate and it is not older than the last one.
+- **Results:** “Update found”, “No update in the catalog” or “Cannot determine”. None of them proves that your firmware is the latest. Most entries are for drives that Dell and Lenovo ship in their own computers, so retail drives are usually missing.
+- **Limits:** SATA drives are not in the catalog. Dell drives carry an identifier that only root can read, so they stay “Cannot determine”, just like entries with conditions that LilDashBoard cannot check.
+
+The check reads what the kernel already knows about NVMe drives. It does not touch HDDs, so they stay asleep.
 
 Under **Settings**, choose off (default), daily at 09:00, a custom daily time, selected weekdays or a monthly day from 1 to 28. Times follow the server clock. A skipped clock time runs at the first valid minute and a repeated time runs once. Missed checks catch up once. All checks share a one-hour cooldown. The server stores the schedule and cached result in `~/.config/lildashboard/settings.json`.
 
@@ -199,9 +206,12 @@ This writes a static demo to the folder `demo`. It runs on any web host and loop
 | `-zai` | `~/.config/lildashboard/zai.key` | Path to the Z.AI key file or `off`. You can also set `LILDASHBOARD_ZAI` |
 | `-openrouter` | `~/.config/lildashboard/openrouter.key` | File with your OpenRouter key |
 | `-filetypes` | `ssd` | Count file types on `ssd` drives only, on `all` local drives (wakes sleeping HDDs) or `off` |
+| `-firmware` | `lvfs` | Firmware check against the LVFS catalog or `off` |
 | `-demo` | none | Write the static demo to this folder and exit |
 | `-version` | none | Print the version and exit |
 
-## Font license
+## Licenses
 
 The Chinese and Japanese characters are a subset of [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font), licensed under the [SIL Open Font License 1.1](fonts/OFL.txt).
+
+The program contains [klauspost/compress](https://github.com/klauspost/compress) under its [BSD, Apache and MIT licenses](licenses/klauspost-compress.txt). Include that file if you pass on a binary. The certificate in `lvfs/` comes from [fwupd](https://github.com/fwupd/fwupd).

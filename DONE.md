@@ -221,3 +221,17 @@ Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
 - gofmt, go vet, go test -race, Tests mit Go 1.22, Builds für amd64 und arm64, arm64-Tests unter QEMU, lokale API und Headless-Chromium bei 320, 390 und 1440 px in Hell und Dunkel geprüft.
 - smartctl 7.4 aus Ubuntu 24.04 mit simuliertem SAT-Gerät geprüft. Kein echter SAS-HBA, kein Betrieb des Timers als root, kein Deployment.
 - Abnahme und Deployment (Mokona): Diff, gofmt, go vet, go test -race, Build und Screenshots geprüft. Ausrollen von v1.6.4 (Dienst, Tag, Demo, NAS samt SMART-Timer) im Anschluss, ersetzt "kein Deployment" oben.
+
+## 2027-01-01 – v1.6.5 Firmware-Check ohne fwupd (Claude)
+
+- Der Server lädt den LVFS-Katalog selbst (`https://cdn.fwupd.org/downloads/firmware.xml.zst`), prüft dessen Signatur und gleicht NVMe-Laufwerke lokal ab. `fwupdmgr` entfällt ganz. Firmware wird nie geladen oder geflasht.
+- Netz nur nach Klick oder Zeitplan, höchstens einmal je Stunde, mit ETag und Cache `~/.cache/lildashboard/lvfs.json`. Limits: 16 MiB gepackt, 128 MiB entpackt, 2 Minuten. Gesendet werden Programmname und Version, keine Laufwerksdaten. `-firmware off` schaltet ab.
+- Signatur: RSA mit SHA-256 bis zum eingebetteten LVFS-Stammzertifikat, ältere Kataloge als der letzte werden abgelehnt. Die zweite Signatur (ML-DSA-87) bleibt ungeprüft, `crypto/mldsa` gibt es in Go 1.25 nicht.
+- Abgleich nach den Regeln von fwupd 2.1.10: GUIDs aus Modell, PCI-Kennung und Seriennummer-Ende, Rechnerkennung (CHID), Versionsformat, Bedingungen. Unklare Bedingungen ergeben "Nicht feststellbar", ebenso mögliche Dell-Laufwerke, weil deren Kennung nur root lesen kann.
+- HDDs werden nicht angefasst, SSDs daneben jetzt geprüft. SATA steht nicht im Katalog und bleibt "Nicht feststellbar".
+- Erste Abhängigkeit: `github.com/klauspost/compress` v1.21.0 (Lizenz in `licenses/`), dadurch Go 1.25 statt 1.22.
+- Kopfzeile zeigt die Version hinter dem Gerätenamen, auch in der Demo, aus derselben Variable wie `-version`.
+- Gemessen: Check in 0,8 s, rund 0,5 s CPU, Spitze 42 MB RAM statt 20 MB, danach wieder 20 MB.
+- Geprüft: gofmt, go vet, go test -race, auch mit Go 1.25, Builds für amd64 und arm64, arm64-Tests unter QEMU, echter Katalogabruf, Headless-Chrome in acht Sprachen von 320 bis 1440 px.
+- Offen: nicht gepusht, nicht deployt. Kein Vergleich mit einem laufenden fwupd und kein echtes Laufwerk mit Treffer. Firefox, Safari und echte Handys ungeprüft.
+- Abnahme und Deployment (Mokona): Diff, gofmt, go vet, go test -race, Build und Screenshots geprüft. Ausrollen von v1.6.5 (Dienst, Tag, Demo, NAS) im Anschluss, ersetzt den Punkt "nicht gepusht, nicht deployt" oben.

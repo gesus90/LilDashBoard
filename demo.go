@@ -259,7 +259,7 @@ const demoJS = `
     }
     function stamp(t) { return new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'; }
     return { schedule: { mode: 'weekly', time: '09:00', weekdays: [3, 5] },
-      server: stamp(now), last: stamp(last), next: stamp(next) };
+      server: stamp(now), last: stamp(last), next: stamp(next), catalog: stamp(last - 7 * HOUR) };
   }
   window.lilDemo = { status: status, drives: drives, firmware: firmware, processes: function () {
     var now = Date.now(), i = loop(Math.floor(now / 1000 / STEP));

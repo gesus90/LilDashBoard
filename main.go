@@ -1,8 +1,9 @@
 // LilDashBoard ist ein kleines Server-Dashboard für Linux.
 // Hier stehen Messung, HTTP-Server und Weboberfläche, in hardware.go die Werte der
 // Ansicht "System", in processes.go die der Ansicht "Prozesse", in drives.go und
-// raid.go die der Ansicht "Laufwerke", in filetypes.go deren Dateitypen, in lang.go
-// die Sprachen und in demo.go der Export der statischen Demo.
+// raid.go die der Ansicht "Laufwerke", in filetypes.go deren Dateitypen, in
+// firmware.go und lvfs.go der Firmware-Check, in lang.go die Sprachen und in
+// demo.go der Export der statischen Demo.
 package main
 
 import (
@@ -56,7 +57,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.6.4"
+var version = "1.6.5"
 
 // ---------------------------------------------------------------- Werte
 
@@ -1625,6 +1626,7 @@ func run() error {
 	zai := flag.String("zai", env("ZAI", home+"/.config/lildashboard/zai.key"), "`file` with the Z.AI Coding Plan key; \"off\" disables it")
 	router := flag.String("openrouter", env("OPENROUTER", home+"/.config/lildashboard/openrouter.key"), "`file` with the OpenRouter key; \"off\" disables it")
 	count := flag.String("filetypes", "ssd", "count space per file type on \"ssd\" drives, on \"all\" local drives (wakes sleeping HDDs) or \"off\"")
+	firmware := flag.String("firmware", "lvfs", "firmware check against the \"lvfs\" catalog, which it downloads when you run or schedule a check, or \"off\"")
 	demo := flag.String("demo", "", "write a static demo with made-up values to this `directory` and exit")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -1643,6 +1645,9 @@ func run() error {
 	}
 	if !slices.Contains([]string{"ssd", "all", "off"}, *count) {
 		return errors.New("-filetypes must be ssd, all or off")
+	}
+	if *firmware != "lvfs" && *firmware != "off" {
+		return errors.New("-firmware must be lvfs or off")
 	}
 	var services []*service
 	if *file != "" {
@@ -1670,8 +1675,18 @@ func run() error {
 		go p.run(ctx)
 	}
 
-	fw := newFirmware(ctx, home)
-	go fw.run()
+	var check func(context.Context, time.Time) firmwareResult
+	if *firmware == "lvfs" {
+		cache := ""
+		if dir, err := os.UserCacheDir(); err == nil {
+			cache = filepath.Join(dir, "lildashboard", "lvfs.json")
+		}
+		check = newCatalog(cache).check
+	}
+	fw := newFirmware(ctx, home, check)
+	if check != nil {
+		go fw.run()
+	}
 	var types *typeCounter
 	if *count != "off" {
 		types = newTypeCounter(ctx, *count == "all")
@@ -2301,7 +2316,7 @@ const pageHTML = `<!doctype html>
 <a href="#settings" data-t-tip="settings"><i class="ic" aria-hidden="true">/*gear*/</i><span data-t="settings"></span></a>
 </nav>
 <main id="main">
-<div class="head"><h1></h1><span id="host"><span></span><span></span></span><div class="scale" role="img" data-t-label="scale"><span></span><i></i><span></span></div></div>
+<div class="head"><h1></h1><span id="host"><span></span><span></span><span id="version">&nbsp;· v/*VERSION*/</span></span><div class="scale" role="img" data-t-label="scale"><span></span><i></i><span></span></div></div>
 <noscript>/*NOSCRIPT*/</noscript>
 <div class="row machine" id="system" hidden>
 <div class="col">
@@ -3007,8 +3022,9 @@ nav a{width:auto;height:auto;min-height:56px;padding:0 4px;text-align:center;ali
 nav.tight{grid-auto-columns:minmax(0,1fr)}
 nav.tight a{padding:0 2px}
 nav.tight+main h1{position:static;width:auto;height:auto;clip-path:none;font-size:inherit;overflow-wrap:anywhere}
-nav.tight+main .head{gap:10px;flex-wrap:wrap}
+nav.tight+main .head{gap:0 10px;flex-wrap:wrap}
 nav.tight+main #host.full{flex-basis:130px}
+.demo nav.tight+main #host.full{flex-basis:180px}
 nav:not(.tight) span{position:static;width:auto;height:auto;clip-path:none;font-size:calc(10*var(--name,var(--p)));overflow-wrap:normal}
 h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 main{gap:10px}
@@ -5188,14 +5204,14 @@ const scriptJS = `
     var note = box.querySelector('.fw-note'), message = box.querySelector('.fw-message');
     note.classList.toggle('loading', waiting);
     setText(note, fwError ? say('unavailable') : !firmware ? t('query.pending') : waiting ? t('fw.checking') :
-      f.reason ? t('fw.' + f.reason) : t('fw.hint'));
+      f.reason ? t('fw.' + f.reason) : f.catalog ? t('fw.catalog', { time: f.catalog }) : t('fw.hint'));
     message.classList.toggle('error', !!f.storageError || fwMessage === (settings ? 'storage' : 'failed'));
     if (!settings) {
-      $('fw-check').disabled = !!(demo || waiting || fwWriting || f.retry || fwError);
+      $('fw-check').disabled = !!(demo || waiting || fwWriting || f.retry || fwError || f.reason === 'disabled');
       setText(message, f.storageError ? t('fw.storage') : fwMessage === 'failed' ? t('fw.failed') : f.retry ? t('fw.retry', { time: f.retry }) : '');
       return;
     }
-    $('fw-fields').disabled = !!(!firmware || fwWriting);
+    $('fw-fields').disabled = !!(!firmware || fwWriting || f.reason === 'disabled');
     $('fw-time').parentNode.hidden = s.time === undefined;
     $('fw-day').parentNode.hidden = s.mode !== 'monthly';
     $('fw-week').hidden = s.mode !== 'weekly';
@@ -5208,7 +5224,7 @@ const scriptJS = `
       empty ? t('fw.choose') : fwMessage === 'saved' ? t('fw.saved') : '');
   }
 
-  // Der Status-Abruf des Dashboards wartet weder auf fwupd noch auf einen Schreibzugriff.
+  // Der Status-Abruf des Dashboards wartet weder auf den Katalog noch auf einen Schreibzugriff.
   function stopFirmware() {
     clearTimeout(fwTimer);
     if (fwRequest) fwRequest.abort();
@@ -5567,7 +5583,8 @@ const scriptJS = `
     $('host').classList.toggle('full', own || !!rest);
     $('host').firstChild.className = 'own';
     setText($('host').firstChild, own ? data && data.host || '—' : '');
-    setText($('host').lastChild, rest);
+    setText($('host').children[1], rest);
+    $('version').hidden = !own && !rest;
   }
 
   chooseLang();

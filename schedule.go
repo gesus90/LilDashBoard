@@ -126,6 +126,7 @@ type firmwareSettings struct {
 	Last     time.Time         `json:"last"`
 	Reason   string            `json:"reason,omitempty"`
 	Results  map[string]string `json:"results,omitempty"`
+	Catalog  time.Time         `json:"catalog"` // Signaturzeit des neuesten Katalogs
 }
 
 // Nur ein Nachholtermin, unabhängig von der Länge der Pause. Eine Änderung
@@ -159,7 +160,9 @@ func loadSettings(path string) (firmwareSettings, error) {
 		return firmwareSettings{}, errors.New("invalid settings")
 	}
 	switch s.Reason {
-	case "", "missing", "unknown", "timeout", "failed", "protected":
+	case "", "nonvme", "network", "signature", "failed":
+	case "missing", "unknown", "timeout", "protected":
+		s.Reason = "" // bis v1.6.4 mit fwupdmgr
 	default:
 		return firmwareSettings{}, errors.New("invalid result")
 	}

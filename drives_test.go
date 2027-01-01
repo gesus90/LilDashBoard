@@ -183,10 +183,6 @@ func TestTruncatedATAModel(t *testing.T) {
 		if d.Model != tc.want || (d.Hours != nil) != tc.found || tc.found && *d.Hours != 1000 {
 			t.Errorf("%s: %q, Werte %v", name, d.Model, d.Hours != nil)
 		}
-		// Der Firmware-Check kennt nur das gekürzte Modell und muss das Laufwerk trotzdem wiederfinden.
-		if disks, _ := firmwareDisks(root); len(disks) != 1 || disks[0].key != d.key {
-			t.Errorf("%s: Schlüssel für den Firmware-Check weicht ab", name)
-		}
 		if b, _ := json.Marshal(d); bytes.Contains(b, []byte("TESTAA")) || bytes.Contains(b, []byte("TEST-02")) || bytes.Contains(b, []byte("5000c500")) {
 			t.Errorf("%s: Seriennummer oder WWN in der Antwort: %s", name, b)
 		}
