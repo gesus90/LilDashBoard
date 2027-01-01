@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -54,7 +55,7 @@ func firmwareDisks(root string) ([]firmwareDisk, string) {
 		}
 		seq := readString(dir + "/diskseq")
 		d := drive{Name: name}
-		serial := d.identity(root, dir, plugin == "nvme")
+		serial := cmp.Or(d.identity(root, dir, plugin == "nvme")...)
 		key := firmwareKey(d, boot, seq)
 		if key != "" && seq == readString(dir+"/diskseq") {
 			disks = append(disks, firmwareDisk{key, plugin, d.Model, d.Firmware, serial})

@@ -90,7 +90,7 @@ func firmwareRequest(h http.Handler, method, path, body string, headers ...strin
 func TestFirmwareRoutes(t *testing.T) {
 	home := t.TempDir()
 	f := newFirmware(context.Background(), home)
-	h := newHandler(&collector{}, f)
+	h := newHandler(&collector{}, f, nil)
 	const daily = `{"mode":"daily"}`
 	for _, tc := range []struct {
 		method, path, body string
@@ -145,7 +145,7 @@ func TestFirmwareRoutes(t *testing.T) {
 	if w := firmwareRequest(h, "PUT", schedulePath, daily); w.Code != 500 || f.state.Schedule.Mode != "off" {
 		t.Fatal("failed write changed schedule")
 	}
-	tmp, _ := filepath.Glob(filepath.Join(filepath.Dir(f.path), ".settings-*"))
+	tmp, _ := filepath.Glob(filepath.Join(filepath.Dir(f.path), ".settings*"))
 	if len(tmp) > 0 {
 		t.Fatal("orphan temporary file")
 	}
@@ -168,7 +168,7 @@ func waitForCheck(t *testing.T, f *firmwareService) {
 func TestCheckSharedAndLimited(t *testing.T) {
 	home := t.TempDir()
 	f := newFirmware(context.Background(), home)
-	h := newHandler(&collector{}, f)
+	h := newHandler(&collector{}, f, nil)
 	release := make(chan struct{})
 	var calls atomic.Int32
 	f.check = func(context.Context) (map[string]string, string) {

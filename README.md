@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.6.1](https://img.shields.io/badge/Version-v1.6.1-178260?style=flat)
+![Version: v1.6.2](https://img.shields.io/badge/Version-v1.6.2-178260?style=flat)
 ![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Dependencies: none](https://img.shields.io/badge/Dependencies-none-2ed573?style=flat)
@@ -16,6 +16,7 @@ LilDashBoard is a small dashboard for your Linux server. It is a single program 
 - System view: load, clock and temperature per core, CPU details, RAM breakdown and modules
 - Process view: all processes with CPU, RAM, status, threads and uptime, sortable and searchable
 - Drives with capacity, SMART health, wear, temperature, firmware and the age of each reading
+- Space per file type on each drive: media, programs, archives, source code, documents and databases
 - Status of your own services
 - AI usage of Codex, Claude, Gemini, Z.AI and OpenRouter
 - Light and dark theme
@@ -54,7 +55,7 @@ Open `http://<your-server>:6067` in the browser. That's it.
 If an update is slow or fails, a yellow dot marks the delay. After 15 seconds without a successful update, the dashboard dims the readings and shows their age. It checks again as soon as you return to the tab or reconnect.
 
 > [!WARNING]
-> There is no login. Anyone who can reach the page can see your server data, including process names and users, run a firmware check and change the shared schedule. Use it only on a trusted network or VPN.
+> There is no login. Anyone who can reach the page can see your server data, including process names, users and the space per file type, run a firmware check and change the shared schedule. Use it only on a trusted network or VPN.
 
 ## Run as a service
 
@@ -137,13 +138,21 @@ Opening Drives loads a separate one-minute cache. The dashboard reads Linux sysf
 
 Check the age of each reading. Missing values show as `—`. ATA wear and write counters vary by vendor. Rejected commands can increase the error log count even on healthy drives.
 
-If logs are unavailable, see the [optional standalone SMART timer](contrib/smart/). The web server needs no extra privileges.
+If logs are unavailable, see the [optional standalone SMART timer](contrib/smart/). The logs of SATA drives contain no overall result, so their health stays `—` without this timer. The web server needs no extra privileges.
 
 ### Firmware checks
 
 **Check now** asks an existing `fwupdmgr` about the local catalog. It never refreshes the catalog, installs software or flashes firmware. A missing update in the catalog does not prove that the installed version is the latest. Missing tools, unsupported drives and ambiguous matches give “Cannot determine”. To protect sleeping disks, the check skips the whole machine if it detects an HDD or an unknown drive type.
 
 Under **Settings**, choose off (default), daily at 09:00, a custom daily time, selected weekdays or a monthly day from 1 to 28. Times follow the server clock. A skipped clock time runs at the first valid minute and a repeated time runs once. Missed checks catch up once. All checks share a one-hour cooldown. The server stores the schedule and cached result in `~/.config/lildashboard/settings.json`.
+
+### File types
+
+Each drive shows how much space media, programs, archives, source code, documents, databases and everything else use. This is an estimate based on file extension, size and execute permission. LilDashBoard never opens a file. The browser only gets the total size and number of files per group, no names, paths or extensions.
+
+Counting starts when someone opens Drives. It runs in the background with low priority and at most once a day, the result is kept in `~/.cache/lildashboard/filetypes.json`. “Not readable” is used space that LilDashBoard cannot reach without root, plus file system overhead. Btrfs subvolumes only count if they are mounted themselves, because they could be snapshots.
+
+Network drives are never counted. HDDs and unknown drive types are left alone so they can stay asleep. Start with `-filetypes all` to count them too. Many virtual machines report their disk as an HDD and need this option as well.
 
 ## AI usage
 
@@ -186,6 +195,7 @@ This writes a static demo to the folder `demo`. It runs on any web host and loop
 | `-claude` | `~/.claude/.credentials.json` | Claude Code login, read only |
 | `-zai` | `~/.config/lildashboard/zai.key` | Path to the Z.AI key file or `off`. You can also set `LILDASHBOARD_ZAI` |
 | `-openrouter` | `~/.config/lildashboard/openrouter.key` | File with your OpenRouter key |
+| `-filetypes` | `ssd` | Count file types on `ssd` drives only, on `all` local drives (wakes sleeping HDDs) or `off` |
 | `-demo` | none | Write the static demo to this folder and exit |
 | `-version` | none | Print the version and exit |
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"io"
 	"math"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,8 +26,9 @@ type drive struct {
 	Firmware string `json:"firmware"`
 	Check    string `json:"check,omitempty"`
 	key      string
-	Size     uint64 `json:"size"`
-	Health   string `json:"health"`
+	Size     uint64     `json:"size"`
+	Health   string     `json:"health"`
+	Types    *fileTypes `json:"types,omitempty"`
 	smart.Reading
 }
 
@@ -34,6 +37,7 @@ type drive struct {
 type driveReader struct {
 	read    func() []drive
 	results func() (map[string]string, bool)
+	types   *typeCounter // nil = abgeschaltet
 	mu      sync.Mutex
 	list    []drive
 	updated time.Time
@@ -51,11 +55,10 @@ func (d *driveReader) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 			d.mu.Unlock()
 		}()
 	}
-	list, pending := d.list, d.pending
+	list, pending, counting := slices.Clone(d.list), d.pending, false
 	d.mu.Unlock()
-	if d.results != nil && list != nil {
+	if d.results != nil {
 		if results, checked := d.results(); checked {
-			list = append([]drive{}, list...)
 			for i := range list {
 				status := results[list[i].key]
 				if list[i].key == "" || (status != "update" && status != "none") {
@@ -65,6 +68,9 @@ func (d *driveReader) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 			}
 		}
 	}
+	if d.types != nil {
+		counting = d.types.fill(list)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if pending && list == nil {
 		w.WriteHeader(http.StatusAccepted)
@@ -73,7 +79,7 @@ func (d *driveReader) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 		Now     int64   `json:"now"`
 		Pending bool    `json:"pending"`
 		Drives  []drive `json:"drives"`
-	}{time.Now().UnixMilli(), pending, list})
+	}{time.Now().UnixMilli(), pending || counting, list})
 }
 
 var diskName = regexp.MustCompile(`^(nvme[0-9]+n[0-9]+|[shv]d[a-z]+|xvd[a-z]+|mmcblk[0-9]+)$`)
@@ -82,12 +88,19 @@ func readDrives(root string) []drive {
 	list := []drive{}
 	boot := readString(root + "/proc/sys/kernel/random/boot_id")
 	disks, _ := os.ReadDir(root + "/sys/block")
+	disks = slices.DeleteFunc(disks, func(disk os.DirEntry) bool { return !diskName.MatchString(disk.Name()) })
+	// SATA vorab zuordnen: Passt ein Protokoll zu zwei Laufwerken, gehört es keinem sicher.
+	const logs = "/var/lib/smartmontools/attrlog."
+	found, owners := map[string]attrLog{}, map[string]int{}
+	for _, disk := range disks {
+		if name := disk.Name(); !strings.HasPrefix(name, "nvme") {
+			found[name] = findATALog(root, root+"/sys/block/"+name, root+logs)
+			owners[found[name].path]++
+		}
+	}
 	for _, disk := range disks {
 		name := disk.Name()
 		dir := root + "/sys/block/" + name
-		if !diskName.MatchString(name) {
-			continue
-		}
 		if _, err := os.Stat(dir + "/device"); err != nil {
 			continue
 		}
@@ -111,8 +124,14 @@ func readDrives(root string) []drive {
 			d.Kind = "HDD"
 		}
 		nvme := strings.HasPrefix(name, "nvme")
-		serial := d.identity(root, dir, nvme)
-		d.Reading = smartLog(root+"/var/lib/smartmontools", d.Model, serial, nvme, dir)
+		serials := d.identity(root, dir, nvme)
+		d.key = firmwareKey(d, boot, seq) // vor dem vollen Modellnamen, den der Firmware-Check nicht kennt
+		if nvme {
+			d.Reading = nvmeLog(root+logs, d.Model, serials[0], dir)
+		} else if log := found[name]; owners[log.path] == 1 {
+			d.Reading = readAttrLog(log.path, false)
+			d.Model = cmp.Or(log.model, d.Model)
+		}
 		if s := timerReading(root+"/run/lildashboard-smart/"+name+".json", seq); s.At > d.At {
 			d.Reading = s
 		}
@@ -132,37 +151,37 @@ func readDrives(root string) []drive {
 		if seq != readString(dir+"/diskseq") {
 			continue
 		}
-		if serial != "" {
-			if strings.Contains(smartID(d.Model), smartID(serial)) {
+		for _, serial := range serials {
+			if serial != "" && strings.Contains(smartID(d.Model), smartID(serial)) {
 				d.Model = ""
 			}
-			if strings.Contains(smartID(d.Firmware), smartID(serial)) {
+			if serial != "" && strings.Contains(smartID(d.Firmware), smartID(serial)) {
 				d.Firmware = ""
 			}
 		}
-		d.key = firmwareKey(d, boot, seq)
 		d.Health = d.Reading.Health()
 		list = append(list, d)
 	}
 	return list
 }
 
-// Die Seriennummer wird nur zum Zuordnen des Protokolls gebraucht.
-// Sie gehört nie zum Antworttyp drive.
-func (d *drive) identity(root, dir string, nvme bool) string {
+// Die Seriennummern werden nur zum Zuordnen des Protokolls gebraucht, die erste nicht
+// leere gilt. Sie gehören nie zum Antworttyp drive.
+func (d *drive) identity(root, dir string, nvme bool) []string {
 	d.Model = readString(dir + "/device/model")
 	serial := readString(dir + "/device/serial")
 	if nvme {
 		d.Firmware = readString(dir + "/device/firmware_rev")
-		return serial
+		return []string{serial}
 	}
-	// SCSI kürzt Modell und Revision bei SATA. udev hält die
+	// SCSI kürzt Modell und Revision bei SATA. udev hält meist die
 	// vollständigen ATA-Angaben vom Booten im Speicher.
 	d.Firmware = readString(dir + "/device/rev")
 	dev := readString(dir + "/dev")
 	if dev == "" {
-		return serial
+		return []string{serial}
 	}
+	var short, scsi string
 	for _, line := range strings.Split(readString(root+"/run/udev/data/b"+dev), "\n") {
 		key, v, _ := strings.Cut(line, "=")
 		if v == "" {
@@ -174,10 +193,12 @@ func (d *drive) identity(root, dir string, nvme bool) string {
 		case "E:ID_REVISION":
 			d.Firmware = v
 		case "E:ID_SERIAL_SHORT":
-			serial = v
+			short = v // hinter einem SAS-HBA oft nur die WWN
+		case "E:ID_SCSI_SERIAL":
+			scsi = strings.TrimSpace(v) // die Nummer, die auch smartd liest
 		}
 	}
-	return serial
+	return []string{scsi, short, serial}
 }
 
 func timerReading(path, seq string) smart.Reading {
@@ -198,9 +219,10 @@ func timerReading(path, seq string) smart.Reading {
 	return s.Reading
 }
 
-// smartd ersetzt jedes nicht alphanumerische Byte durch einen Unterstrich.
-// Nur den exakten Namen öffnen, nie nach Modell allein suchen. Pfad und
-// Dateifehler bleiben lokal, sie enthalten die Seriennummer.
+// smartd nennt seine Protokolle <Modell>-<Seriennummer> und ersetzt darin jedes nicht
+// alphanumerische Byte durch einen Unterstrich. Die Seriennummer muss immer genau passen,
+// sonst erschienen Werte ausgebauter Platten. Pfad und Dateifehler bleiben lokal, sie
+// enthalten die Seriennummer.
 func smartID(s string) string {
 	b := []byte(s)
 	for i, c := range b {
@@ -211,14 +233,11 @@ func smartID(s string) string {
 	return string(b)
 }
 
-func smartLog(logDir, model, serial string, nvme bool, dir string) smart.Reading {
+func nvmeLog(logs, model, serial, dir string) smart.Reading {
 	if model == "" || serial == "" {
 		return smart.Reading{}
 	}
-	base := logDir + "/attrlog." + smartID(model) + "-" + smartID(serial)
-	if !nvme {
-		return readAttrLog(base+".ata.csv", false)
-	}
+	base := logs + smartID(model) + "-" + smartID(serial)
 	r := readAttrLog(base+".nvme.csv", true)
 	if ns, err := strconv.ParseUint(readString(dir+"/nsid"), 10, 32); err == nil {
 		if specific := readAttrLog(base+"-n"+strconv.FormatUint(ns, 10)+".nvme.csv", true); specific.At > r.At {
@@ -226,6 +245,47 @@ func smartLog(logDir, model, serial string, nvme bool, dir string) smart.Reading
 		}
 	}
 	return r
+}
+
+type attrLog struct {
+	path  string
+	model string // voller Name, leer = nicht sicher bekannt
+}
+
+var underscores = regexp.MustCompile(`_+`)
+
+// findATALog sucht das Protokoll eines SATA-Laufwerks. Oft ist nur das SCSI-Feld mit den
+// ersten 16 Zeichen des Modells bekannt, aufgefüllt mit Leerzeichen. Dann zählt auch ein
+// Protokoll, dessen Modell genau so beginnt. Passen mehrere, gilt keines.
+func findATALog(root, dir, logs string) (log attrLog) {
+	var d drive
+	serial := cmp.Or(d.identity(root, dir, false)...)
+	if serial == "" || d.Model == "" {
+		return log
+	}
+	raw, _ := os.ReadFile(dir + "/device/model")
+	field := strings.TrimSuffix(string(raw), "\n")
+	cut := len(field) == 16 && len(d.Model) <= 16
+	squeeze := func(s string) string { return underscores.ReplaceAllString(s, "_") } // udev fasst Leerzeichen zusammen
+	end := "-" + smartID(serial) + ".ata.csv"
+	paths, _ := filepath.Glob(logs + "*" + end)
+	for _, path := range paths {
+		name := strings.TrimSuffix(strings.TrimPrefix(path, logs), end)
+		rest, begins := strings.CutPrefix(name, smartID(field))
+		begins = begins && cut && !strings.Contains(rest, "-")
+		if !begins && squeeze(name) != squeeze(smartID(d.Model)) {
+			continue
+		}
+		if log.path != "" {
+			return attrLog{}
+		}
+		log.path = path
+		// Ein Unterstrich im ergänzten Teil stand für ein unbekanntes Zeichen.
+		if begins && !strings.Contains(rest, "_") {
+			log.model = strings.Join(strings.Fields(field+rest), " ")
+		}
+	}
+	return log
 }
 
 // Nur das Ende lesen. Die letzte Zeile kann noch geschrieben werden.

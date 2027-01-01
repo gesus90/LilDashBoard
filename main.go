@@ -1,7 +1,8 @@
 // LilDashBoard ist ein kleines Server-Dashboard für Linux.
 // Hier stehen Messung, HTTP-Server und Weboberfläche, in hardware.go die Werte der
 // Ansicht "System", in processes.go die der Ansicht "Prozesse", in drives.go die der
-// Ansicht "Laufwerke", in lang.go die Sprachen und in demo.go der Export der statischen Demo.
+// Ansicht "Laufwerke", in filetypes.go deren Dateitypen, in lang.go die Sprachen und in
+// demo.go der Export der statischen Demo.
 package main
 
 import (
@@ -29,6 +30,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,7 +55,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.6.1"
+var version = "1.6.2"
 
 // ---------------------------------------------------------------- Werte
 
@@ -345,6 +347,23 @@ func rates(prev, cur counters, seconds float64) (a, b num) {
 	return a, b
 }
 
+// mount ist eine Zeile aus /proc/self/mountinfo. root ist der gezeigte Ordner innerhalb
+// des Dateisystems, meist "/", bei einem Bind-Mount auch ein Unterordner.
+type mount struct{ id, parent, dev, root, path, fstype, source string }
+
+func parseMounts(info string) (list []mount) {
+	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+	for _, line := range strings.Split(info, "\n") {
+		// Nur das einfache Leerzeichen trennt, andere darf ein Pfad enthalten.
+		left, right, ok := strings.Cut(line, " - ")
+		l, r := strings.Split(left, " "), strings.Split(right, " ")
+		if ok && len(l) >= 5 && len(r) >= 2 {
+			list = append(list, mount{l[0], l[1], l[2], unescape.Replace(l[3]), unescape.Replace(l[4]), r[0], unescape.Replace(r[1])})
+		}
+	}
+	return list
+}
+
 // filesystems listet eingehängte Dateisysteme auf lokalen Blockgeräten.
 // Netzlaufwerke fehlen bewusst: Ein hängender Server würde die Abfrage blockieren.
 func filesystems() []filesystem {
@@ -352,25 +371,18 @@ func filesystems() []filesystem {
 }
 
 func filesystemsFromMountInfo(info string) []filesystem {
-	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 	mounts := map[string]string{} // Gerät -> kürzester Einhängepunkt
-	for _, line := range strings.Split(info, "\n") {
-		left, right, ok := strings.Cut(line, " - ")
-		l, r := strings.Fields(left), strings.Fields(right)
-		if !ok || len(l) < 5 || len(r) < 2 {
+	for _, m := range parseMounts(info) {
+		if !strings.HasPrefix(m.source, "/dev/") || strings.HasPrefix(m.source, "/dev/loop") ||
+			m.fstype == "squashfs" || m.fstype == "iso9660" {
 			continue
 		}
-		fstype, dev, mount := r[0], unescape.Replace(r[1]), unescape.Replace(l[4])
-		if !strings.HasPrefix(dev, "/dev/") || strings.HasPrefix(dev, "/dev/loop") ||
-			fstype == "squashfs" || fstype == "iso9660" {
-			continue
-		}
-		if old, seen := mounts[dev]; !seen || len(mount) < len(old) {
+		if old, seen := mounts[m.source]; !seen || len(m.path) < len(old) {
 			// Docker bindet auch einzelne Dateien wie /etc/hosts ein.
-			if st, err := os.Stat(mount); err != nil || !st.IsDir() {
+			if st, err := os.Stat(m.path); err != nil || !st.IsDir() {
 				continue
 			}
-			mounts[dev] = mount
+			mounts[m.source] = m.path
 		}
 	}
 	var out []filesystem
@@ -1519,7 +1531,7 @@ func buildPage(demo bool) (page []byte, csp string) {
 	return page, csp
 }
 
-func newHandler(c *collector, fw *firmwareService) http.Handler {
+func newHandler(c *collector, fw *firmwareService, types *typeCounter) http.Handler {
 	page, csp := buildPage(false)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -1542,7 +1554,7 @@ func newHandler(c *collector, fw *firmwareService) http.Handler {
 		w.Write(*b)
 	})
 	mux.Handle("GET /api/processes", &processReader{})
-	mux.Handle("GET /api/drives", &driveReader{read: func() []drive { return readDrives("") }, results: fw.results})
+	mux.Handle("GET /api/drives", &driveReader{read: func() []drive { return readDrives("") }, results: fw.results, types: types})
 	mux.HandleFunc("GET /api/firmware", fw.status)
 	mux.HandleFunc("PUT /api/firmware/schedule", fw.write)
 	mux.HandleFunc("POST /api/firmware/check", fw.write)
@@ -1587,6 +1599,7 @@ func run() error {
 	claude := flag.String("claude", env("CLAUDE", home+"/.claude/.credentials.json"), "login `file` of Claude Code, read only; \"off\" disables it")
 	zai := flag.String("zai", env("ZAI", home+"/.config/lildashboard/zai.key"), "`file` with the Z.AI Coding Plan key; \"off\" disables it")
 	router := flag.String("openrouter", env("OPENROUTER", home+"/.config/lildashboard/openrouter.key"), "`file` with the OpenRouter key; \"off\" disables it")
+	count := flag.String("filetypes", "ssd", "count space per file type on \"ssd\" drives, on \"all\" local drives (wakes sleeping HDDs) or \"off\"")
 	demo := flag.String("demo", "", "write a static demo with made-up values to this `directory` and exit")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -1602,6 +1615,9 @@ func run() error {
 	}
 	if (*cert == "") != (*key == "") {
 		return errors.New("-cert and -key must be used together")
+	}
+	if !slices.Contains([]string{"ssd", "all", "off"}, *count) {
+		return errors.New("-filetypes must be ssd, all or off")
 	}
 	var services []*service
 	if *file != "" {
@@ -1631,8 +1647,12 @@ func run() error {
 
 	fw := newFirmware(ctx, home)
 	go fw.run()
+	var types *typeCounter
+	if *count != "off" {
+		types = newTypeCounter(ctx, *count == "all")
+	}
 	server := &http.Server{
-		Handler:           newHandler(c, fw),
+		Handler:           newHandler(c, fw, types),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -2289,6 +2309,7 @@ const pageHTML = `<!doctype html>
 <p id="drive-note" class="card" role="status"><i aria-hidden="true"></i><span></span></p>
 <div id="drive-list"></div>
 <p id="drive-hint" data-t="drive.hint" hidden></p>
+<p id="types-hint" hidden><span data-t="types.hint"></span> <span data-t="types.option"></span></p>
 </div>
 <div class="row usage" id="usage" hidden></div>
 <div id="settings" hidden>
@@ -2350,16 +2371,19 @@ const pageHTML = `<!doctype html>
 
 // Farben, Maße und Schriftgrößen stammen aus dem Penpot-Entwurf "Dotted 3D".
 // --g0 bis --g5 sind die Stützpunkte der Auslastungsskala bei 0, 15, 35, 55, 75
-// und 95 %. JavaScript liest alle Farben von hier und setzt --p und --big, den
+// und 95 %. --t0 bis --t6 sind die Dateitypen, auch bei Rot-Grün-Schwäche zu
+// unterscheiden. JavaScript liest alle Farben von hier und setzt --p und --big, den
 // Punktabstand von Text und Überschrift, auf ganze Gerätepixel.
 const styleCSS = `
 @font-face{font-family:LilDots;src:url(/*FONT*/) format("woff");font-display:block}
 @font-face{font-family:LilDotsZH;src:url(/*FONT-ZH*/) format("woff");font-display:block}
 @font-face{font-family:LilDotsJA;src:url(/*FONT-JA*/) format("woff");font-display:block}
 :root,[data-theme=light]{--p:2px;--big:3px;--bg:#eef0f8;--panel:#fff;--line:#dfe2f0;--text:#121738;--muted:#454d70;--free:#c3c8e0;--accent:#0f7a55;--on-accent:#fff;--nav:#d5efe3;--system:#0f766e;--led:#0c8c6c;
---s0:#06503f;--s1:#1a9e96;--s2:#15803d;--s3:#0b7f99;--g0:#078a52;--g1:#0e9149;--g2:#4f8f14;--g3:#b08800;--g4:#d95d00;--g5:#c90c2c;--shadow:0 8px 20px rgba(60,70,130,.16);color-scheme:light}
+--s0:#06503f;--s1:#1a9e96;--s2:#15803d;--s3:#0b7f99;--g0:#078a52;--g1:#0e9149;--g2:#4f8f14;--g3:#b08800;--g4:#d95d00;--g5:#c90c2c;
+--t0:#a3106f;--t1:#3b7eff;--t2:#8a3f00;--t3:#0b8a78;--t4:#a89507;--t5:#6d22cf;--t6:#949ab4;--shadow:0 8px 20px rgba(60,70,130,.16);color-scheme:light}
 [data-theme=dark]{--bg:#000;--panel:#0e0e0e;--line:#272727;--text:#fff;--muted:#b0b0b0;--free:#3a3a3a;--accent:#3fd6a0;--on-accent:#04180f;--nav:#122c22;--system:#5eead4;--led:#3fe0b8;
---s0:#1fc7b0;--s1:#b5f5d0;--s2:#35b96a;--s3:#8beaf2;--g0:#1fc977;--g1:#2ed573;--g2:#86dc4c;--g3:#efd832;--g4:#ff922b;--g5:#ff2e44;--shadow:0 0 0 transparent;color-scheme:dark}
+--s0:#1fc7b0;--s1:#b5f5d0;--s2:#35b96a;--s3:#8beaf2;--g0:#1fc977;--g1:#2ed573;--g2:#86dc4c;--g3:#efd832;--g4:#ff922b;--g5:#ff2e44;
+--t0:#ff5fc0;--t1:#4f7cff;--t2:#ff8a2b;--t3:#51e6cc;--t4:#f0d43a;--t5:#b98cff;--t6:#8c8c8c;--shadow:0 0 0 transparent;color-scheme:dark}
 *{box-sizing:border-box;margin:0;padding:0}
 [hidden]{display:none!important}
 html{background:var(--bg);-webkit-text-size-adjust:100%;text-size-adjust:100%}
@@ -2496,9 +2520,10 @@ dd{margin-top:3px;white-space:nowrap}
 #drives{grid-template-columns:minmax(0,1fr);scroll-margin-top:100vh}
 #drive-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:12px}
 #drive-list:empty{display:none}
-.drive{min-width:0;padding:16px;display:flex;flex-direction:column;overflow-wrap:anywhere}
+/* Modell und Werte liegen in zwei gemeinsamen Zeilen, so fluchten sie in verschieden hohen Karten. */
+.drive{min-width:0;padding:16px;display:grid;grid-row:span 2;grid-template:subgrid/minmax(0,1fr);row-gap:0;overflow-wrap:anywhere}
 .drive-label,.drive-state,.drive-wear,.drive-age,.drive dl>div{display:flex;align-items:center;gap:10px}
-.drive-label{gap:14px;flex:auto;padding-bottom:16px}
+.drive-label{gap:14px;padding-bottom:16px}
 .drive-label .ic{font-size:calc(20*var(--p));color:var(--system)}
 .drive-label h2{position:static;display:block;font-size:calc(10*var(--big));line-height:1.15}
 .drive-label p{color:var(--muted);margin-top:4px}
@@ -2517,15 +2542,38 @@ dd{margin-top:3px;white-space:nowrap}
 .drive dl dd{margin:0;text-align:right;white-space:normal}
 .drive dl dt{min-width:0}
 .drive dl>div:last-child{margin-top:6px;border-top:1px solid var(--line);padding-top:12px}
-.drive-age,#drive-hint,#drive-note{color:var(--muted)}
+.drive-age,#drive-hint,#types-hint,#drive-note{color:var(--muted)}
 .drive-age{margin-top:8px;gap:6px}
 .drive-age .ic{color:inherit}
-#drive-hint{padding:0 4px;word-break:normal}
+#drive-hint,#types-hint{padding:0 4px;word-break:normal}
+/* In einer breiten Karte stehen die Dateitypen neben den Betriebswerten, sonst darunter. */
+.drive-body{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px;align-content:start}
+.types{min-width:0;container-type:inline-size;padding-top:12px;border-top:1px solid var(--line);color:var(--muted)}
+.types>p{margin-top:8px;word-break:normal}
+.types table{width:100%;border-collapse:collapse}
+.types tr>*{position:relative;padding:0 0 7px 8px;font-weight:400;text-align:right;vertical-align:top;white-space:nowrap}
+.types tr>:first-child{width:100%;padding-left:14px;text-align:left;white-space:normal}
+.types thead th:first-child{padding-left:0;color:var(--accent)}
+.types .part th{padding-left:28px}
+.types td:last-child{color:var(--text)}
+.types tbody tr:last-child>*{padding-bottom:0;color:var(--text)}
+.types .led{position:absolute;left:0;top:calc(5.5*var(--p) - 4px);background:var(--c)}
+.types .tube{margin:0 0 5px -14px}
+/* Zu schmal für drei Spalten: Die Anzahl steht unter dem Namen. */
+@container (max-width:15em){
+.types :is(table,thead,tbody){display:block}
+.types tr{display:grid;grid-template-columns:minmax(0,1fr) auto}
+.types td[colspan]{grid-column:1/-1}
+.types tr>:is(:first-child,:last-child):not(:only-child){padding-bottom:0}
+.types tr>:nth-child(2){grid-area:2/1;padding-left:14px;text-align:left}
+.types thead th:nth-child(2){padding-left:0}
+.types .part>:nth-child(2){padding-left:28px}
+}
 #drive-note{display:flex;gap:14px;justify-content:center;align-items:center;padding:24px 12px}
 #drive-note i{display:none}
-#drive-note.loading i,.fw-note.loading::before{content:"";flex:none;display:block;width:8px;height:8px;border-radius:50%;margin:0 12px;background:var(--accent);box-shadow:-12px 0 var(--free),12px 0 var(--free)}
+#drive-note.loading i,.drive-age.loading i,.fw-note.loading::before{content:"";flex:none;display:block;width:8px;height:8px;border-radius:50%;margin:0 12px;background:var(--accent);box-shadow:-12px 0 var(--free),12px 0 var(--free)}
 @media (prefers-reduced-motion:no-preference){
-#drive-note.loading i,.fw-note.loading::before{animation:waiting .72s steps(1) 3}
+#drive-note.loading i,.drive-age.loading i,.fw-note.loading::before{animation:waiting .72s steps(1) 3}
 @keyframes waiting{
 0%{background:var(--free);box-shadow:-12px 0 var(--accent),12px 0 var(--free)}
 33%{background:var(--accent);box-shadow:-12px 0 var(--free),12px 0 var(--free)}
@@ -3036,7 +3084,8 @@ const scriptJS = `
     var css = getComputedStyle(node);
     C = {};
     RAMP = [];
-    ['bg', 'panel', 'accent', 'text', 'muted', 'free', 's0', 's1', 's2', 's3', 'g0', 'g1', 'g2', 'g3', 'g4', 'g5'].forEach(function (n) {
+    ['bg', 'panel', 'accent', 'text', 'muted', 'free', 's0', 's1', 's2', 's3', 'g0', 'g1', 'g2', 'g3', 'g4', 'g5',
+      't0', 't1', 't2', 't3', 't4', 't5', 't6'].forEach(function (n) {
       C[n] = css.getPropertyValue('--' + n).trim();
     });
     var stops = [0, 15, 35, 55, 75, 95, 100];
@@ -4072,14 +4121,12 @@ const scriptJS = `
     var whole = m.total > 0 && parts.every(function (p) { return has(p[1]); }), upto = 0;
     var ends = parts.map(function (p) { return whole ? (upto += p[1]) / m.total : 0; });
     paint(cv, ends.map(function (v) { return Math.round(v * 400); }).join(), function (pen, w, h) {
-      var flat = 5, r = 14, n = Math.round((w - 2 * flat - 4) / 6), pitch = (w - 2 * flat - 4) / n;
-      for (var i = 0; i <= n; i++) {
-        for (var k = 0; k < 4 && (i + 0.5) / (n + 1) > ends[k]; k++);
-        for (var j = 0; j <= 5; j++) {
-          var a = (j / 5 - 0.5) * Math.PI, d = Math.cos(a);
-          pen.dot(2 + i * pitch + flat * d, h / 2 + r * Math.sin(a), k === 4 ? 0.7 + 0.8 * d : 0.9 + 1.5 * d, C[parts[k][2]], 0.55 + 0.45 * d);
-        }
-      }
+      pipe(pen, w, h, function (n) {
+        return Array.from({ length: n }, function (_, i) {
+          for (var k = 0; k < 4 && (i + 0.5) / n > ends[k]; k++);
+          return C[parts[k][2]];
+        });
+      });
     });
 
     var swap = card.querySelector('.swap'), pips = swap.children[1], used = m.swapTotal > 0 && has(m.swapUsed) ? m.swapUsed / m.swapTotal : null;
@@ -4087,6 +4134,18 @@ const scriptJS = `
     swap.style.setProperty('--c', used === null ? C.free : heat(used));
     var n = Math.max(1, Math.round(pips.clientWidth / 7));
     pips.style.setProperty('--on', 100 * lit(used, n) / n + '%');
+  }
+
+  // Liegende Röhre aus Punktspalten, colors(n) liefert deren n Farben. C.free steht für
+  // leer und bekommt kleinere Punkte.
+  function pipe(pen, w, h, colors) {
+    var flat = 5, r = 14, n = Math.round((w - 2 * flat - 4) / 6), pitch = (w - 2 * flat - 4) / n;
+    colors(n + 1).forEach(function (color, i) {
+      for (var j = 0; j <= 5; j++) {
+        var a = (j / 5 - 0.5) * Math.PI, d = Math.cos(a);
+        pen.dot(2 + i * pitch + flat * d, h / 2 + r * Math.sin(a), color === C.free ? 0.7 + 0.8 * d : 0.9 + 1.5 * d, color, 0.55 + 0.45 * d);
+      }
+    });
   }
 
   // Ein Bild je Modul, darunter die gemeinsamen Angaben. Ohne Angaben vom System
@@ -4399,7 +4458,8 @@ const scriptJS = `
       }
       if (driveRequest !== abort) return;
       if (update.drives) {
-        driveData = update.drives;
+        // Unveränderte Karten bleiben stehen, auch ihre kurze Ladeanimation.
+        if (JSON.stringify(update.drives) !== JSON.stringify(driveData)) driveData = update.drives;
         driveClock = update.now - Date.now();
       }
       driveError = false;
@@ -4426,8 +4486,9 @@ const scriptJS = `
     while (v >= 1000 && i < 6) { v /= 1000; i++; }
     return joined(dec(v, v < 100 ? 1 : 0) + ' ' + ['B', 'kB', 'MB', 'GB', 'TB', 'PB', 'EB'][i]);
   }
+  function amount(v) { return has(v) ? v.toLocaleString(LOCALE) : '—'; }
   function driveCard(d) {
-    var card = el('section', 'card drive'), label = el('div', 'drive-label');
+    var card = el('section', 'card drive'), label = el('div', 'drive-label'), body = el('div', 'drive-body'), smart = el('div');
     var icon = el('i', 'ic', d.kind === 'SSD' ? '/*disk*/' : '/*drives*/'), info = el('div');
     icon.setAttribute('aria-hidden', 'true');
     info.append(el('h2', 'own', d.model || '—'), el('p', '', items(d.name, d.kind || '—', d.size ? driveSize(d.size) : '—')));
@@ -4440,26 +4501,84 @@ const scriptJS = `
     meter.style.setProperty('--on', Math.min(100, d.wear || 0) + '%');
     wear.append(el('span', '', t('drive.wear')), meter, el('b', '', pct(d.wear)));
 
-    function count(v) { return has(v) ? v.toLocaleString(LOCALE) : '—'; }
     var list = el('dl');
     facts(list, [
-      [t('drive.hours'), has(d.hours) ? joined(count(d.hours) + ' h') : '—'],
+      [t('drive.hours'), has(d.hours) ? joined(amount(d.hours) + ' h') : '—'],
       [t('drive.temp'), has(d.temp) ? joined(d.temp + ' °C') : '—'],
       [t('drive.written'), driveSize(d.written)],
       [t('drive.spare'), pct(d.spare)],
-      [t('drive.cycles'), count(d.cycles)],
-      [t('drive.unsafe'), count(d.unsafe)],
-      [t('drive.media'), count(d.media), d.media > 0 ? C.g5 : ''],
-      [t('drive.log'), count(d.logEntries)],
+      [t('drive.cycles'), amount(d.cycles)],
+      [t('drive.unsafe'), amount(d.unsafe)],
+      [t('drive.media'), amount(d.media), d.media > 0 ? C.g5 : ''],
+      [t('drive.log'), amount(d.logEntries)],
       [t('drive.firmware'), d.firmware || '—']
     ]);
-    var time = el('p', 'drive-age'), clock = el('i', 'ic', '/*clock*/');
-    clock.setAttribute('aria-hidden', 'true');
-    time.append(clock, el('span'));
     var result = el('p', 'fw-result ' + (d.check || ''), d.check ? t('fw.' + d.check) :
       firmware && (firmware.last || firmware.reason) ? t('fw.unknown') : '—');
-    card.append(label, status, wear, list, result, time);
+    smart.append(status, wear, list, result, driveAge());
+    body.append(smart);
+    if (d.types) body.append(typesPart(d.types));
+    card.append(label, body);
     return card;
+  }
+  // Zeile für das Alter, mit wait stattdessen die Ladepunkte und dieser Text.
+  function driveAge(wait) {
+    var line = el('p', wait ? 'drive-age loading' : 'drive-age'), icon = el('i', wait ? '' : 'ic', wait ? '' : '/*clock*/');
+    icon.setAttribute('aria-hidden', 'true');
+    line.append(icon, el('span', '', wait || ''));
+    return line;
+  }
+
+  // Dateitypen in fester Folge mit ihrer Farbe, Medien auch einzeln. Zuletzt steht, was
+  // belegt, aber nicht lesbar ist.
+  var TYPES = [['media', 't0', ['image', 'audio', 'video']], ['program', 't1'], ['archive', 't2'], ['source', 't3'],
+    ['document', 't4'], ['database', 't5'], ['other', 't6'], ['locked', 'free']];
+  function typesPart(f) {
+    var part = el('div', 'types'), groups = f.groups, sizes = [], files = 0;
+    if (f.state === 'skipped' || f.state === 'none') {
+      part.append(el('h3', '', t('types')), el('p', '', t('types.' + f.state)));
+      return part;
+    }
+    var table = part.appendChild(el('table')), head = table.createTHead().insertRow(), body = table.createTBody();
+    ['types', 'types.files', 'types.space'].forEach(function (key) { head.appendChild(el('th', '', t(key))).scope = 'col'; });
+    var cell = body.insertRow().insertCell(), cv = cell.appendChild(el('div', 'tube')).appendChild(el('canvas', 'plot'));
+    cell.colSpan = 3;
+    cv.setAttribute('aria-hidden', 'true');
+    // Bis zur ersten Zählung steht überall ein Strich, so bleibt die Karte danach gleich hoch.
+    function line(name, count, bytes, color) {
+      var row = body.insertRow(), title = row.appendChild(el('th'));
+      title.scope = 'row';
+      if (color) title.appendChild(el('i', 'led')).style.setProperty('--c', 'var(--' + color + ')');
+      title.append(name);
+      row.append(el('td', '', groups ? amount(count) : '—'), el('td', '', groups ? size(bytes) : '—'));
+      return row;
+    }
+    function total(keys, what) { return sum(keys.map(function (key) { return groups && groups[key] ? groups[key][what] : 0; })); }
+    TYPES.forEach(function (type) {
+      var keys = type[2] || [type[0]], locked = type[0] === 'locked', bytes = locked ? f.locked : total(keys, 'bytes');
+      line(t('types.' + type[0]), locked ? null : total(keys, 'files'), bytes, type[1]);
+      if (type[2]) keys.forEach(function (key) { line(t('types.' + key), total([key], 'files'), total([key], 'bytes')).className = 'part'; });
+      files += total(keys, 'files');
+      sizes.push(bytes);
+    });
+    line(t('total'), files, sum(sizes));
+    cv.sizes = sizes;
+    if (f.shared) part.append(el('p', '', t('types.shared')));
+    part.append(driveAge(groups ? '' : t('types.counting')));
+    return part;
+  }
+  // Auch die kleinste Gruppe bekommt eine Spalte, die größte gleicht das aus. Ohne
+  // Ergebnis bleibt die Röhre leer.
+  function drawTypes(cv) {
+    paint(cv, cv.sizes.join(), function (pen, w, h) {
+      pipe(pen, w, h, function (n) {
+        var all = sum(cv.sizes), list = [];
+        var cols = cv.sizes.map(function (v) { return v > 0 ? Math.max(1, Math.round(v / all * n)) : 0; });
+        cols[all ? cols.indexOf(Math.max.apply(null, cols)) : cols.length - 1] += n - sum(cols);
+        cols.forEach(function (count, k) { while (count-- > 0) list.push(C[TYPES[k][1]]); });
+        return list;
+      });
+    });
   }
   function drawDrives() {
     var box = $('drive-list'), note = $('drive-note'), empty = driveData && !driveData.length;
@@ -4473,11 +4592,16 @@ const scriptJS = `
       box.key = key;
       box.data = driveData;
       $('drive-hint').hidden = !driveData.some(function (d) { return d.logEntries > 0; });
+      $('types-hint').hidden = !driveData.some(function (d) { return d.types; });
+      $('types-hint').lastChild.hidden = !driveData.some(function (d) { return d.types && d.types.state === 'skipped'; });
     }
     driveData.forEach(function (d, i) {
-      var age = d.at ? ago(Date.now() + driveClock - d.at) : '—';
-      setText(box.children[i].lastChild.lastChild, t('drive.age', { age: age }));
+      box.children[i].querySelectorAll('.drive-age:not(.loading) span').forEach(function (node, types) {
+        var at = types ? d.types.at : d.at;
+        setText(node, t(types ? 'types.age' : 'drive.age', { age: at ? ago(Date.now() + driveClock - at) : '—' }));
+      });
     });
+    box.querySelectorAll('.types canvas').forEach(drawTypes);
   }
 
   // ---- Dienste

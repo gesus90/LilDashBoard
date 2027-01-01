@@ -187,3 +187,15 @@ Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
 - gofmt, go vet, Race-Test, Builds für amd64 und arm64, arm64-Tests unter QEMU und Headless-Chromium bei 320, 390 und 1440 px in Hell und Dunkel bestanden.
 - Lokal fehlt fwupdmgr. Katalogantworten, verzögerte Abfragen und HDD-Schutz mit Testdaten geprüft. Kein Deployment.
 - Abnahme und Deployment (Mokona): Diff, Schreibroute, gofmt, go vet, go test -race und Build geprüft; Dienst auf Port 6067, Cloudflare-Demo und Tag v1.6.1 ausgerollt. Penpot-Abgleich läuft getrennt.
+
+## 2027-01-01 – v1.6.2 Dateitypen und SATA-Werte hinter SAS-HBAs (Claude)
+
+- Jedes Laufwerk zeigt, wie viel Platz Medien (Bilder, Audio, Video), Programme/Binärdaten, Archive, Quelltext, Dokumente, Datenbanken und Sonstiges belegen, dazu "Nicht lesbar". Näherung nach Endung, Größe und Ausführungsrecht, ohne root und ohne Dateien zu öffnen. An den Browser gehen nur Summe und Anzahl je Gruppe.
+- Gezählt wird erst, wenn jemand die Laufwerke öffnet: im Hintergrund, ein Lauf gleichzeitig, höchstens einmal täglich, auch nach einem Neustart (Cache `~/.cache/lildashboard/filetypes.json`). Nice 10 statt 19, weil der Server unter Volllast sonst bis zu eine Sekunde auf den gebremsten Thread wartet.
+- Netzlaufwerke nie, auch nicht iSCSI, NVMe-oF und lokale Platten unterhalb einer Freigabe. HDDs und unbekannte Bauart nur mit `-filetypes all`, `off` schaltet ab. Bind-Mounts und Hardlinks zählen nicht doppelt. Btrfs-Subvolumes ohne eigenen Mount zählen zu "Nicht lesbar", es könnten Snapshots sein.
+- Behoben: SATA-Laufwerke ohne Betriebswerte, wenn sysfs und udev nur 16 Zeichen des Modells kennen (gemeldet von einem NAS mit SAS-HBA). Die Seriennummer muss genau passen, `ID_SCSI_SERIAL` geht vor. Ist das Modell gekürzt, genügt dessen Anfang, bei mehreren Treffern wird nichts zugeordnet. Der volle Modellname erscheint, wenn er aus dem Protokollnamen sicher hervorgeht. "SMART" bleibt bei SATA ohne den optionalen Timer "—", das Protokoll enthält kein Gesamturteil.
+- Acht Sprachen, Glyphen für Chinesisch und Japanisch ergänzt, Demo mit erfundenen Werten. Farben auch bei Rot-Grün-Schwäche unterscheidbar.
+- Gemessen: 638.000 Dateien in 1,7 s, 1,7 s CPU, rund 2 MiB mehr RAM, alles im Cache des Systems. Summen und Dateizahl stimmen mit `du`, `df` und `find` überein.
+- Geprüft: gofmt, go vet, go test -race, auch mit Go 1.22, Builds für amd64 und arm64, arm64-Tests unter QEMU. In einer VM mit echten Dateisystemen: Btrfs-Layouts samt openSUSE, Btrfs über SSD und HDD, Bind-Mounts, hängender NFS-Server, vertauschte Gerätenamen nach einem Neustart. Headless-Chrome in acht Sprachen von 320 bis 2560 px, übrige Ansichten bildgleich mit v1.6.1.
+- Offen: nicht gepusht, nicht deployt. Der SATA-Fix ist in der VM mit nachgebildeten Laufwerken geprüft, nicht auf dem NAS. Ein ganz kalter Lauf und eine echte HDD sind nicht gemessen. Firefox, Safari und echte Handys ungeprüft.
+- Abnahme und Deployment (Mokona): Diff, gofmt, go vet, go test -race, Build und Screenshots geprüft. Ausrollen von v1.6.2 (Dienst, Tag, Demo, NAS) im Anschluss, ersetzt den Punkt "nicht gepusht, nicht deployt" oben.

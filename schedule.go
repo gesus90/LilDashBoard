@@ -166,7 +166,10 @@ func loadSettings(path string) (firmwareSettings, error) {
 	return s, nil
 }
 
-func (s firmwareSettings) save(path string) error {
+func (s firmwareSettings) save(path string) error { return saveJSON(path, s) }
+
+// saveJSON ersetzt die Datei in einem Schritt, ein Abbruch lässt die alte stehen.
+func saveJSON(path string, v any) error {
 	if path == "" {
 		return errors.New("no home directory")
 	}
@@ -174,12 +177,12 @@ func (s firmwareSettings) save(path string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".settings-*")
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(s)
+	err = json.NewEncoder(f).Encode(v)
 	if err == nil {
 		err = f.Sync()
 	}
