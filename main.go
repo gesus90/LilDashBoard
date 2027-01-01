@@ -57,7 +57,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.8.1"
+var version = "1.8.2"
 
 // ---------------------------------------------------------------- Werte
 
@@ -1587,12 +1587,27 @@ func newHandler(c *collector, fw *firmwareService, types *typeCounter, terminal 
 	if chat != nil {
 		mode = chatLive
 		gate = &chat.gate
+		mux.HandleFunc("POST /api/chat/login", chat.handleLogin)
 		mux.Handle("GET /api/chat", chat)
 	}
 	if terminal != nil {
 		gate = terminal
+		mux.HandleFunc("GET /api/terminal/sessions", terminal.handleList)
+		mux.HandleFunc("POST /api/terminal/sessions", terminal.handleStart)
+		mux.HandleFunc("DELETE /api/terminal/sessions/", terminal.handleDelete)
 		mux.Handle("GET /api/terminal", terminal)
 		mux.Handle("GET /terminal.html", terminal.renderer())
+	}
+	var auth *authStore
+	if chat != nil && chat.auth != nil {
+		auth = chat.auth
+	} else if terminal != nil && terminal.auth != nil {
+		auth = terminal.auth
+	}
+	if gate != nil && auth != nil {
+		mux.HandleFunc("GET /api/session", auth.handleStatus(gate))
+		mux.HandleFunc("PUT /api/session/duration", auth.handleDuration(gate))
+		mux.HandleFunc("POST /api/logout", auth.handleLogout(gate))
 	}
 	if gate != nil {
 		privatePage, privateCSP = buildPage(false, terminal != nil, mode)
@@ -1705,10 +1720,19 @@ func run() error {
 	if *firmware != "lvfs" && *firmware != "off" {
 		return errors.New("-firmware must be lvfs or off")
 	}
+	var auth *authStore
+	if *enableChat || *enableTerminal {
+		var err error
+		auth, err = openAuth(home, *enableChat, *enableTerminal)
+		if err != nil {
+			return fmt.Errorf("session: %w", err)
+		}
+		defer auth.close()
+	}
 	var chat *chatServer
 	if *enableChat {
 		var err error
-		chat, err = newChat(*terminalHost, home, *router, *zai, *codex, *claude)
+		chat, err = newChat(*terminalHost, home, *router, *zai, *codex, *claude, auth)
 		if err != nil {
 			return fmt.Errorf("chat: %w", err)
 		}
@@ -1720,7 +1744,7 @@ func run() error {
 	var terminal *terminalServer
 	if *enableTerminal {
 		var err error
-		terminal, err = newTerminal(*sshPort, *hostKey, *terminalHost)
+		terminal, err = newTerminal(*sshPort, *hostKey, *terminalHost, auth)
 		if err != nil {
 			return fmt.Errorf("terminal: %w", err)
 		}
@@ -1728,6 +1752,9 @@ func run() error {
 		if *cert == "" {
 			log.Print("Warning: HTTP sends terminal input, including passwords, in clear text. Use HTTPS or Tailscale.")
 		}
+	}
+	if chat != nil && terminal != nil {
+		chat.migrateSSH = terminal.migrateOwner
 	}
 	var services []*service
 	if *file != "" {
@@ -2051,6 +2078,7 @@ z - - #### ...# .##. #... ####
 ≠ - ...# #### .##. #### #...
 ≤ ...# .##. #... .##. ...# - ####
 ≥ #... .##. ...# .##. #... - ####
+∞ - - - .##.##. #..#..# #..#..# .##.##.
 `
 
 // dotAccents enthält je Akzent die Form für gerade und für ungerade
@@ -5701,12 +5729,12 @@ const scriptJS = `
     buildFirmware();
     if ($('chat-panel')) {
       chat = buildChat();
-      addEventListener('pagehide', chat.leave);
+      addEventListener('pagehide', chat.hide || chat.leave);
     }
     if ($('terminal')) {
       VIEWS.push('terminal');
       terminal = buildTerminal();
-      addEventListener('pagehide', terminal.leave);
+      addEventListener('pagehide', terminal.hide || terminal.leave);
     }
     applyTheme();
     Object.keys(LANGS).forEach(function (code) {

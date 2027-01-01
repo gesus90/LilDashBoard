@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -152,7 +154,7 @@ func TestTerminalSSH(t *testing.T) {
 		if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if s, err := newTerminal(22, file, ""); err == nil {
+		if s, err := newTerminal(22, file, "", nil); err == nil {
 			s.close()
 			t.Fatal("accepted malformed public key")
 		}
@@ -163,12 +165,12 @@ func TestTerminalSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{"*.example", "host:80", "example/other", "host..example", "-host", "a@b", "host."} {
-		if s, err := newTerminal(22, file, bad); err == nil {
+		if s, err := newTerminal(22, file, bad, nil); err == nil {
 			s.close()
 			t.Errorf("accepted DNS name %q", bad)
 		}
 	}
-	s, err := newTerminal(2222, file, "dash.example.test")
+	s, err := newTerminal(2222, file, "dash.example.test", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,43 +209,84 @@ func TestTerminalLimits(t *testing.T) {
 	s := &terminalServer{}
 	now := time.Now()
 	ip := netip.MustParseAddr("127.0.0.1")
-	connect := func(client netip.Addr, allowed bool) *websocket.Conn {
+	admit := func(id string, client netip.Addr, allowed bool) {
 		t.Helper()
-		ws := &websocket.Conn{}
-		if s.admit(ws, client, now) != allowed {
-			t.Fatalf("admit %s, expected %t", client, allowed)
+		if s.admitSession(id, client, now) != allowed {
+			t.Fatalf("admit %s %s, expected %t", id, client, allowed)
 		}
-		return ws
 	}
-	a, b := connect(ip, true), connect(ip, true)
-	connect(ip, false)
-	c, d := connect(ip.Next(), true), connect(ip.Next(), true)
-	connect(ip.Next().Next(), false)
-	for _, ws := range []*websocket.Conn{a, b, c, d} {
-		s.release(ws)
+	admit("s1", ip, true)
+	admit("s2", ip, true)
+	admit("s3", ip, false)
+	admit("s4", ip.Next(), true)
+	admit("s5", ip.Next(), true)
+	admit("s6", ip.Next().Next(), false)
+	for _, id := range []string{"s1", "s2", "s4", "s5"} {
+		s.dropReservation(id)
 	}
-	for range 3 {
-		s.release(connect(ip, true))
+	for i := range 3 {
+		id := fmt.Sprintf("r%d", i)
+		admit(id, ip, true)
+		s.dropReservation(id)
 	}
-	connect(ip, false)
+	admit("over", ip, false)
 	for n := 0; n < 23; n++ {
 		ip = ip.Next()
-		s.release(connect(ip, true))
+		id := fmt.Sprintf("p%d", n)
+		admit(id, ip, true)
+		s.dropReservation(id)
 	}
-	connect(ip.Next(), false)
+	admit("total-over", ip.Next(), false)
 	now = now.Add(5 * time.Minute)
-	s.release(connect(ip, true))
+	admit("after-window", ip, true)
+	s.dropReservation("after-window")
 	s.close()
-	connect(ip, false)
+	admit("after-close", ip, false)
 }
 
-func dialTerminal(t *testing.T, s *terminalServer) *websocket.Conn {
+func startTerminalTest(t *testing.T, serverURL, user string, cols, rows uint16, cookie *http.Cookie) (terminalSessionInfo, *http.Cookie) {
 	t.Helper()
-	server := httptest.NewServer(s)
-	t.Cleanup(server.Close)
-	t.Cleanup(s.close)
-	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/api/terminal",
-		http.Header{"Origin": {server.URL}})
+	body := fmt.Sprintf(`{"user":%q,"cols":%d,"rows":%d}`, user, cols, rows)
+	req, err := http.NewRequest(http.MethodPost, serverURL+"/api/terminal/sessions", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", serverURL)
+	req.Header.Set("Content-Type", "application/json")
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("start terminal status %d", resp.StatusCode)
+	}
+	var info terminalSessionInfo
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		t.Fatal(err)
+	}
+	outCookie := cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == sessionCookieName {
+			outCookie = c
+		}
+	}
+	if outCookie == nil || !outCookie.HttpOnly || outCookie.SameSite != http.SameSiteStrictMode {
+		t.Fatal("missing HttpOnly SameSite=Strict cookie")
+	}
+	return info, outCookie
+}
+
+func dialTerminal(t *testing.T, serverURL string, cookie *http.Cookie) *websocket.Conn {
+	t.Helper()
+	hdr := http.Header{"Origin": {serverURL}}
+	if cookie != nil {
+		hdr.Set("Cookie", cookie.Name+"="+cookie.Value)
+	}
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(serverURL, "http")+"/api/terminal", hdr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,16 +300,22 @@ func readTerminal(t *testing.T, ws *websocket.Conn, end string) {
 	var got []byte
 	for !bytes.HasSuffix(got, []byte(end)) {
 		kind, data, err := ws.ReadMessage()
-		if err != nil || kind != websocket.BinaryMessage {
-			t.Fatalf("read: %v, type %d after %q", err, kind, got)
+		if err != nil {
+			t.Fatalf("read: %v after %q", err, got)
+		}
+		if kind == websocket.TextMessage && string(data) == `{"attached":true}` {
+			continue
+		}
+		if kind != websocket.BinaryMessage {
+			t.Fatalf("read: type %d %q after %q", kind, data, got)
 		}
 		got = append(got, data...)
 		if err := ws.WriteMessage(websocket.TextMessage, []byte("ack")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if string(got) != end {
-		t.Fatalf("got %q, want %q", got, end)
+	if !bytes.Contains(got, []byte(end)) {
+		t.Fatalf("got %q, want suffix %q", got, end)
 	}
 }
 
@@ -276,21 +325,37 @@ func TestTerminalProtocol(t *testing.T) {
 			t.Errorf("accepted username %q", name)
 		}
 	}
-	for _, hello := range []string{
+	auth, err := openAuth(t.TempDir(), false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer auth.close()
+	s := &terminalServer{auth: auth, command: func(string) *exec.Cmd {
+		t.Error("unexpected process launch")
+		return exec.Command("false")
+	}}
+	srv := httptest.NewServer(newHandler(&collector{}, &firmwareService{}, nil, s, nil))
+	defer srv.Close()
+	defer s.close()
+	for _, body := range []string{
 		`{"user":"-p","cols":80,"rows":24}`, `{"user":"a","cols":80,"rows":0}`,
 		`{"user":"a","cols":1001,"rows":24}`, `{"user":"a","cols":-1,"rows":24}`, "invalid",
 	} {
-		s := &terminalServer{command: func(string) *exec.Cmd {
-			t.Error("unexpected process launch")
-			return exec.Command("false")
-		}}
-		ws := dialTerminal(t, s)
-		if err := ws.WriteMessage(websocket.TextMessage, []byte(hello)); err != nil {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/terminal/sessions", strings.NewReader(body))
+		req.Header.Set("Origin", srv.URL)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := ws.ReadMessage(); !websocket.IsCloseError(err, websocket.ClosePolicyViolation) {
-			t.Errorf("expected policy violation: %v", err)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("body %q: status %d, want 400", body, resp.StatusCode)
 		}
+	}
+	// Unauthenticated WS dial is rejected before upgrade.
+	if _, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/api/terminal", http.Header{"Origin": {srv.URL}}); err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatal("accepted unauthenticated terminal websocket")
 	}
 }
 
@@ -298,10 +363,15 @@ func TestTerminalPTY(t *testing.T) {
 	if _, err := exec.LookPath("stty"); err != nil {
 		t.Skip("stty not installed")
 	}
-	for _, action := range []string{"disconnect", "shutdown", "idle", "bad-resize", "oversize"} {
+	for _, action := range []string{"detach-reattach", "end", "shutdown", "bad-resize", "oversize"} {
 		t.Run(action, func(t *testing.T) {
+			auth, err := openAuth(t.TempDir(), false, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer auth.close()
 			var child *exec.Cmd
-			s := &terminalServer{idle: time.Minute, command: func(user string) *exec.Cmd {
+			s := &terminalServer{auth: auth, command: func(user string) *exec.Cmd {
 				if user != "user-1" {
 					t.Errorf("unexpected username %q", user)
 				}
@@ -309,50 +379,90 @@ func TestTerminalPTY(t *testing.T) {
 				child = exec.Command("sh", "-c", "stty raw -echo && stty size && read line && stty size && exec cat")
 				return child
 			}}
-			if action == "idle" {
-				s.idle = 350 * time.Millisecond
-			}
-			ws := dialTerminal(t, s)
-			send := func(kind int, msg string) {
+			srv := httptest.NewServer(newHandler(&collector{}, &firmwareService{}, nil, s, nil))
+			defer srv.Close()
+			defer s.close()
+			info, cookie := startTerminalTest(t, srv.URL, "user-1", 80, 24, nil)
+			ws := dialTerminal(t, srv.URL, cookie)
+			send := func(conn *websocket.Conn, kind int, msg string) {
 				t.Helper()
-				if err := ws.WriteMessage(kind, []byte(msg)); err != nil {
+				if err := conn.WriteMessage(kind, []byte(msg)); err != nil {
 					t.Fatal(err)
 				}
 			}
-			send(websocket.TextMessage, `{"user":"user-1","cols":80,"rows":24}`)
+			send(ws, websocket.TextMessage, fmt.Sprintf(`{"attach":%q,"cols":80,"rows":24}`, info.ID))
 			readTerminal(t, ws, "24 80\n")
-			send(websocket.TextMessage, `{"cols":126,"rows":35}`)
-			send(websocket.BinaryMessage, "\n")
+			send(ws, websocket.TextMessage, `{"cols":126,"rows":35}`)
+			send(ws, websocket.BinaryMessage, "\n")
 			readTerminal(t, ws, "35 126\n")
 			const sample = "\x03\x1b[31mü猫\x1b[0m\x00\xff"
-			send(websocket.BinaryMessage, sample)
+			send(ws, websocket.BinaryMessage, sample)
 			readTerminal(t, ws, sample)
 			switch action {
-			case "disconnect":
+			case "detach-reattach":
+				// Closing WS must NOT kill SSH; reattaching replays the buffer!
 				ws.Close()
+				time.Sleep(50 * time.Millisecond)
+				s.mu.Lock()
+				alive := len(s.sessions)
+				s.mu.Unlock()
+				if alive != 1 || (child != nil && child.ProcessState != nil) {
+					t.Fatal("SSH session died on websocket disconnect")
+				}
+				ws2 := dialTerminal(t, srv.URL, cookie)
+				send(ws2, websocket.TextMessage, fmt.Sprintf(`{"attach":%q,"cols":100,"rows":30}`, info.ID))
+				readTerminal(t, ws2, sample)
+				send(ws2, websocket.BinaryMessage, "BACK")
+				readTerminal(t, ws2, "BACK")
+				// End session explicitly via DELETE.
+				req, _ := http.NewRequest(http.MethodDelete, srv.URL+"/api/terminal/sessions/"+info.ID, strings.NewReader("{}"))
+				req.Header.Set("Origin", srv.URL)
+				req.Header.Set("Content-Type", "application/json")
+				req.AddCookie(cookie)
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusNoContent {
+					t.Fatalf("delete status %d", resp.StatusCode)
+				}
+			case "end":
+				req, _ := http.NewRequest(http.MethodDelete, srv.URL+"/api/terminal/sessions/"+info.ID, strings.NewReader("{}"))
+				req.Header.Set("Origin", srv.URL)
+				req.Header.Set("Content-Type", "application/json")
+				req.AddCookie(cookie)
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusNoContent {
+					t.Fatalf("delete status %d", resp.StatusCode)
+				}
 			case "shutdown":
 				s.close()
 				if _, _, err := ws.ReadMessage(); err == nil {
 					t.Error("open socket after shutdown")
 				}
 			default:
-				code := 4001
-				switch action {
-				case "bad-resize":
-					send(websocket.TextMessage, `{"cols":190,"rows":900}`)
-					code = websocket.ClosePolicyViolation
-				case "oversize":
-					send(websocket.BinaryMessage, strings.Repeat("x", (32<<10)+1))
+				code := websocket.ClosePolicyViolation
+				if action == "bad-resize" {
+					send(ws, websocket.TextMessage, `{"cols":190,"rows":900}`)
+				} else {
+					send(ws, websocket.BinaryMessage, strings.Repeat("x", (32<<10)+1))
 					code = websocket.CloseMessageTooBig
 				}
 				if _, _, err := ws.ReadMessage(); !websocket.IsCloseError(err, code) {
 					t.Errorf("expected close code %d, got %v", code, err)
 				}
+				// Protocol violation detaches only; explicit close cleans up.
+				s.close()
 			}
 			deadline := time.Now().Add(2 * time.Second)
 			for {
 				s.mu.Lock()
-				active := len(s.active)
+				active := len(s.sessions)
 				s.mu.Unlock()
 				if active == 0 {
 					break
@@ -377,10 +487,13 @@ func TestTerminalDemoCommands(t *testing.T) {
 		t.Skip("Node.js not installed")
 	}
 	cmd := exec.Command(node, "-")
-	cmd.Stdin = strings.NewReader(terminalDemo + `
+	cmd.Stdin = strings.NewReader(`
 const assert = require('assert');
 const paste = {}, t = key => key;
+const durationDialog = { open: false, close() {}, querySelector: () => ({}), addEventListener() {} };
+function setSessionInfo() {}
 const data = { mem: { used: 50 * 1024 ** 3 }, uptime: 86400, load: [1, 2, 3] };
+` + terminalDemo + `
 let output = '';
 const type = start({cols: 80, write: s => output += s, onResize() {}, focus() {}});
 function run(keys, expected) {

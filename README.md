@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.8.1](https://img.shields.io/badge/Version-v1.8.1-178260?style=flat)
+![Version: v1.8.2](https://img.shields.io/badge/Version-v1.8.2-178260?style=flat)
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Go dependencies: 3](https://img.shields.io/badge/Go_dependencies-3-2ed573?style=flat)
@@ -68,13 +68,13 @@ The terminal is off by default. Start with `-terminal` on a trusted private netw
 
 Connect directly to the listening IP or use `localhost` on the server. Only loopback, private addresses and the [shared address range used by Tailscale](https://tailscale.com/docs/concepts/tailscale-ip-addresses) qualify. SSH sees a local connection, so check your loopback login policy. The limit is two sessions per address and four in total. Each start permits one password attempt. Five starts per address and 30 total are allowed in five minutes, including successful logins.
 
-Use Ctrl+Shift+C/V or the clipboard buttons. The buttons may need HTTPS and browser permission. On touchscreens, tap Ctrl before a letter. Leaving the view, closing the tab or 15 minutes without input ends the session.
+Use Ctrl+Shift+C/V or the clipboard buttons. The buttons may need HTTPS and browser permission. On touchscreens, tap Ctrl before a letter. Reloading, switching views, closing the browser or dropping the connection keeps the SSH session running server-side with a bounded output buffer (512 KiB in RAM), and the logged-in browser reconnects automatically. Active and detached sessions stay visible and can be ended individually; logout ends all of them. They share LilChat's configurable sliding session duration (default 5 days, 1–365 days or `0` for unlimited). A service restart ends SSH sessions, so you have to enter your password again.
 
 ## LilChat
 
 LilChat appears in the navigation even when disabled. To enable it, install [OpenCode](https://opencode.ai/), [Codex](https://developers.openai.com/codex/cli/) or [Claude Code](https://code.claude.com/docs/) on the server and start `./lildashboard -chat` in the directory you want to work in. One of them is enough. The model picker says why a provider is missing. Use HTTPS or Tailscale. The terminal's direct network, host, origin and login attempt restrictions apply. As the dashboard user, read the single-use code locally or over SSH with `cat ~/.local/share/lildashboard/chat/login` and enter it in LilChat.
 
-**The agents run with the dashboard user's permissions.** Only approve commands and file access you trust. YOLO is off by default and applies to one message. It answers the same approval requests automatically and never turns them off in the CLI. The selected provider receives your prompt and may receive file contents and tool output. One chat connection is allowed at a time. Leaving the view or 15 minutes without input ends the connection, stops everything the agents started and renews the code.
+**The agents run with the dashboard user's permissions.** Only approve commands and file access you trust. YOLO is off by default and applies to one message. It answers the same approval requests automatically and never turns them off in the CLI. The selected provider receives your prompt and may receive file contents and tool output. One chat connection is allowed at a time. After signing in with the single-use code, a random token stored server-side only as a SHA-256 hash (`~/.local/share/lildashboard/auth/sessions.json`, mode `0600`) keeps your login in an `HttpOnly`, `SameSite=Strict` cookie (`Secure` over HTTPS). It survives reloads, view switches, browser restarts and service restarts until you disconnect/log out or it expires. The sliding duration is configurable while signed in (default 5 days, 1–365 days or `0` for unlimited); shortening applies immediately. Closing a tab stops running agent processes while keeping the login valid. Disconnecting revokes the token server-side, ends linked SSH sessions and renews the one-time code.
 
 Choose a model below the message box. Models and effort levels come from the CLIs. The provider and model appear above the session list, or in the chat header on smaller screens. Opening a session restores its saved selection. A session stays with its agent, so picking a model of another agent starts a new chat. If the saved model is missing or unavailable, choose a model before sending.
 

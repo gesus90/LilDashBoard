@@ -91,12 +91,12 @@ func TestChatGate(t *testing.T) {
 
 func TestChatLogin(t *testing.T) {
 	dir := t.TempDir()
-	s, err := newChat("", dir, "off", "off", "off", "off")
+	s, err := newChat("", dir, "off", "off", "off", "off", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.close()
-	if second, err := newChat("", dir, "off", "off", "off", "off"); err == nil {
+	if second, err := newChat("", dir, "off", "off", "off", "off", nil); err == nil {
 		second.close()
 		t.Fatal("second server overwrote login")
 	}
@@ -201,11 +201,11 @@ func TestChatSocket(t *testing.T) {
 	}
 	t.Setenv("PATH", home)
 	t.Setenv("OPENCODE_CONFIG", "not inherited")
-	s, err := newChat("", home, filepath.Join(home, "router"), filepath.Join(home, "zai"), "off", "off")
+	s, err := newChat("", home, filepath.Join(home, "router"), filepath.Join(home, "zai"), "off", "off", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(s)
+	server := httptest.NewServer(newHandler(&collector{}, &firmwareService{}, nil, nil, s))
 	defer server.Close()
 	defer s.close()
 	var logs bytes.Buffer
@@ -214,25 +214,55 @@ func TestChatSocket(t *testing.T) {
 	defer log.SetOutput(old)
 	file := filepath.Join(s.dir.Name(), "login")
 	code := readString(file)
-	dial := func(login string) *websocket.Conn {
+	pidFile := filepath.Join(home, "pid")
+	// Unauthenticated WebSocket dial must be rejected before starting any child process.
+	if _, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/api/chat", http.Header{"Origin": {server.URL}}); err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized || readString(pidFile) != "" {
+		t.Fatal("child started before authentication")
+	}
+	postLogin := func(c string) (*http.Response, *http.Cookie) {
 		t.Helper()
-		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/api/chat", http.Header{"Origin": {server.URL}})
+		req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/chat/login", strings.NewReader(fmt.Sprintf(`{"code":%q}`, c)))
+		req.Header.Set("Origin", server.URL)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ck *http.Cookie
+		for _, item := range resp.Cookies() {
+			if item.Name == sessionCookieName {
+				ck = item
+			}
+		}
+		return resp, ck
+	}
+	badResp, badCookie := postLogin(`{"action":"send","text":"hello"}`)
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusUnauthorized || badCookie != nil || readString(pidFile) != "" {
+		t.Fatal("accepted invalid login code")
+	}
+	okResp, cookie := postLogin(code)
+	okResp.Body.Close()
+	if okResp.StatusCode != http.StatusOK || cookie == nil || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
+		t.Fatal("expected HttpOnly SameSite=Strict session cookie")
+	}
+	// One-time code cannot be reused.
+	reuseResp, _ := postLogin(code)
+	reuseResp.Body.Close()
+	if reuseResp.StatusCode != http.StatusUnauthorized {
+		t.Fatal("one-time code was reused")
+	}
+	dial := func(ck *http.Cookie) *websocket.Conn {
+		t.Helper()
+		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/api/chat", http.Header{"Origin": {server.URL}, "Cookie": {ck.Name + "=" + ck.Value}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { ws.Close() })
 		ws.SetReadDeadline(time.Now().Add(10 * time.Second))
-		if err = ws.WriteMessage(websocket.TextMessage, []byte(login)); err != nil {
-			t.Fatal(err)
-		}
 		return ws
 	}
-	pidFile := filepath.Join(home, "pid")
-	bad := dial(`{"action":"send","text":"hello"}`)
-	if _, _, err = bad.ReadMessage(); !websocket.IsCloseError(err, 1008) || readString(pidFile) != "" {
-		t.Fatal("child started before authentication")
-	}
-	ws := dial(code)
+	ws := dial(cookie)
 	var frames bytes.Buffer
 	read := func(kind string) string {
 		t.Helper()
@@ -251,6 +281,7 @@ func TestChatSocket(t *testing.T) {
 		t.Fatal("provider filter")
 	}
 	read("sessions")
+	read("session")
 	if readString(file) != "" {
 		t.Fatal("code still available")
 	}
@@ -292,7 +323,7 @@ func TestChatSocket(t *testing.T) {
 	if err != nil || pid <= 0 || syscall.Kill(pid, 0) != syscall.ESRCH || readString(file) == "" || readString(file) == code {
 		t.Fatal("child not reaped or code not rotated")
 	}
-	for _, secret := range []string{testRouter, testZai, code, "router-dummy-", "secret-128", "PRIVATE"} {
+	for _, secret := range []string{testRouter, testZai, code, cookie.Value, "router-dummy-", "secret-128", "PRIVATE"} {
 		if strings.Contains(frames.String()+logs.String(), secret) {
 			t.Fatal("secret in browser data or logs")
 		}

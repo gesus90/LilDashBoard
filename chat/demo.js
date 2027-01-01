@@ -1,6 +1,15 @@
     // Nur Speicher im Browser. Eigene Beispieldaten, keine Live-Modelle.
     var records = new Map(), serial = 0, timer;
-    function disconnect() {}
+    function remember() {}
+    function hide() {}
+    function checkSession() {}
+    function logout() {}
+    function saveDuration(days) {
+      var info = { authenticated: true, chat: true, hasChat: true, hasTerminal: true, days: days,
+        expiresAt: days ? Date.now() + days * 86400000 : 0, canEditDuration: true };
+      setSessionInfo(info);
+      return Promise.resolve({ ok: true, demo: true, info: info });
+    }
     function sample(title, selection, age) {
       var s = { id: String(++serial), title: title, metadata: { pinned: false },
         time: { updated: Date.now() - age }, model: selection, history: [] };
@@ -63,6 +72,8 @@
         return { id: 'demo-' + size + '-' + (index + 1), name: 'Demo', variants: ['low', 'medium', 'high'] };
       }) };
     });
+    setSessionInfo({ authenticated: true, chat: true, hasChat: true, hasTerminal: true, days: 5,
+      expiresAt: Date.now() + 5 * 86400000, canEditDuration: true });
     receive('ready', { providers: samples, folder: '~/Repo/LilDashBoard' });
     var first = sample(label('example'), { id: 'demo-mini-1', providerID: 'opencode' }, 0);
     first.history = [entry('user', label('example')), entry('assistant', label('check'))];

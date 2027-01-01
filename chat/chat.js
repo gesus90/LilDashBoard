@@ -1,9 +1,10 @@
   function buildChat() {
     var panel = $('chat-panel'), feed = $('chat-feed'), messages = $('chat-messages'), asks = $('chat-asks');
-    var input = $('chat-text'), manager = $('chat-manager'), picker = $('chat-picker'), info = $('chat-right');
+    var input = $('chat-text'), manager = $('chat-manager'), picker = $('chat-picker'), info = $('chat-right'), sessionDialog = $('chat-session-dialog');
     var headers = panel.querySelectorAll('.chat-provider');
     var providers = [], provider, model, level = '', yolo = false, sessions = [], current = '', archive = false;
     var parts = new Map(), busy = false, sending = false, locale, usageStamp, host;
+    var sessionState = { days: 5, expiresAt: 0, hasTerminal: false };
     var names = { opencode: 'OpenCode Zen', 'zai-coding-plan': 'Z.AI', openrouter: 'OpenRouter', codex: 'OpenAI Codex', claude: 'Anthropic Claude' };
     var logos = { 'zai-coding-plan': 'zai', openrouter: 'openrouter', codex: 'codex', claude: 'claude' };
     function label(key) { return t('chat.' + key); }
@@ -248,7 +249,63 @@
     $('chat-active').onclick = function () { archive = false; manage(); };
     $('chat-info').onclick = function () { info.classList.toggle('open'); };
     info.querySelector('button').onclick = function () { info.classList.remove('open'); };
-    [manager, picker].forEach(function (dialog) {
+    function formatDuration(days) {
+      return days === 0 ? '∞' : t('chat.dayShort', { n: days });
+    }
+    function renderSessionInfo() {
+      var days = typeof sessionState.days === 'number' ? sessionState.days : 5;
+      var text = formatDuration(days);
+      setText($('chat-session'), text);
+      $('chat-session').title = label('duration') + ' · ' + (days === 0 ? label('unlimited') : text);
+      var card = $('chat-session-card');
+      card.replaceChildren(el('b', '', days === 0 ? label('unlimited') : text));
+      if (days > 0 && sessionState.expiresAt) {
+        card.append(el('small', '', t('chat.expires', { time: new Date(sessionState.expiresAt).toLocaleString(LOCALE) })));
+      }
+      $('chat-restart-note').hidden = !sessionState.hasTerminal;
+      var exp = $('chat-session-expiry');
+      exp.textContent = days === 0 ? label('unlimited') : sessionState.expiresAt ? t('chat.expires', { time: new Date(sessionState.expiresAt).toLocaleString(LOCALE) }) : '';
+      $('chat-presets').querySelectorAll('button').forEach(function (b) {
+        var d = Number(b.dataset.days);
+        setText(b, d === 0 ? '0 (∞)' : t('chat.dayShort', { n: d }));
+        b.classList.toggle('chat-on', d === days);
+      });
+    }
+    function setSessionInfo(d) {
+      if (!d || typeof d.days !== 'number') {
+        if (d && typeof d.hasTerminal === 'boolean') sessionState.hasTerminal = d.hasTerminal;
+        return;
+      }
+      sessionState = { days: d.days, expiresAt: d.expiresAt || 0, hasTerminal: !!d.hasTerminal };
+      renderSessionInfo();
+    }
+    function openSessionDialog() {
+      $('chat-days').value = String(typeof sessionState.days === 'number' ? sessionState.days : 5);
+      $('chat-session-note').textContent = '';
+      renderSessionInfo();
+      sessionDialog.showModal();
+      $('chat-days').focus();
+    }
+    [0, 1, 5, 30, 365].forEach(function (d) {
+      var b = button(d === 0 ? '0 (∞)' : t('chat.dayShort', { n: d }), function () {
+        $('chat-days').value = String(d);
+        $('chat-days-form').requestSubmit();
+      });
+      b.dataset.days = String(d);
+      $('chat-presets').append(b);
+    });
+    $('chat-session').onclick = $('chat-session-card').onclick = openSessionDialog;
+    $('chat-days-form').onsubmit = async function (e) {
+      e.preventDefault();
+      var raw = $('chat-days').value.trim(), out = $('chat-session-note');
+      if (!/^(0|[1-9][0-9]{0,2})$/.test(raw) || Number(raw) > 365) {
+        out.textContent = label('durationInvalid');
+        return;
+      }
+      var res = await saveDuration(Number(raw));
+      out.textContent = res.ok ? (res.demo ? t('fw.demo') : label('durationSaved')) : (res.expired ? '' : label('error'));
+    };
+    [manager, picker, sessionDialog].forEach(function (dialog) {
       dialog.querySelector('.chat-x').onclick = function () { dialog.close(); };
       dialog.addEventListener('click', function (e) {
         var r = dialog.getBoundingClientRect();
@@ -383,14 +440,17 @@
           draw();
           controls();
           break;
+        case 'session':
+          setSessionInfo(d);
+          break;
         case 'sessions':
           sessions = d.sort(function (a, b) { return b.metadata.pinned - a.metadata.pinned || b.time.updated - a.time.updated; });
-          if (current && !selected()) clearChat();
+          if (current && !selected()) { clearChat(); remember(''); }
           recent();
           if (manager.open) manage();
           controls();
           break;
-        case 'history': history(d); bottom = true; break;
+        case 'history': remember(d.id); history(d); bottom = true; break;
         case 'sessionModel':
           var session = selected();
           if (session && session.id === d.id) {
@@ -400,6 +460,7 @@
           break;
         case 'started':
           current = d;
+          remember(d);
           sending = false;
           busy = true;
           liveReply = null;
@@ -490,7 +551,10 @@
     }
     function draw() {
       if (panel.hidden) {
-        if (!demo) $('chat-code').placeholder = label('code');
+        if (!demo) {
+          $('chat-code').placeholder = label('code');
+          checkSession(false);
+        }
         return;
       }
       var nextHost = data && data.host || '—';
@@ -501,6 +565,7 @@
         setText($('chat-host'), host);
         $('chat-q').placeholder = label('model') + ' …';
         $('chat-filter').placeholder = t('search') + ' …';
+        renderSessionInfo();
         recent();
         controls();
         if (picker.open) models();
@@ -511,12 +576,12 @@
     function leave() {
       picker.close();
       manager.close();
+      sessionDialog.close();
       info.classList.remove('open');
-      disconnect();
     }
     $('chat-terminal').hidden = !$('terminal');
     $('chat-close').hidden = !!demo;
-    $('chat-close').onclick = leave;
+    $('chat-close').onclick = logout;
     /*ADAPTER*/
-    return { draw: draw, leave: leave };
+    return { draw: draw, leave: leave, hide: hide };
   }

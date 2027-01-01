@@ -39,12 +39,40 @@ const terminalNav = `<a href="#terminal" data-t-tip="terminal"><i class="ic" ari
 
 func terminalHTML(demo bool) string {
 	login, screen := terminalLogin, `<iframe id="term-screen" title="SSH"></iframe>`
-	disconnect := `<button type="button" id="term-close" data-t="term.close"></button>`
+	actions := `<button type="button" id="term-sessions-btn" aria-haspopup="dialog"></button>` +
+		`<button type="button" id="term-duration-btn" aria-haspopup="dialog" data-t-label="chat.duration"></button>` +
+		`<button type="button" id="term-end" data-t="term.end"></button>` +
+		`<button type="button" id="term-logout" data-t="term.logout"></button>`
+	dialogs := `<dialog id="term-sessions-dialog" class="term-dialog" data-t-label="chat.sessions">` +
+		`<div class="term-dialog-head"><b data-t="chat.sessions"></b><button type="button" class="term-x" data-t-label="chat.close">×</button></div>` +
+		`<div id="term-dialog-list"></div>` +
+		`<div class="term-dialog-actions"><button type="button" id="term-new" data-t="term.new"></button></div>` +
+		`</dialog>` +
+		`<dialog id="term-duration-dialog" class="term-dialog" data-t-label="chat.duration">` +
+		`<div class="term-dialog-head"><b data-t="chat.duration"></b><button type="button" class="term-x" data-t-label="chat.close">×</button></div>` +
+		`<p data-t="chat.durationHint"></p>` +
+		`<form id="term-days-form" autocomplete="off"><div class="term-days-row">` +
+		`<input id="term-days" type="number" min="0" max="365" step="1" inputmode="numeric" required data-t-label="chat.duration">` +
+		`<span data-t="chat.days"></span><button type="submit" id="term-days-save" data-t="fw.save"></button></div>` +
+		`<div class="term-presets" id="term-presets"></div></form>` +
+		`<small id="term-duration-expiry"></small>` +
+		`<p id="term-duration-note" role="status"></p>` +
+		`<small data-t="term.restart"></small></dialog>`
 	if demo {
-		disconnect = ""
+		actions = `<button type="button" id="term-duration-btn" aria-haspopup="dialog" data-t-label="chat.duration"></button>`
+		dialogs = `<dialog id="term-duration-dialog" class="term-dialog" data-t-label="chat.duration">` +
+			`<div class="term-dialog-head"><b data-t="chat.duration"></b><button type="button" class="term-x" data-t-label="chat.close">×</button></div>` +
+			`<p data-t="chat.durationHint"></p>` +
+			`<form id="term-days-form" autocomplete="off"><div class="term-days-row">` +
+			`<input id="term-days" type="number" min="0" max="365" step="1" inputmode="numeric" required data-t-label="chat.duration">` +
+			`<span data-t="chat.days"></span><button type="submit" id="term-days-save" data-t="fw.save"></button></div>` +
+			`<div class="term-presets" id="term-presets"></div></form>` +
+			`<small id="term-duration-expiry"></small>` +
+			`<p id="term-duration-note" role="status"></p>` +
+			`<small data-t="term.restart"></small></dialog>`
 		login, screen = "", `<div id="term-screen"></div>`
 	}
-	return `<div id="terminal" hidden>` + login + strings.NewReplacer("/*SCREEN*/", screen, "/*DISCONNECT*/", disconnect, "/*KEYS*/", terminalKeys).Replace(terminalSession) + "</div>\n"
+	return `<div id="terminal" hidden>` + login + strings.NewReplacer("/*SCREEN*/", screen, "/*DISCONNECT*/", actions, "/*KEYS*/", terminalKeys).Replace(terminalSession) + dialogs + "</div>\n"
 }
 
 func terminalScript(demo bool) string {

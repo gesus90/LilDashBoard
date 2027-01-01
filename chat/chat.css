@@ -88,12 +88,20 @@ main[data-view=chat]{height:calc(100dvh - 56px);min-height:500px}
 #chat-send,#chat-stop{margin-left:auto}
 #chat-right>small{margin-top:10px}
 #chat-machine{display:flex;align-items:center;gap:10px;padding:8px}
+#chat #chat-session-card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;width:100%;border-radius:12px;padding:10px 14px;text-align:left;background:var(--panel);border:1px solid var(--line)}
+#chat #chat-session-card:hover{border-color:var(--accent)}
+.chat-days-form{display:grid;gap:10px}
+.chat-days-row,.chat-presets{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#chat #chat-days{max-width:110px;flex:0 0 110px;font-family:ui-monospace,monospace}
+#chat-session-note{color:var(--accent)}
+#chat-session-note:empty,#chat-session-expiry:empty{display:none}
 #chat-usage>div{margin-bottom:13px}
 #chat-usage p{display:flex;align-items:baseline;gap:6px;margin-bottom:4px}
 #chat-usage b{margin-left:auto}
 #chat-usage canvas{width:100%;display:block}
 #chat dialog{padding:14px;gap:10px 14px;color:var(--text);border-color:var(--accent);margin:auto;width:min(660px,96vw);max-width:96vw;height:min(600px,86dvh);max-height:92dvh;box-shadow:0 12px 40px #0006}
 #chat dialog:not([open]){display:none}
+#chat dialog.chat-small-dialog[open]{display:grid;height:fit-content;max-height:92dvh;overflow:auto;width:min(460px,96vw);padding:18px;gap:12px}
 #chat dialog::backdrop{background:#0002}
 #chat #chat-picker[open]{display:grid;grid-template-columns:180px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto}
 .chat-search,#chat-variants{grid-column:1/-1}

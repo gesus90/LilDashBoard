@@ -218,10 +218,10 @@ func newAgentTest(t *testing.T) *agentTest {
 	t.Setenv("PATH", a.home)
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("SOME_KEY", "SERVICE_SECRET")
-	if a.chat, err = newChat("", a.home, "off", "off", "codex", filepath.Join(a.home, ".claude/.credentials.json")); err != nil {
+	if a.chat, err = newChat("", a.home, "off", "off", "codex", filepath.Join(a.home, ".claude/.credentials.json"), nil); err != nil {
 		t.Fatal(err)
 	}
-	a.server = httptest.NewServer(a.chat)
+	a.server = httptest.NewServer(newHandler(&collector{}, &firmwareService{}, nil, nil, a.chat))
 	t.Cleanup(a.chat.close)
 	t.Cleanup(a.server.Close)
 	return a
@@ -244,13 +244,27 @@ func (a *agentTest) login() {
 	for deadline := time.Now().Add(10 * time.Second); readString(file) == "" && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
 	}
-	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(a.server.URL, "http")+"/api/chat", http.Header{"Origin": {a.server.URL}})
+	req, err := http.NewRequest(http.MethodPost, a.server.URL+"/api/chat/login", strings.NewReader(fmt.Sprintf(`{"code":%q}`, readString(file))))
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	req.Header.Set("Origin", a.server.URL)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(resp.Cookies()) == 0 {
+		a.t.Fatalf("login failed: %d", resp.StatusCode)
+	}
+	cookie := resp.Cookies()[0].Name + "=" + resp.Cookies()[0].Value
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(a.server.URL, "http")+"/api/chat", http.Header{"Origin": {a.server.URL}, "Cookie": {cookie}})
 	if err != nil {
 		a.t.Fatal(err)
 	}
 	a.t.Cleanup(func() { ws.Close() })
 	ws.SetReadDeadline(time.Now().Add(20 * time.Second))
-	ws.WriteMessage(websocket.TextMessage, []byte(readString(file)))
 	a.ws = ws
 }
 
@@ -299,7 +313,7 @@ func TestChatAgents(t *testing.T) {
 	if strings.Contains(ready, "hidden") || strings.Count(ready, "claude-test") != 1 {
 		t.Error("unexpected models")
 	}
-	a.read("sessions")
+	a.read("sessions", "session")
 	codex := chatCommand{Action: "send", Text: "test", Provider: "codex", Model: "gpt-test"}
 	claude := chatCommand{Action: "send", Text: "test", Provider: "claude", Model: "claude-test", Variant: "low"}
 
@@ -392,7 +406,7 @@ func TestChatAgents(t *testing.T) {
 	a.ws.Close()
 	a.gone("codex")
 	a.login()
-	a.read("ready", "sessions")
+	a.read("ready", "sessions", "session")
 	a.ws.Close()
 
 	log := readString(filepath.Join(a.home, "codex.log"))
@@ -426,7 +440,7 @@ func TestChatAgentsUnavailable(t *testing.T) {
 				t.Errorf("expected %s %s in %s", id, reason, ready)
 			}
 		}
-		a.read("sessions")
+		a.read("sessions", "session")
 		// Ein fehlender Agent beendet die Verbindung nicht.
 		time.Sleep(20 * time.Millisecond)
 		a.ws.WriteJSON(chatCommand{Action: "open", ID: testAlien})
@@ -449,7 +463,7 @@ func TestCodexUnsafeThread(t *testing.T) {
 	a := newAgentTest(t)
 	a.write("unsafe", "yes")
 	a.login()
-	a.read("ready", "sessions")
+	a.read("ready", "sessions", "session")
 	a.ws.WriteJSON(chatCommand{Action: "send", Text: "test", Provider: "codex", Model: "gpt-test"})
 	a.read("error")
 	if log := readString(filepath.Join(a.home, "codex.log")); !strings.Contains(log, "thread/start") || strings.Contains(log, "turn/start") {

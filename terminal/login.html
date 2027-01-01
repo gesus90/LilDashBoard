@@ -6,6 +6,14 @@
     <div><input id="term-user" type="text" required maxlength="64" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" dir="ltr">
     <button id="term-open" data-t="term.open"></button></div>
   </form>
+  <div id="term-meta" hidden>
+    <button type="button" id="term-login-duration" aria-haspopup="dialog" data-t-label="chat.duration"></button>
+    <button type="button" id="term-login-logout" data-t="term.logout"></button>
+  </div>
+  <div id="term-list-wrap" hidden>
+    <small data-t="term.saved"></small>
+    <div id="term-list"></div>
+  </div>
   <p id="term-message" role="status"></p>
   <p id="term-warning" hidden><i class="ic" aria-hidden="true">/*warning*/</i><span data-t="term.warning"></span></p>
   <p class="term-note" data-t="term.timeout"></p>

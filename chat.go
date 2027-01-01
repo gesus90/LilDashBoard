@@ -1,16 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -20,16 +23,54 @@ import (
 
 // OpenCode, Codex und Claude Code laufen mit den Rechten des Dienstkontos. Nur dieses Konto darf
 // sich anmelden. Der Einmalcode ist lokal (auch per SSH) lesbar und gehört
-// weder in die URL noch in Cookies. Während eines Chats gibt es keinen Code.
+// weder in die URL noch in Cookies. Nach gültigem Einmalcode hält ein gehashtes
+// Sitzungstoken (HttpOnly-Cookie) die Anmeldung aufrecht. Während eines Chats gibt es keinen Code.
 type chatServer struct {
-	gate    terminalServer
-	dir     *os.File
-	options chatOptions
+	gate       terminalServer
+	dir        *os.File
+	auth       *authStore
+	ownsAuth   bool
+	migrateSSH func(oldHash, newHash string)
+	options    chatOptions
+
 	mu      sync.Mutex
 	code    string
+	stopped bool
+	conn    *chatConn
+	wg      sync.WaitGroup
 }
 
-func newChat(host, home, router, zai, codex, claude string) (*chatServer, error) {
+type chatConn struct {
+	hash       string
+	ws         *websocket.Conn
+	cancel     context.CancelFunc
+	done       chan struct{}
+	durationCh chan struct{}
+
+	mu         sync.Mutex
+	closeCode  int
+	superseded bool
+}
+
+func (c *chatConn) stop(code int, superseded bool) {
+	c.mu.Lock()
+	if c.closeCode == 0 {
+		c.closeCode = code
+	}
+	if superseded {
+		c.superseded = true
+	}
+	c.mu.Unlock()
+	c.cancel()
+}
+
+func (c *chatConn) reason() (code int, superseded bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closeCode, c.superseded
+}
+
+func newChat(host, home, router, zai, codex, claude string, shared *authStore) (*chatServer, error) {
 	if err := validatePrivateHost(host); err != nil {
 		return nil, err
 	}
@@ -56,11 +97,25 @@ func newChat(host, home, router, zai, codex, claude string) (*chatServer, error)
 		dir.Close()
 		return nil, errors.New("chat directory already in use")
 	}
-	s := &chatServer{
-		gate:    terminalServer{host: host, idle: 15 * time.Minute},
-		dir:     dir,
-		options: chatOptions{cwd: cwd, home: home, root: path, router: router, zai: zai, codex: codex, claude: claude},
+	ownsAuth := false
+	auth := shared
+	if auth == nil {
+		auth, err = openAuth(home, true, false)
+		if err != nil {
+			dir.Close()
+			return nil, err
+		}
+		ownsAuth = true
 	}
+	s := &chatServer{
+		gate:     terminalServer{host: host},
+		dir:      dir,
+		auth:     auth,
+		ownsAuth: ownsAuth,
+		options:  chatOptions{cwd: cwd, home: home, root: path, router: router, zai: zai, codex: codex, claude: claude},
+	}
+	auth.addRevokeHook(s.revokeSessions)
+	auth.addDurationHook(s.notifyDuration)
 	if err := s.issue(); err != nil {
 		s.close()
 		return nil, err
@@ -69,22 +124,70 @@ func newChat(host, home, router, zai, codex, claude string) (*chatServer, error)
 }
 
 func (s *chatServer) close() {
+	s.mu.Lock()
+	s.stopped = true
+	conn := s.conn
+	if conn != nil {
+		conn.stop(websocket.CloseGoingAway, false)
+	}
+	s.mu.Unlock()
+	s.wg.Wait()
 	s.gate.close()
-	os.Remove(filepath.Join(s.dir.Name(), "login"))
-	s.dir.Close()
+	if s.dir != nil {
+		os.Remove(filepath.Join(s.dir.Name(), "login"))
+		s.dir.Close()
+	}
+	if s.ownsAuth && s.auth != nil {
+		s.auth.close()
+	}
+}
+
+func (s *chatServer) revokeSessions(hashes []string, code int) {
+	s.mu.Lock()
+	conn := s.conn
+	if conn != nil {
+		for _, h := range hashes {
+			if conn.hash == h {
+				conn.stop(code, false)
+				break
+			}
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *chatServer) notifyDuration(_ int) {
+	s.mu.Lock()
+	conn := s.conn
+	if conn != nil {
+		select {
+		case conn.durationCh <- struct{}{}:
+		default:
+		}
+	}
+	s.mu.Unlock()
 }
 
 func (s *chatServer) issue() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.stopped || s.conn != nil {
+		return nil
+	}
 	code := rand.Text()
 	f, err := os.CreateTemp(s.dir.Name(), ".login-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, err = f.WriteString(code + "\n")
-	if err = errors.Join(err, f.Close()); err != nil {
+	err = f.Chmod(0600)
+	if err == nil {
+		_, err = f.WriteString(code + "\n")
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return err
 	}
 	if err = os.Rename(f.Name(), filepath.Join(s.dir.Name(), "login")); err != nil {
@@ -92,6 +195,13 @@ func (s *chatServer) issue() error {
 	}
 	s.code = code
 	return nil
+}
+
+func (s *chatServer) clearCode() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	os.Remove(filepath.Join(s.dir.Name(), "login"))
+	s.code = ""
 }
 
 func (s *chatServer) login(code string) bool {
@@ -107,27 +217,184 @@ func (s *chatServer) login(code string) bool {
 	return true
 }
 
-func (s *chatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	ws := s.gate.upgrade(w, r, "/api/chat")
-	if ws == nil {
+func decodeLoginCode(body []byte) (string, bool) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
+		return "", false
+	}
+	seen := false
+	var code string
+	for dec.More() {
+		k, err := dec.Token()
+		key, ok := k.(string)
+		if err != nil || !ok || key != "code" || seen || dec.Decode(&code) != nil {
+			return "", false
+		}
+		seen = true
+	}
+	if end, err := dec.Token(); err != nil || end != json.Delim('}') || dec.Decode(new(any)) != io.EOF || !seen {
+		return "", false
+	}
+	code = strings.TrimSpace(code)
+	if code == "" || len(code) > 128 {
+		return "", false
+	}
+	return code, true
+}
+
+// handleLogin tauscht den lokalen Einmalcode einmalig gegen ein gehashtes
+// Sitzungstoken (HttpOnly, SameSite=Strict, Secure bei HTTPS).
+func (s *chatServer) handleLogin(w http.ResponseWriter, r *http.Request) {
+	ip, ok := s.gate.checkMutate(w, r, "/api/chat/login")
+	if !ok {
 		return
 	}
-	defer s.gate.release(ws)
-	defer ws.Close()
-	ws.SetReadLimit(256)
-	ws.SetReadDeadline(time.Now().Add(10 * time.Second))
-	kind, data, err := ws.ReadMessage()
-	if err != nil || kind != websocket.TextMessage || !s.login(string(data)) {
-		finishTerminal(ws, websocket.ClosePolicyViolation)
+	if s.auth == nil {
+		http.Error(w, "chat unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	defer func() {
+	body, ok := readStrictJSON(w, r, 256)
+	if !ok {
+		return
+	}
+	code, ok := decodeLoginCode(body)
+	if !ok {
+		http.Error(w, "invalid login code", http.StatusBadRequest)
+		return
+	}
+	if !s.gate.allowAttempt(ip, s.auth.now()) {
+		http.Error(w, "too many attempts", http.StatusTooManyRequests)
+		return
+	}
+	if !s.login(code) {
+		http.Error(w, "invalid code", http.StatusUnauthorized)
+		return
+	}
+	rec, days, oldHash, err := s.auth.issueChat(w, r)
+	if err != nil {
+		_ = s.issue()
+		http.Error(w, "could not create session", http.StatusInternalServerError)
+		return
+	}
+	if oldHash != "" {
+		if s.migrateSSH != nil {
+			s.migrateSSH(oldHash, rec.Hash)
+		}
+		s.mu.Lock()
+		if s.conn != nil && s.conn.hash == oldHash {
+			s.conn.stop(4004, true)
+		}
+		s.mu.Unlock()
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(s.auth.infoFor(rec, days))
+}
+
+func (s *chatServer) acquireConn(conn *chatConn) (ok bool, replaced bool) {
+	for range 2 {
+		s.mu.Lock()
+		if s.stopped {
+			s.mu.Unlock()
+			return false, false
+		}
+		old := s.conn
+		if old == nil {
+			s.conn = conn
+			s.wg.Add(1)
+			s.mu.Unlock()
+			return true, replaced
+		}
+		if old.hash != conn.hash {
+			s.mu.Unlock()
+			return false, false
+		}
+		// Gleiche Sitzung (z.B. Neuladen oder zweiter Tab): alte Verbindung
+		// sauber beenden, bevor die neue CLIs startet.
+		old.stop(4004, true)
+		replaced = true
+		s.mu.Unlock()
+		select {
+		case <-old.done:
+		case <-time.After(5 * time.Second):
+			return false, true
+		}
+	}
+	return false, replaced
+}
+
+func (s *chatServer) releaseConn(conn *chatConn) {
+	s.mu.Lock()
+	if s.conn == conn {
+		s.conn = nil
+	}
+	stopped := s.stopped
+	s.mu.Unlock()
+	_, superseded := conn.reason()
+	if !superseded && !stopped {
 		if s.issue() != nil {
 			log.Print("chat: could not renew login code")
 		}
-	}()
+	}
+	close(conn.done)
+	s.wg.Done()
+}
+
+func (s *chatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.gate.checkWS(w, r, "/api/chat"); !ok {
+		return
+	}
+	if s.auth == nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	token, rec, days, present, valid := s.auth.lookup(r)
+	if !valid || !rec.Chat {
+		if present && !valid {
+			clearSessionCookie(w, r)
+		}
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	hdr := http.Header{}
+	cookie := (&http.Cookie{
+		Name:     sessionCookieName,
+		Value:    token,
+		Path:     "/api",
+		MaxAge:   rec.cookieMaxAge(days, s.auth.now()),
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+		Secure:   r.TLS != nil,
+	}).String()
+	hdr.Add("Set-Cookie", cookie)
+	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second, CheckOrigin: sameOrigin}
+	ws, err := up.Upgrade(w, r, hdr)
+	if err != nil {
+		return
+	}
+	defer ws.Close()
+
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	conn := &chatConn{
+		hash:       rec.Hash,
+		ws:         ws,
+		cancel:     cancel,
+		done:       make(chan struct{}),
+		durationCh: make(chan struct{}, 1),
+	}
+	if ok, _ := s.acquireConn(conn); !ok {
+		finishTerminal(ws, websocket.CloseTryAgainLater)
+		return
+	}
+	defer s.releaseConn(conn)
+	s.clearCode()
+
+	rec, days, ok := s.auth.touch(conn.hash, s.auth.now())
+	if !ok || !rec.Chat {
+		finishTerminal(ws, 4001)
+		return
+	}
+
 	commands := make(chan chatCommand, 4)
 	ws.SetReadLimit(64 << 10)
 	alive := func(string) error { return ws.SetReadDeadline(time.Now().Add(time.Minute)) }
@@ -156,29 +423,85 @@ func (s *chatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		cancel()
 		chat.stop()
+		s.auth.flush()
 	}()
 	events, err := chat.start(ctx, updates)
-	if err != nil || chat.init() != nil {
+	if err != nil || chat.init() != nil || chat.send("session", s.auth.infoFor(rec, days)) != nil {
 		finishTerminal(ws, 4002)
 		return
 	}
-	timeout := time.NewTimer(s.gate.idle)
+	timeout := time.NewTimer(time.Hour)
+	timeout.Stop()
 	defer timeout.Stop()
+	var timeoutCh <-chan time.Time
+	resetTimer := func() (sessionRecord, int, bool) {
+		cur, curDays, valid := s.auth.get(conn.hash)
+		if !valid || !cur.Chat {
+			return sessionRecord{}, curDays, false
+		}
+		if !timeout.Stop() {
+			select {
+			case <-timeout.C:
+			default:
+			}
+		}
+		if curDays == 0 {
+			timeoutCh = nil
+			return cur, curDays, true
+		}
+		rem := time.UnixMilli(cur.expiresAt(curDays)).Sub(s.auth.now())
+		if rem <= 0 {
+			timeoutCh = nil
+			return sessionRecord{}, curDays, false
+		}
+		timeout.Reset(rem)
+		timeoutCh = timeout.C
+		return cur, curDays, true
+	}
+	if _, _, ok := resetTimer(); !ok {
+		finishTerminal(ws, 4001)
+		return
+	}
 	ping := time.NewTicker(25 * time.Second)
 	defer ping.Stop()
 	for {
 		select {
 		case <-ctx.Done():
+			if code, _ := conn.reason(); code != 0 {
+				finishTerminal(ws, code)
+			}
 			return
-		case <-timeout.C:
-			finishTerminal(ws, 4001)
-			return
+		case <-timeoutCh:
+			if s.auth.expireIfNeeded(conn.hash, s.auth.now()) {
+				finishTerminal(ws, 4001)
+				return
+			}
+			if _, _, ok := resetTimer(); !ok {
+				finishTerminal(ws, 4001)
+				return
+			}
+		case <-conn.durationCh:
+			cur, curDays, ok := resetTimer()
+			if !ok {
+				finishTerminal(ws, 4001)
+				return
+			}
+			if chat.send("session", s.auth.infoFor(cur, curDays)) != nil {
+				return
+			}
 		case <-ping.C:
 			if ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) != nil {
 				return
 			}
 		case cmd := <-commands:
-			timeout.Reset(s.gate.idle)
+			if _, _, ok := s.auth.touch(conn.hash, s.auth.now()); !ok {
+				finishTerminal(ws, 4001)
+				return
+			}
+			if _, _, ok := resetTimer(); !ok {
+				finishTerminal(ws, 4001)
+				return
+			}
 			if err := chat.command(cmd); err != nil {
 				why := "request"
 				if errors.Is(err, errForked) {
