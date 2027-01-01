@@ -261,7 +261,18 @@ const demoJS = `
     return { schedule: { mode: 'weekly', time: '09:00', weekdays: [3, 5] },
       server: stamp(now), last: stamp(last), next: stamp(next), catalog: stamp(last - 7 * HOUR) };
   }
-  window.lilDemo = { status: status, drives: drives, firmware: firmware, processes: function () {
+  function logEntries() {
+    var now = Date.now(), min = MINUTE;
+    return [
+      { time: new Date(now - 2 * min).toISOString(), event: 'settings.changed', scope: 'settings', outcome: 'ok', peer: '127.0.0.1', changes: { theme: 'light -> dark' } },
+      { time: new Date(now - 9 * min).toISOString(), event: 'terminal.start', scope: 'terminal', outcome: 'ok', peer: '127.0.0.1' },
+      { time: new Date(now - 18 * min).toISOString(), event: 'settings.changed', scope: 'settings', outcome: 'ok', peer: '127.0.0.1', changes: { sessionDays: '5 -> 30' } },
+      { time: new Date(now - 25 * min).toISOString(), event: 'chat.login', scope: 'chat', outcome: 'ok', peer: '127.0.0.1' },
+      { time: new Date(now - 26 * min).toISOString(), event: 'chat.login_failed', scope: 'chat', outcome: 'failed', peer: '127.0.0.1', reason: 'invalid_code' },
+      { time: new Date(now - 3 * HOUR).toISOString(), event: 'settings.changed', scope: 'firmware', outcome: 'ok', peer: '127.0.0.1', changes: { 'firmware.schedule': 'off -> weekly 3,5 09:00' } }
+    ];
+  }
+  window.lilDemo = { status: status, drives: drives, firmware: firmware, log: logEntries, processes: function () {
     var now = Date.now(), i = loop(Math.floor(now / 1000 / STEP));
     return processes(now, i, memory(tape.ram[i] / 100));
   } };

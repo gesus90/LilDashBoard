@@ -206,15 +206,16 @@ type ptySession struct {
 	pt        *os.File
 	done      chan struct{}
 
-	mu       sync.Mutex // Sperrreihenfolge: terminalServer.mu -> ptySession.mu -> terminalClient.mu
-	cols     uint16
-	rows     uint16
-	lastUsed time.Time
-	ring     ringBuffer
-	attached *terminalClient
-	exited   bool
-	exitCode int
-	killed   bool
+	mu         sync.Mutex // Sperrreihenfolge: terminalServer.mu -> ptySession.mu -> terminalClient.mu
+	cols       uint16
+	rows       uint16
+	lastUsed   time.Time
+	ring       ringBuffer
+	attached   *terminalClient
+	exited     bool
+	exitCode   int
+	killed     bool
+	killReason string
 }
 
 func (ps *ptySession) info() terminalSessionInfo {
@@ -240,9 +241,12 @@ func (ps *ptySession) touch(now time.Time, cols, rows uint16) {
 	ps.mu.Unlock()
 }
 
-func (ps *ptySession) kill(code int) {
+func (ps *ptySession) kill(code int, reason string) {
 	ps.mu.Lock()
 	ps.killed = true
+	if ps.killReason == "" {
+		ps.killReason = reason
+	}
 	c := ps.attached
 	ps.attached = nil
 	ps.mu.Unlock()
@@ -506,8 +510,15 @@ func (s *terminalServer) revokeSessions(hashes []string, code int) {
 		}
 	}
 	s.mu.Unlock()
+	reason := "shutdown"
+	switch code {
+	case 4001:
+		reason = "expired"
+	case 1000:
+		reason = "logout"
+	}
 	for _, ps := range victims {
-		ps.kill(code)
+		ps.kill(code, reason)
 	}
 }
 
@@ -523,7 +534,7 @@ func (s *terminalServer) close() {
 	}
 	s.mu.Unlock()
 	for _, ps := range victims {
-		ps.kill(websocket.CloseGoingAway)
+		ps.kill(websocket.CloseGoingAway, "shutdown")
 	}
 	s.wg.Wait()
 	if s.knownHosts != "" {
@@ -660,8 +671,10 @@ func (s *terminalServer) handleStart(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	peer := peerString(ip)
 	user, size, ok := decodeTerminalStart(body)
 	if !ok {
+		s.auth.audit.record(auditEvent{Event: "terminal.login_failed", Scope: "terminal", Outcome: "failed", Peer: peer, Reason: "invalid_request"})
 		http.Error(w, "invalid login request", http.StatusBadRequest)
 		return
 	}
@@ -672,12 +685,14 @@ func (s *terminalServer) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.now()
 	if !s.admitSession(id, ip, now) {
+		s.auth.audit.record(auditEvent{Event: "terminal.login_failed", Scope: "terminal", Outcome: "rate_limited", Peer: peer, Reason: "limit"})
 		http.Error(w, "too many sessions or login attempts", http.StatusTooManyRequests)
 		return
 	}
 	rec, _, created, err := s.auth.issueOrReuseTerminal(w, r)
 	if err != nil {
 		s.dropReservation(id)
+		s.auth.audit.record(auditEvent{Event: "terminal.login_failed", Scope: "terminal", Outcome: "failed", Peer: peer, Reason: "ssh_start"})
 		http.Error(w, "could not create session", http.StatusInternalServerError)
 		return
 	}
@@ -689,6 +704,7 @@ func (s *terminalServer) handleStart(w http.ResponseWriter, r *http.Request) {
 			s.auth.revokeIfNoChat(rec.Hash, 1000)
 			clearSessionCookie(w, r)
 		}
+		s.auth.audit.record(auditEvent{Event: "terminal.login_failed", Scope: "terminal", Outcome: "failed", Peer: peer, Reason: "ssh_start"})
 		http.Error(w, "could not start ssh", http.StatusInternalServerError)
 		return
 	}
@@ -710,7 +726,7 @@ func (s *terminalServer) handleStart(w http.ResponseWriter, r *http.Request) {
 	if s.stopped {
 		delete(s.sessions, id)
 		s.mu.Unlock()
-		ps.kill(websocket.CloseGoingAway)
+		ps.kill(websocket.CloseGoingAway, "shutdown")
 		_ = cmd.Wait()
 		if created {
 			s.auth.revokeIfNoChat(rec.Hash, 1000)
@@ -723,6 +739,7 @@ func (s *terminalServer) handleStart(w http.ResponseWriter, r *http.Request) {
 	s.wg.Add(1)
 	s.mu.Unlock()
 
+	s.auth.audit.record(auditEvent{Event: "terminal.start", Scope: "terminal", Outcome: "ok", Peer: peer})
 	go s.runPTY(ps)
 
 	w.Header().Set("Content-Type", "application/json")
@@ -760,7 +777,7 @@ func (s *terminalServer) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Unlock()
-	ps.kill(websocket.CloseNormalClosure)
+	ps.kill(websocket.CloseNormalClosure, "closed")
 	<-ps.done
 	if !rec.Chat && s.countByOwner(rec.Hash) == 0 {
 		s.auth.revokeIfNoChat(rec.Hash, websocket.CloseNormalClosure)
@@ -806,6 +823,7 @@ func (s *terminalServer) runPTY(ps *ptySession) {
 	c := ps.attached
 	ps.attached = nil
 	killed := ps.killed
+	killReason := ps.killReason
 	ps.mu.Unlock()
 
 	s.mu.Lock()
@@ -815,6 +833,16 @@ func (s *terminalServer) runPTY(ps *ptySession) {
 
 	if c != nil && !killed {
 		c.close(closeCode)
+	}
+	if !stopped && s.auth != nil && s.auth.audit != nil {
+		peer := peerString(ps.peerIP)
+		if exitCode == 255 && !killed {
+			s.auth.audit.record(auditEvent{Event: "terminal.login_failed", Scope: "terminal", Outcome: "failed", Peer: peer, Reason: "ssh_auth_or_conn"})
+		} else if killReason == "closed" {
+			s.auth.audit.record(auditEvent{Event: "terminal.logout", Scope: "terminal", Outcome: "ok", Peer: peer, Reason: "closed"})
+		} else if killReason == "" {
+			s.auth.audit.record(auditEvent{Event: "terminal.logout", Scope: "terminal", Outcome: "ok", Peer: peer, Reason: "ssh_exit"})
+		}
 	}
 	if !stopped && s.auth != nil && s.countByOwner(ps.ownerHash) == 0 {
 		s.auth.revokeIfNoChat(ps.ownerHash, closeCode)

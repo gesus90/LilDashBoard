@@ -144,32 +144,18 @@ func (s firmwareSettings) next() time.Time {
 }
 
 func loadSettings(path string) (firmwareSettings, error) {
-	var s firmwareSettings
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		s.Schedule.Mode = "off"
-		return s, nil
-	}
+	parsed, _, err := readSettingsFile(path)
 	if err != nil {
-		return s, err
+		return firmwareSettings{}, err
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 1<<20))
-	if err != nil || len(data) >= 1<<20 || json.Unmarshal(data, &s) != nil || !s.Schedule.valid() ||
-		(s.Schedule.Mode != "off" && s.Since.IsZero()) {
-		return firmwareSettings{}, errors.New("invalid settings")
-	}
-	switch s.Reason {
-	case "", "nonvme", "network", "signature", "failed":
-	case "missing", "unknown", "timeout", "protected":
-		s.Reason = "" // bis v1.6.4 mit fwupdmgr
-	default:
-		return firmwareSettings{}, errors.New("invalid result")
-	}
-	return s, nil
+	return parsed.fw, nil
 }
 
-func (s firmwareSettings) save(path string) error { return saveJSON(path, s) }
+func (s firmwareSettings) save(path string) error {
+	st := newSettingsStore("", nil)
+	st.path = path
+	return st.setFirmware(s)
+}
 
 // saveJSON ersetzt die Datei in einem Schritt, ein Abbruch lässt die alte stehen.
 func saveJSON(path string, v any) error {

@@ -57,7 +57,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.8.2"
+var version = "1.8.3"
 
 // ---------------------------------------------------------------- Werte
 
@@ -1524,6 +1524,10 @@ func cspHash(s string) string {
 // genau dieses CSS und JavaScript, nichts von außen. In der Demo steht beides in
 // der Datei, und statt des Servers liefert demoJS die Werte.
 func buildPage(demo, withTerminal bool, mode chatMode) (page []byte, csp string) {
+	return buildPageOpts(demo, withTerminal, mode, false, "disabled")
+}
+
+func buildPageOpts(demo, withTerminal bool, mode chatMode, settingsLive bool, logState string) (page []byte, csp string) {
 	dataURI := func(mime string, data []byte) string {
 		return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
 	}
@@ -1532,9 +1536,21 @@ func buildPage(demo, withTerminal bool, mode chatMode) (page []byte, csp string)
 		return dataURI("font/woff", dotFont(name, note, glyphs))
 	}
 	glyphs, icons := dotGlyphs()
+	settingsAPI, logAPI, sessionAPI := `''`, `''`, `''`
+	if !demo && settingsLive {
+		settingsAPI = `'api/settings'`
+	}
+	if !demo && logState == "live" {
+		logAPI = `'api/log'`
+		sessionAPI = `'api/session'`
+	}
+	if demo {
+		logState = "demo"
+	}
 	fill := strings.NewReplacer(append(append(icons, logoSVGs()...), "/*VERSION*/", html.EscapeString(version),
 		"/*FONT*/", font("LilDots", "", glyphs), "/*FONT-ZH*/", font("LilDotsZH", hanNote, hanGlyphs(hanZH)), "/*FONT-JA*/", font("LilDotsJA", hanNote, hanGlyphs(hanJA)),
 		"/*LANGS*/", langJS(), "/*NOSCRIPT*/", noscriptHTML(),
+		"/*SETTINGS-API*/", settingsAPI, "/*LOG-API*/", logAPI, "/*SESSION-API*/", sessionAPI, "/*LOG-STATE*/", `'`+logState+`'`,
 		"/*LOGO-LIGHT*/", svg(logoSVG(logoLight, 1)), "/*LOGO-DARK*/", svg(logoSVG(logoDark, 1)),
 		"/*ICON-LIGHT*/", svg(logoSVG(logoLight, faviconGrow)), "/*ICON-DARK*/", svg(logoSVG(logoDark, faviconGrow)))...)
 	base, css, js := pageHTML, styleCSS, scriptJS
@@ -1575,14 +1591,15 @@ func buildPage(demo, withTerminal bool, mode chatMode) (page []byte, csp string)
 }
 
 func newHandler(c *collector, fw *firmwareService, types *typeCounter, terminal *terminalServer, chat *chatServer) http.Handler {
+	return makeHandler(c, fw, types, terminal, chat, "")
+}
+
+func makeHandler(c *collector, fw *firmwareService, types *typeCounter, terminal *terminalServer, chat *chatServer, settingsHost string) http.Handler {
 	mode := chatDisabled
 	if chat != nil {
 		mode = chatBlocked
 	}
-	defaultPage, defaultCSP := buildPage(false, false, mode)
 	mux := http.NewServeMux()
-	var privatePage []byte
-	var privateCSP string
 	var gate *terminalServer
 	if chat != nil {
 		mode = chatLive
@@ -1609,15 +1626,41 @@ func newHandler(c *collector, fw *firmwareService, types *typeCounter, terminal 
 		mux.HandleFunc("PUT /api/session/duration", auth.handleDuration(gate))
 		mux.HandleFunc("POST /api/logout", auth.handleLogout(gate))
 	}
-	if gate != nil {
-		privatePage, privateCSP = buildPage(false, terminal != nil, mode)
+	var audit *auditLog
+	if auth != nil && auth.audit != nil {
+		audit = auth.audit
 	}
+	if gate != nil && auth != nil && audit != nil {
+		mux.HandleFunc("GET /api/log", audit.handleGet(gate, auth))
+	}
+	settingsGate := gate
+	if settingsGate == nil {
+		settingsGate = &terminalServer{host: settingsHost}
+	}
+	var settings *settingsStore
+	if fw != nil && fw.settings != nil {
+		settings = fw.settings
+		mux.HandleFunc("GET /api/settings", settings.handleGet(settingsGate))
+		mux.HandleFunc("PUT /api/settings", settings.handlePut(settingsGate))
+	}
+	defaultLogState := "disabled"
+	if gate != nil && auth != nil && audit != nil {
+		defaultLogState = "blocked"
+	}
+	defaultMode := chatDisabled
+	if chat != nil {
+		defaultMode = chatBlocked
+	}
+	defaultPage, defaultCSP := buildPageOpts(false, false, defaultMode, false, defaultLogState)
+	directLogState := "disabled"
+	if gate != nil && auth != nil && audit != nil {
+		directLogState = "live"
+	}
+	directPage, directCSP := buildPageOpts(false, terminal != nil, mode, settings != nil, directLogState)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		page, csp := defaultPage, defaultCSP
-		if gate != nil {
-			if _, allowed := gate.peer(r); allowed {
-				page, csp = privatePage, privateCSP
-			}
+		if _, allowed := settingsGate.peer(r); allowed {
+			page, csp = directPage, directCSP
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", csp)
@@ -1720,10 +1763,20 @@ func run() error {
 	if *firmware != "lvfs" && *firmware != "off" {
 		return errors.New("-firmware must be lvfs or off")
 	}
+	var audit *auditLog
+	if filepath.IsAbs(home) {
+		var err error
+		audit, err = openAudit(home)
+		if err != nil {
+			return fmt.Errorf("log: %w", err)
+		}
+		defer audit.close()
+	}
+	settings := newSettingsStore(home, audit)
 	var auth *authStore
 	if *enableChat || *enableTerminal {
 		var err error
-		auth, err = openAuth(home, *enableChat, *enableTerminal)
+		auth, err = openAuthWithStores(home, *enableChat, *enableTerminal, settings, audit)
 		if err != nil {
 			return fmt.Errorf("session: %w", err)
 		}
@@ -1790,7 +1843,7 @@ func run() error {
 		}
 		check = newCatalog(cache).check
 	}
-	fw := newFirmware(ctx, home, check)
+	fw := newFirmwareWithStore(ctx, settings, audit, check)
 	if check != nil {
 		go fw.run()
 	}
@@ -1799,7 +1852,7 @@ func run() error {
 		types = newTypeCounter(ctx, *count == "all")
 	}
 	server := &http.Server{
-		Handler:           newHandler(c, fw, types, terminal, chat),
+		Handler:           makeHandler(c, fw, types, terminal, chat, *terminalHost),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -2495,6 +2548,13 @@ const pageHTML = `<!doctype html>
 </div></section>
 <section class="card langs"><h2 data-t="lang"></h2><p class="hint" data-t="lang.hint"></p>
 <div class="pair" role="group" data-t-label="lang"><button type="button" data-lang="system" data-t="auto"></button></div></section>
+<p id="settings-note" class="settings-note" role="status"></p>
+<section id="activity-log" class="card audit">
+<div class="log-head"><h2 data-t="log.title"></h2><div class="log-tools"><div id="log-filters" role="group" data-t-label="log.title" hidden></div><button type="button" class="fw-action" id="log-refresh" data-t="log.refresh" hidden></button></div></div>
+<p class="log-hint" data-t="log.hint"></p>
+<p class="log-note" role="status"></p>
+<div id="log-list" class="log-list" hidden></div>
+</section>
 <footer><span>LilDashBoard</span><a href="OFL.txt" data-t="font"></a><span>v/*VERSION*/</span></footer>
 </div>
 <div id="dashboard">
@@ -3022,8 +3082,12 @@ h3{font-size:inherit;font-weight:400;color:var(--accent)}
 .fw-times dd{margin:0}
 }
 @media (max-width:699px){
-#settings #fw-settings,#fw-drives{padding:14px 12px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line),var(--shadow)}
+#settings #fw-settings,#fw-drives,#settings #activity-log{padding:14px 12px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line),var(--shadow)}
 #settings #fw-settings{margin-bottom:14px}
+#settings #activity-log{margin-top:14px}
+.log-tools{margin-left:0;width:100%}
+.log-peer{margin-left:0}
+.log-row{gap:4px 8px;padding:8px 10px}
 .fw-head{gap:10px}
 #fw-drives .fw-head a{margin-left:0}
 .fw-head h2,#fw-fields label:first-child,#fw-save{width:100%}
@@ -3051,6 +3115,32 @@ h3{font-size:inherit;font-weight:400;color:var(--accent)}
 .langs button{min-height:48px;border-radius:9px}
 .langs button,noscript p{font-family:LilDots,var(--han,LilDots),system-ui,sans-serif}
 noscript{line-height:1.4}
+.settings-note{color:var(--muted);padding:0 4px}
+.settings-note.error{color:var(--g5)}
+.settings-note:empty{display:none}
+#settings #activity-log{display:flex;flex-direction:column;gap:12px}
+#settings #activity-log h2{float:none}
+.log-head,.log-tools,#log-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.log-tools{margin-left:auto}
+#log-filters button,#log-refresh{border:1px solid var(--line);border-radius:8px;background:none;color:var(--muted);font:inherit;padding:5px 10px;cursor:pointer}
+#log-refresh{border-color:var(--free);color:var(--text)}
+#log-filters button:hover,#log-filters [aria-pressed=true],#log-refresh:hover{border-color:var(--accent);color:var(--text)}
+#log-filters [aria-pressed=true]{background:var(--nav);color:var(--accent)}
+.log-hint,.log-note{color:var(--muted);line-height:1.35}
+.log-note:empty{display:none}
+.log-note a{color:var(--accent);text-underline-offset:calc(3*var(--p));margin-left:8px}
+.log-note.error{color:var(--g5)}
+.log-list{display:flex;flex-direction:column;max-height:360px;overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.log-row{display:flex;align-items:baseline;gap:6px 12px;flex-wrap:wrap;padding:9px 12px;border-bottom:1px solid var(--line);line-height:1.3}
+.log-row:last-child{border-bottom:0}
+.log-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--g0);align-self:center}
+.log-row.warn .log-dot{background:var(--g3)}
+.log-row.fail .log-dot{background:var(--g5)}
+.log-time{color:var(--muted);white-space:nowrap}
+.log-scope{padding:2px 7px;border-radius:6px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line);color:var(--muted);white-space:nowrap}
+.log-ev{color:var(--text)}
+.log-detail{color:var(--muted);overflow-wrap:anywhere}
+.log-peer{color:var(--muted);margin-left:auto;white-space:nowrap}
 footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:calc(4*var(--p)) 24px;margin-top:22px;padding-top:16px;border-top:1px solid var(--line);color:var(--muted)}
 footer a{color:inherit;text-underline-offset:calc(3*var(--p))}
 
@@ -3235,7 +3325,14 @@ const scriptJS = `
   // ---- Sprache
 
   var LANGS = /*LANGS*/;
+  var SETTINGS_ENDPOINT = /*SETTINGS-API*/;
+  var LOG_ENDPOINT = /*LOG-API*/;
+  var SESSION_ENDPOINT = /*SESSION-API*/;
+  var LOG_STATE = /*LOG-STATE*/;
   var LANG_KEY = 'lildashboard-lang';
+  var MONO_KEY = 'lildashboard-terminal-mono';
+  var monoChoice = false;
+  var settingsLoaded = false, settingsSeq = 0, settingsWriting = false, settingsQueued = null, settingsStorageErr = false, settingsLegacy = null;
   var langChoice = 'system', lang = 'en', WORDS = LANGS.en, LOCALE = 'en-GB', FONT = '', fontsReady = 0;
   function stored(key) {
     if (demo) return null;
@@ -3280,6 +3377,8 @@ const scriptJS = `
     usageKey = null; // die Karten enthalten feste Texte
     if (line) { endHover(); $('tip').hidden = true; connection(); }
     draw();
+    drawSettingsNote();
+    drawLog();
     // Die Zeichenflächen messen und zeichnen Texte, sobald die Schrift bereitsteht.
     return document.fonts.load('20px ' + FONT).then(function () { fontsReady++; queueDraw(); });
   }
@@ -4472,7 +4571,10 @@ const scriptJS = `
     if (COLUMNS.hasOwnProperty(v[0])) sorting = { by: v[0], dir: v[1] === '1' ? 1 : -1 };
     kernel = v[2] !== '0';
   }
-  function keepSorting() { store(TASK_KEY, [sorting.by, sorting.dir, +kernel].join(' ')); }
+  function keepSorting() {
+    store(TASK_KEY, [sorting.by, sorting.dir, +kernel].join(' '));
+    savePrefs({ processes: { by: sorting.by, dir: sorting.dir, kernel: kernel } });
+  }
   function columnName(id) { return id === 'pid' ? 'PID' : t(id === 'cpu' || id === 'ram' ? id : 'task.' + id); }
   function stateName(p) { return STATES[p.state] ? t('state.' + STATES[p.state]) : '—'; }
   // Unter 0,05 % steht "<0,1 %", nur ohne jede Last eine glatte Null.
@@ -5395,11 +5497,283 @@ const scriptJS = `
       if (action === 'schedule') {
         fwDirty = false;
         fwMessage = 'saved';
+        if (view === 'settings') loadLog();
       }
     } catch (e) { fwMessage = action === 'check' ? 'failed' : 'storage'; }
     finally { clearTimeout(limit); }
     fwWriting = '';
     loadFirmware();
+  }
+
+  // ---- Geteilte Einstellungen & Protokoll
+
+  function captureLegacyPrefs() {
+    if (demo) return null;
+    var leg = {};
+    var lv = stored(LANG_KEY);
+    if (lv !== null && (lv === 'system' || LANGS.hasOwnProperty(lv))) leg.lang = lv;
+    var tv = stored(KEY);
+    if (tv === 'system' || tv === 'light' || tv === 'dark') leg.theme = tv;
+    var pv = stored(TASK_KEY);
+    if (pv !== null) {
+      var parts = pv.split(' ');
+      if (COLUMNS.hasOwnProperty(parts[0])) {
+        leg.processes = { by: parts[0], dir: parts[1] === '1' ? 1 : -1, kernel: parts[2] !== '0' };
+      }
+    }
+    var mv = stored(MONO_KEY);
+    if (mv === '0' || mv === '1') leg.terminal = { mono: mv === '1' };
+    return leg;
+  }
+  function drawSettingsNote() {
+    var note = $('settings-note');
+    if (!note) return;
+    note.classList.toggle('error', !demo && settingsStorageErr);
+    setText(note, demo ? t('fw.demo') : settingsStorageErr ? t('fw.storage') : SETTINGS_ENDPOINT ? t('settings.shared') : '');
+  }
+  function applyServerSettings(srv, allowMigrate) {
+    if (!srv || typeof srv !== 'object') return;
+    settingsStorageErr = !!srv.storageError;
+    var migrate = {}, changedLang = false, changedTheme = false, changedTasks = false, changedMono = false;
+    if (typeof srv.lang === 'string' && (srv.lang === 'system' || LANGS.hasOwnProperty(srv.lang))) {
+      if (langChoice !== srv.lang) { langChoice = srv.lang; changedLang = true; }
+      store(LANG_KEY, langChoice);
+    } else if (allowMigrate && settingsLegacy && settingsLegacy.lang) {
+      migrate.lang = settingsLegacy.lang;
+    }
+    if (typeof srv.theme === 'string' && (srv.theme === 'system' || srv.theme === 'light' || srv.theme === 'dark')) {
+      if (choice !== srv.theme) { choice = srv.theme; changedTheme = true; }
+      store(KEY, choice);
+    } else if (allowMigrate && settingsLegacy && settingsLegacy.theme) {
+      migrate.theme = settingsLegacy.theme;
+    }
+    if (srv.processes && COLUMNS.hasOwnProperty(srv.processes.by) && (srv.processes.dir === 1 || srv.processes.dir === -1) && typeof srv.processes.kernel === 'boolean') {
+      var p = srv.processes;
+      if (sorting.by !== p.by || sorting.dir !== p.dir || kernel !== p.kernel) {
+        sorting = { by: p.by, dir: p.dir };
+        kernel = p.kernel;
+        changedTasks = true;
+      }
+      store(TASK_KEY, [sorting.by, sorting.dir, +kernel].join(' '));
+    } else if (allowMigrate && settingsLegacy && settingsLegacy.processes) {
+      migrate.processes = settingsLegacy.processes;
+    }
+    if (srv.terminal && typeof srv.terminal.mono === 'boolean') {
+      if (monoChoice !== srv.terminal.mono) {
+        monoChoice = srv.terminal.mono;
+        changedMono = true;
+      }
+      store(MONO_KEY, monoChoice ? '1' : '0');
+    } else if (allowMigrate && settingsLegacy && settingsLegacy.terminal) {
+      migrate.terminal = settingsLegacy.terminal;
+    }
+    if (changedTheme) applyTheme();
+    if (changedLang) applyLang();
+    if (changedTasks && view === 'processes') drawTasks(data);
+    if (changedMono && terminal && terminal.setMono) terminal.setMono(monoChoice);
+    drawSettingsNote();
+    if (allowMigrate && !settingsStorageErr && Object.keys(migrate).length) savePrefs(migrate);
+  }
+  async function loadSettings() {
+    if (demo || !SETTINGS_ENDPOINT || settingsWriting) return;
+    var seq = settingsSeq;
+    try {
+      var res = await fetch(SETTINGS_ENDPOINT, { cache: 'no-store', credentials: 'same-origin' });
+      if (!res.ok) return;
+      var srv = await res.json();
+      if (seq !== settingsSeq || settingsWriting) return;
+      var first = !settingsLoaded;
+      settingsLoaded = true;
+      applyServerSettings(srv, first);
+      if (first) settingsLegacy = null;
+    } catch (_) {}
+  }
+  function savePrefs(patch) {
+    if (demo || !SETTINGS_ENDPOINT) return;
+    settingsSeq++;
+    settingsQueued = Object.assign(settingsQueued || {}, patch);
+    if (settingsWriting) return;
+    drainPrefs();
+  }
+  async function drainPrefs() {
+    settingsWriting = true;
+    while (settingsQueued) {
+      var payload = settingsQueued;
+      settingsQueued = null;
+      try {
+        var res = await fetch(SETTINGS_ENDPOINT, {
+          method: 'PUT',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+          settingsStorageErr = res.status >= 500;
+          drawSettingsNote();
+          continue;
+        }
+        var srv = await res.json();
+        settingsStorageErr = !!srv.storageError;
+        drawSettingsNote();
+        if (view === 'settings') loadLog();
+      } catch (_) {}
+    }
+    settingsWriting = false;
+  }
+
+  var logEntries = [], logFilter = 'all', logStateNote = '', logLockedLink = '', logUnlocked = false, logBusy = false;
+  var LOG_SCOPES = ['all', 'chat', 'terminal', 'settings'];
+  function buildLog() {
+    var box = $('log-filters');
+    if (!box) return;
+    LOG_SCOPES.forEach(function (scope) {
+      var labelKey = scope === 'all' ? 'log.all' : scope;
+      var b = el('button', '', t(labelKey));
+      b.type = 'button';
+      b.dataset.scope = scope;
+      b.onclick = function () {
+        logFilter = scope;
+        drawLog();
+      };
+      box.append(b);
+    });
+    $('log-refresh').onclick = loadLog;
+    drawLog();
+  }
+  function formatLogChange(key, val) {
+    var label = {
+      lang: t('lang'),
+      theme: t('look'),
+      sessionDays: t('chat.duration'),
+      'firmware.schedule': t('fw.title'),
+      'processes.by': t('processes'),
+      'processes.dir': t('processes'),
+      'processes.kernel': t('kernel'),
+      'terminal.mono': t('term.font')
+    }[key] || key;
+    return label + ': ' + val;
+  }
+  function scopeLabel(scope) {
+    if (scope === 'firmware') return t('fw.title');
+    if (scope === 'chat' || scope === 'terminal' || scope === 'settings') return t(scope);
+    return scope;
+  }
+  function drawLog() {
+    var card = $('activity-log');
+    if (!card) return;
+    var note = card.querySelector('.log-note'), list = $('log-list'), filters = $('log-filters'), refreshBtn = $('log-refresh');
+    filters.querySelectorAll('button').forEach(function (b) {
+      var sc = b.dataset.scope;
+      setText(b, t(sc === 'all' ? 'log.all' : sc));
+      b.setAttribute('aria-pressed', String(sc === logFilter));
+    });
+    var showData = demo || logUnlocked;
+    filters.hidden = refreshBtn.hidden = !showData;
+    list.hidden = !showData;
+    note.classList.toggle('error', logStateNote === 'log.error');
+    note.replaceChildren();
+    if (demo) {
+      note.textContent = t('log.demo');
+    } else if (logStateNote) {
+      note.append(t(logStateNote));
+      if (logLockedLink) {
+        var a = el('a', '', t(logLockedLink === '#chat' ? 'chat' : 'terminal'));
+        a.href = logLockedLink;
+        note.append(' ', a);
+      }
+    }
+    if (!showData) {
+      list.replaceChildren();
+      return;
+    }
+    var visible = logEntries.filter(function (ev) {
+      if (logFilter === 'all') return true;
+      if (logFilter === 'settings') return ev.scope === 'settings' || ev.scope === 'firmware';
+      return ev.scope === logFilter;
+    });
+    list.replaceChildren();
+    if (!visible.length) {
+      list.append(el('div', 'log-row', t('log.empty')));
+      return;
+    }
+    visible.forEach(function (ev) {
+      var cls = 'log-row' + (ev.outcome === 'failed' ? ' fail' : ev.outcome === 'expired' || ev.outcome === 'rate_limited' ? ' warn' : '');
+      var row = el('div', cls);
+      row.append(el('i', 'log-dot'));
+      row.append(el('span', 'log-time', new Date(ev.time).toLocaleString(LOCALE)));
+      row.append(el('span', 'log-scope', scopeLabel(ev.scope)));
+      var evKey = 'log.ev.' + ev.event;
+      row.append(el('span', 'log-ev', WORDS.hasOwnProperty(evKey) ? t(evKey) : ev.event));
+      var details = [];
+      if (ev.reason) {
+        var rKey = 'log.r.' + ev.reason;
+        details.push(WORDS.hasOwnProperty(rKey) ? t(rKey) : ev.reason);
+      }
+      if (ev.changes && typeof ev.changes === 'object') {
+        Object.keys(ev.changes).sort().forEach(function (k) {
+          details.push(formatLogChange(k, ev.changes[k]));
+        });
+      }
+      if (details.length) row.append(el('span', 'log-detail', details.join(' · ')));
+      if (ev.peer) row.append(el('span', 'log-peer', ev.peer));
+      list.append(row);
+    });
+  }
+  async function loadLog() {
+    if (!$('activity-log')) return;
+    if (demo) {
+      logEntries = demo.log ? demo.log() : [];
+      drawLog();
+      return;
+    }
+    if (LOG_STATE !== 'live' || !LOG_ENDPOINT || !SESSION_ENDPOINT) {
+      logUnlocked = false;
+      logEntries = [];
+      logLockedLink = '';
+      logStateNote = LOG_STATE === 'blocked' ? 'log.blocked' : 'log.disabled';
+      drawLog();
+      return;
+    }
+    if (logBusy) return;
+    logBusy = true;
+    try {
+      var sres = await fetch(SESSION_ENDPOINT, { cache: 'no-store', credentials: 'same-origin' });
+      if (!sres.ok) throw new Error();
+      var info = await sres.json();
+      if (!info.authenticated || (info.hasChat && !info.chat)) {
+        logUnlocked = false;
+        logEntries = [];
+        logLockedLink = info.hasChat ? '#chat' : '#terminal';
+        logStateNote = info.hasChat ? 'log.locked' : 'log.lockedTerm';
+        drawLog();
+        return;
+      }
+      var lres = await fetch(LOG_ENDPOINT, { cache: 'no-store', credentials: 'same-origin' });
+      if (lres.status === 401 || lres.status === 403) {
+        logUnlocked = false;
+        logEntries = [];
+        logLockedLink = info.hasChat ? '#chat' : '#terminal';
+        logStateNote = info.hasChat ? 'log.locked' : 'log.lockedTerm';
+        drawLog();
+        return;
+      }
+      if (!lres.ok) throw new Error();
+      var body = await lres.json();
+      logUnlocked = true;
+      logLockedLink = '';
+      logStateNote = '';
+      logEntries = body.entries || [];
+      drawLog();
+    } catch (_) {
+      logUnlocked = false;
+      logEntries = [];
+      logLockedLink = '';
+      logStateNote = 'log.error';
+      drawLog();
+    } finally {
+      logBusy = false;
+    }
   }
 
   // ---- Settings
@@ -5663,6 +6037,8 @@ const scriptJS = `
       loadDrives();
       stopFirmware();
       loadFirmware();
+      loadSettings();
+      if (view === 'settings') loadLog();
     }
     if (!expiry) {
       if (linkState === 'offline') {
@@ -5693,6 +6069,8 @@ const scriptJS = `
       loadDrives();
       stopFirmware();
       loadFirmware();
+      if (view === 'settings' || view === 'processes' || view === 'terminal') loadSettings();
+      if (view === 'settings') loadLog();
       tasks = null; // beim nächsten Öffnen wäre die Liste veraltet
       endHover();
       $('main').dataset.view = view;
@@ -5721,12 +6099,25 @@ const scriptJS = `
   applyTheme(); // ruft über draw() auch pitch() auf
   prefersDark.addEventListener('change', applyTheme);
   addEventListener('languagechange', applyLang);
-  addEventListener('storage', function () { readChoice(); applyTheme(); applyLang(); });
+  addEventListener('storage', function (e) {
+    if (demo) return;
+    if (e.key === LANG_KEY) applyLang();
+    if (e.key === KEY) { readChoice(); applyTheme(); }
+    if (e.key === TASK_KEY) { readSorting(); if (view === 'processes') drawTasks(data); }
+    if (e.key === MONO_KEY) { monoChoice = stored(MONO_KEY) === '1'; if (terminal && terminal.setMono) terminal.setMono(monoChoice); }
+  });
+  addEventListener('lilsession', function () {
+    if (view === 'settings') loadLog();
+  });
 
   document.addEventListener('DOMContentLoaded', function () {
     line = $('cursor');
+    settingsLegacy = captureLegacyPrefs();
+    monoChoice = stored(MONO_KEY) === '1';
     buildTasks();
     buildFirmware();
+    buildLog();
+    drawSettingsNote();
     if ($('chat-panel')) {
       chat = buildChat();
       addEventListener('pagehide', chat.hide || chat.leave);
@@ -5748,6 +6139,7 @@ const scriptJS = `
       b.addEventListener('click', function () {
         langChoice = b.dataset.lang;
         store(LANG_KEY, langChoice);
+        savePrefs({ lang: langChoice });
         applyLang();
       });
     });
@@ -5755,6 +6147,7 @@ const scriptJS = `
       b.addEventListener('click', function () {
         choice = b.dataset.choice;
         store(KEY, choice);
+        savePrefs({ theme: choice });
         applyTheme();
       });
     });
@@ -5775,6 +6168,8 @@ const scriptJS = `
     addEventListener('pageshow', refresh); // auch der erste Abruf
     new ResizeObserver(queueDraw).observe($('main'));
     applyLang();
+    loadSettings();
+    if (view === 'settings') loadLog();
   });
 })();
 `

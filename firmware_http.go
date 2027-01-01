@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -16,9 +16,11 @@ import (
 )
 
 type firmwareService struct {
-	ctx   context.Context
-	path  string
-	check func(ctx context.Context, newest time.Time) firmwareResult // nil = abgeschaltet
+	ctx      context.Context
+	path     string
+	settings *settingsStore
+	audit    *auditLog
+	check    func(ctx context.Context, newest time.Time) firmwareResult // nil = abgeschaltet
 
 	writeMu               sync.Mutex // serialisiert Dateizugriffe, ohne Leser beim Sync zu blockieren
 	mu                    sync.Mutex
@@ -27,16 +29,22 @@ type firmwareService struct {
 }
 
 func newFirmware(ctx context.Context, home string, check func(context.Context, time.Time) firmwareResult) *firmwareService {
-	f := &firmwareService{ctx: ctx, check: check}
-	if filepath.IsAbs(home) {
-		f.path = filepath.Join(home, ".config/lildashboard/settings.json")
-	}
-	state, err := loadSettings(f.path)
-	if err != nil || f.path == "" {
-		state = firmwareSettings{Schedule: firmwareSchedule{Mode: "off"}}
+	return newFirmwareWithStore(ctx, newSettingsStore(home, nil), nil, check)
+}
+
+func newFirmwareWithStore(ctx context.Context, store *settingsStore, audit *auditLog, check func(context.Context, time.Time) firmwareResult) *firmwareService {
+	f := &firmwareService{ctx: ctx, settings: store, audit: audit, check: check}
+	if store != nil {
+		f.path = store.path
+		state, storageErr := store.firmware()
+		f.state = state
+		if storageErr || store.path == "" {
+			f.storageError = true
+		}
+	} else {
+		f.state = firmwareSettings{Schedule: firmwareSchedule{Mode: "off"}}
 		f.storageError = true
 	}
-	f.state = state
 	return f
 }
 
@@ -84,10 +92,22 @@ func (f *firmwareService) runCheck(newest time.Time) {
 	f.mu.Unlock()
 
 	next.Last, next.Reason, next.Results, next.Catalog = time.Now(), result.Reason, result.Drives, result.Catalog
-	failed := next.save(f.path) != nil
+	failed := f.saveFirmware(next) != nil
 	f.mu.Lock()
 	f.state, f.storageError, f.pending = next, failed, false
 	f.mu.Unlock()
+}
+
+func (f *firmwareService) saveFirmware(next firmwareSettings) error {
+	if f.settings != nil {
+		f.settings.mu.Lock()
+		if f.path != "" && f.settings.path != f.path {
+			f.settings.path = f.path
+		}
+		f.settings.mu.Unlock()
+		return f.settings.setFirmware(next)
+	}
+	return next.save(f.path)
 }
 
 func (f *firmwareService) results() (map[string]string, bool) {
@@ -97,23 +117,39 @@ func (f *firmwareService) results() (map[string]string, bool) {
 }
 
 func (f *firmwareService) change(s firmwareSchedule) bool {
+	return f.changeWithPeer(s, "")
+}
+
+func (f *firmwareService) changeWithPeer(s firmwareSchedule, peer string) bool {
 	f.writeMu.Lock()
 	defer f.writeMu.Unlock()
 	f.mu.Lock()
 	next, storageError := f.state, f.storageError
 	f.mu.Unlock()
 	old := next.Schedule
-	if old.Mode != s.Mode || old.Day != s.Day || old.Time != s.Time || !slices.Equal(old.Weekdays, s.Weekdays) {
+	changed := old.Mode != s.Mode || old.Day != s.Day || old.Time != s.Time || !slices.Equal(old.Weekdays, s.Weekdays)
+	if changed {
 		next.Schedule, next.Since = s, time.Now()
 	} else if !storageError {
 		return true
 	}
-	if next.save(f.path) != nil {
+	if f.saveFirmware(next) != nil {
 		return false
 	}
 	f.mu.Lock()
 	f.state, f.storageError = next, false
 	f.mu.Unlock()
+	if changed && f.audit != nil {
+		f.audit.record(auditEvent{
+			Event:   "settings.changed",
+			Scope:   "firmware",
+			Outcome: "ok",
+			Peer:    peer,
+			Changes: map[string]string{
+				"firmware.schedule": formatTransition(formatScheduleSummary(old), formatScheduleSummary(s), true),
+			},
+		})
+	}
 	return true
 }
 
@@ -212,7 +248,11 @@ func (f *firmwareService) write(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid schedule", http.StatusBadRequest)
 		return
 	}
-	if !f.change(s) {
+	peer := ""
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		peer = host
+	}
+	if !f.changeWithPeer(s, peer) {
 		http.Error(w, "cannot save schedule", http.StatusInternalServerError)
 		return
 	}

@@ -1,7 +1,7 @@
   function buildTerminal() {
     var box = $('terminal'), screen = $('term-screen'), session = $('term-session');
-    var font = $('term-font'), expand = $('term-expand'), pref = 'lildashboard-terminal-mono';
-    var mono = stored(pref) === '1', term, fit, palette, revision = 0, state;
+    var font = $('term-font'), expand = $('term-expand'), pref = MONO_KEY;
+    var mono = monoChoice, term, fit, palette, revision = 0, state;
     var paste = $('term-paste'), copy = $('term-copy'), ctrl = $('term-ctrl');
     var durationBtn = $('term-duration-btn'), durationDialog = $('term-duration-dialog');
     var sessionState = { authenticated: false, days: 5, expiresAt: 0, canEditDuration: true, hasChat: false, hasTerminal: true };
@@ -117,7 +117,9 @@
     if (window.visualViewport) visualViewport.addEventListener('resize', viewport);
     font.addEventListener('click', function () {
       mono = !mono;
+      monoChoice = mono;
       store(pref, mono ? '1' : '0');
+      savePrefs({ terminal: { mono: mono } });
       draw();
       if (term) term.focus();
     });
@@ -218,5 +220,5 @@
     });
 
     /*SESSION*/
-    return { draw: draw, leave: leave, hide: hide };
+    return { draw: draw, leave: leave, hide: hide, setMono: function (v) { mono = !!v; draw(); } };
   }

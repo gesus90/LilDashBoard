@@ -257,25 +257,31 @@ func (s *chatServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	peer := peerString(ip)
 	code, ok := decodeLoginCode(body)
 	if !ok {
+		s.auth.audit.record(auditEvent{Event: "chat.login_failed", Scope: "chat", Outcome: "failed", Peer: peer, Reason: "invalid_request"})
 		http.Error(w, "invalid login code", http.StatusBadRequest)
 		return
 	}
 	if !s.gate.allowAttempt(ip, s.auth.now()) {
+		s.auth.audit.record(auditEvent{Event: "chat.login_failed", Scope: "chat", Outcome: "rate_limited", Peer: peer, Reason: "rate_limit"})
 		http.Error(w, "too many attempts", http.StatusTooManyRequests)
 		return
 	}
 	if !s.login(code) {
+		s.auth.audit.record(auditEvent{Event: "chat.login_failed", Scope: "chat", Outcome: "failed", Peer: peer, Reason: "invalid_code"})
 		http.Error(w, "invalid code", http.StatusUnauthorized)
 		return
 	}
 	rec, days, oldHash, err := s.auth.issueChat(w, r)
 	if err != nil {
 		_ = s.issue()
+		s.auth.audit.record(auditEvent{Event: "chat.login_failed", Scope: "chat", Outcome: "failed", Peer: peer, Reason: "error"})
 		http.Error(w, "could not create session", http.StatusInternalServerError)
 		return
 	}
+	s.auth.audit.record(auditEvent{Event: "chat.login", Scope: "chat", Outcome: "ok", Peer: peer})
 	if oldHash != "" {
 		if s.migrateSSH != nil {
 			s.migrateSSH(oldHash, rec.Hash)

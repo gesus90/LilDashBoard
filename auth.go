@@ -43,7 +43,7 @@ var (
 )
 
 type authData struct {
-	Days     int             `json:"days"`
+	Days     *int            `json:"days,omitempty"`
 	Sessions []sessionRecord `json:"sessions,omitempty"`
 }
 
@@ -99,12 +99,15 @@ type sessionInfo struct {
 }
 
 type authStore struct {
-	dir         *os.File
-	path        string
-	hasChat     bool
-	hasTerminal bool
-	now         func() time.Time
-	sweepEvery  time.Duration
+	dir            *os.File
+	path           string
+	hasChat        bool
+	hasTerminal    bool
+	settings       *settingsStore
+	audit          *auditLog
+	keepLegacyDays bool
+	now            func() time.Time
+	sweepEvery     time.Duration
 
 	mu         sync.Mutex
 	days       int
@@ -119,6 +122,10 @@ type authStore struct {
 }
 
 func openAuth(home string, hasChat, hasTerminal bool) (*authStore, error) {
+	return openAuthWithStores(home, hasChat, hasTerminal, newSettingsStore(home, nil), nil)
+}
+
+func openAuthWithStores(home string, hasChat, hasTerminal bool, settings *settingsStore, audit *auditLog) (*authStore, error) {
 	if !filepath.IsAbs(home) {
 		return nil, errors.New("session store needs an absolute home directory")
 	}
@@ -143,6 +150,8 @@ func openAuth(home string, hasChat, hasTerminal bool) (*authStore, error) {
 		path:        filepath.Join(base, "sessions.json"),
 		hasChat:     hasChat,
 		hasTerminal: hasTerminal,
+		settings:    settings,
+		audit:       audit,
 		now:         time.Now,
 		sweepEvery:  sessionSweepEvery,
 		days:        defaultSessionDays,
@@ -176,9 +185,51 @@ func (a *authStore) startSweeper() {
 	}()
 }
 
+func (a *authStore) recordExpired(expired []sessionRecord, reason string) {
+	if a.audit == nil {
+		return
+	}
+	for _, s := range expired {
+		if s.Chat {
+			a.audit.record(auditEvent{
+				Event:   "chat.expired",
+				Scope:   "chat",
+				Outcome: "expired",
+				Reason:  reason,
+			})
+		}
+		if s.Terminal {
+			a.audit.record(auditEvent{
+				Event:   "terminal.expired",
+				Scope:   "terminal",
+				Outcome: "expired",
+				Reason:  reason,
+			})
+		}
+	}
+}
+
+func (a *authStore) saveCurrentLocked() error {
+	data := authData{Sessions: a.sessions}
+	if a.keepLegacyDays || a.settings == nil {
+		d := a.days
+		data.Days = &d
+	}
+	return a.saveDataLocked(data)
+}
+
 func (a *authStore) load() error {
+	days := defaultSessionDays
+	daysFromSettings := false
+	if a.settings != nil {
+		if d, ok := a.settings.sessionDays(); ok {
+			days = d
+			daysFromSettings = true
+		}
+	}
 	fi, err := os.Lstat(a.path)
 	if errors.Is(err, os.ErrNotExist) {
+		a.days = days
 		return nil
 	}
 	if err != nil {
@@ -200,12 +251,40 @@ func (a *authStore) load() error {
 		Days     *int            `json:"days"`
 		Sessions []sessionRecord `json:"sessions"`
 	}
-	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.Days == nil || *parsed.Days < 0 || *parsed.Days > maxSessionDays {
+	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return errors.New("invalid session file")
 	}
+	if parsed.Days != nil && (*parsed.Days < 0 || *parsed.Days > maxSessionDays) {
+		return errors.New("invalid session file")
+	}
+	rewritten := false
+	if daysFromSettings {
+		if parsed.Days != nil {
+			rewritten = true
+		}
+	} else if parsed.Days != nil {
+		days = *parsed.Days
+		if a.settings != nil && !a.settings.hasStorageError() {
+			if _, _, err := a.settings.setSessionDays(days); err == nil {
+				rewritten = true
+				if a.audit != nil {
+					a.audit.record(auditEvent{
+						Event:   "settings.migrated",
+						Scope:   "settings",
+						Outcome: "ok",
+						Reason:  "session_days",
+						Changes: map[string]string{"sessionDays": strconv.Itoa(days)},
+					})
+				}
+			} else {
+				a.keepLegacyDays = true
+			}
+		} else {
+			a.keepLegacyDays = true
+		}
+	}
 	now := a.now()
-	days := *parsed.Days
-	var kept []sessionRecord
+	var kept, expiredIdle, expiredRestart []sessionRecord
 	pruned := false
 	seen := make(map[string]bool, len(parsed.Sessions))
 	for _, s := range parsed.Sessions {
@@ -215,7 +294,13 @@ func (a *authStore) load() error {
 		seen[s.Hash] = true
 		// SSH-Sitzungen enden bei einem Dienst-Neustart; reine Terminal-Tokens
 		// ohne LilChat-Anmeldung werden deshalb beim Start verworfen.
-		if s.expired(days, now) || !s.Chat {
+		if s.expired(days, now) {
+			expiredIdle = append(expiredIdle, s)
+			pruned = true
+			continue
+		}
+		if !s.Chat {
+			expiredRestart = append(expiredRestart, s)
 			pruned = true
 			continue
 		}
@@ -224,11 +309,13 @@ func (a *authStore) load() error {
 	a.days = days
 	a.sessions = kept
 	a.lastSave = now
-	if pruned {
-		if err := a.saveDataLocked(authData{Days: a.days, Sessions: a.sessions}); err != nil {
+	if pruned || rewritten {
+		if err := a.saveCurrentLocked(); err != nil {
 			return err
 		}
 	}
+	a.recordExpired(expiredIdle, "idle")
+	a.recordExpired(expiredRestart, "restart")
 	return nil
 }
 
@@ -275,7 +362,7 @@ func (a *authStore) close() {
 	a.wg.Wait()
 	a.mu.Lock()
 	if a.dirty {
-		if err := a.saveDataLocked(authData{Days: a.days, Sessions: a.sessions}); err != nil {
+		if err := a.saveCurrentLocked(); err != nil {
 			log.Printf("auth: could not flush session file: %v", err)
 		} else {
 			a.dirty = false
@@ -419,7 +506,7 @@ func (a *authStore) lookup(r *http.Request) (token string, rec sessionRecord, da
 	if candidate.expired(days, now) {
 		a.sessions = slices.Delete(a.sessions, idx, idx+1)
 		expired = []string{candidate.Hash}
-		if err := a.saveDataLocked(authData{Days: a.days, Sessions: a.sessions}); err != nil {
+		if err := a.saveCurrentLocked(); err != nil {
 			log.Printf("auth: could not persist expired session removal: %v", err)
 			a.dirty = true
 		} else {
@@ -427,6 +514,7 @@ func (a *authStore) lookup(r *http.Request) (token string, rec sessionRecord, da
 			a.lastSave = now
 		}
 		a.mu.Unlock()
+		a.recordExpired([]sessionRecord{candidate}, "idle")
 		a.notifyRevoke(expired, 4001)
 		return "", sessionRecord{}, 0, true, false
 	}
@@ -468,15 +556,17 @@ func (a *authStore) touch(hash string, now time.Time) (rec sessionRecord, days i
 	}
 	days = a.days
 	if a.sessions[idx].expired(days, now) {
-		expired = []string{a.sessions[idx].Hash}
+		victim := a.sessions[idx]
+		expired = []string{victim.Hash}
 		a.sessions = slices.Delete(a.sessions, idx, idx+1)
-		if err := a.saveDataLocked(authData{Days: a.days, Sessions: a.sessions}); err != nil {
+		if err := a.saveCurrentLocked(); err != nil {
 			a.dirty = true
 		} else {
 			a.dirty = false
 			a.lastSave = now
 		}
 		a.mu.Unlock()
+		a.recordExpired([]sessionRecord{victim}, "idle")
 		a.notifyRevoke(expired, 4001)
 		return sessionRecord{}, days, false
 	}
@@ -484,7 +574,7 @@ func (a *authStore) touch(hash string, now time.Time) (rec sessionRecord, days i
 	rec = a.sessions[idx]
 	a.dirty = true
 	if now.Sub(a.lastSave) >= sessionTouchFlush {
-		if err := a.saveDataLocked(authData{Days: a.days, Sessions: a.sessions}); err == nil {
+		if err := a.saveCurrentLocked(); err == nil {
 			a.dirty = false
 			a.lastSave = now
 		}
@@ -505,15 +595,17 @@ func (a *authStore) expireIfNeeded(hash string, now time.Time) bool {
 		a.mu.Unlock()
 		return false
 	}
-	expired = []string{a.sessions[idx].Hash}
+	victim := a.sessions[idx]
+	expired = []string{victim.Hash}
 	a.sessions = slices.Delete(a.sessions, idx, idx+1)
-	if err := a.saveDataLocked(authData{Days: a.days, Sessions: a.sessions}); err != nil {
+	if err := a.saveCurrentLocked(); err != nil {
 		a.dirty = true
 	} else {
 		a.dirty = false
 		a.lastSave = now
 	}
 	a.mu.Unlock()
+	a.recordExpired([]sessionRecord{victim}, "idle")
 	a.notifyRevoke(expired, 4001)
 	return true
 }
@@ -521,7 +613,7 @@ func (a *authStore) expireIfNeeded(hash string, now time.Time) bool {
 func (a *authStore) flush() {
 	a.mu.Lock()
 	if a.dirty {
-		if err := a.saveDataLocked(authData{Days: a.days, Sessions: a.sessions}); err == nil {
+		if err := a.saveCurrentLocked(); err == nil {
 			a.dirty = false
 			a.lastSave = a.now()
 		}
@@ -532,18 +624,23 @@ func (a *authStore) flush() {
 func (a *authStore) sweep() {
 	now := a.now()
 	var expired []string
+	var expiredRecs []sessionRecord
 	a.mu.Lock()
 	kept := a.sessions[:0:0]
 	for _, s := range a.sessions {
 		if s.expired(a.days, now) {
 			expired = append(expired, s.Hash)
+			expiredRecs = append(expiredRecs, s)
 			continue
 		}
 		kept = append(kept, s)
 	}
 	changed := len(expired) > 0
 	if changed || (a.dirty && now.Sub(a.lastSave) >= sessionTouchFlush) {
-		if err := a.saveDataLocked(authData{Days: a.days, Sessions: kept}); err != nil {
+		orig := a.sessions
+		a.sessions = kept
+		if err := a.saveCurrentLocked(); err != nil {
+			a.sessions = orig
 			log.Printf("auth: could not persist session sweep: %v", err)
 			a.dirty = true
 		} else {
@@ -551,18 +648,16 @@ func (a *authStore) sweep() {
 			a.lastSave = now
 		}
 	}
-	if changed {
-		a.sessions = kept
-	}
 	a.mu.Unlock()
+	a.recordExpired(expiredRecs, "idle")
 	a.notifyRevoke(expired, 4001)
 }
 
-func (a *authStore) evictLocked(now time.Time) (evicted []string) {
+func (a *authStore) evictLocked(now time.Time) (expiredRecs, evictedRecs []sessionRecord) {
 	kept := make([]sessionRecord, 0, len(a.sessions))
 	for _, s := range a.sessions {
 		if s.expired(a.days, now) {
-			evicted = append(evicted, s.Hash)
+			expiredRecs = append(expiredRecs, s)
 			continue
 		}
 		kept = append(kept, s)
@@ -574,11 +669,21 @@ func (a *authStore) evictLocked(now time.Time) (evicted []string) {
 				oldest = i
 			}
 		}
-		evicted = append(evicted, kept[oldest].Hash)
+		evictedRecs = append(evictedRecs, kept[oldest])
 		kept = slices.Delete(kept, oldest, oldest+1)
 	}
 	a.sessions = kept
-	return evicted
+	return expiredRecs, evictedRecs
+}
+
+func sessionHashes(recs ...[]sessionRecord) []string {
+	var out []string
+	for _, list := range recs {
+		for _, r := range list {
+			out = append(out, r.Hash)
+		}
+	}
+	return out
 }
 
 // issueChat legt nach gültigem Einmalcode immer ein neues Token an (Rotation
@@ -591,7 +696,7 @@ func (a *authStore) issueChat(w http.ResponseWriter, r *http.Request) (rec sessi
 	now := a.now()
 	_, existingHash, _ := readSessionCookie(r)
 	secure := r.TLS != nil
-	var evicted []string
+	var expiredRecs, evictedRecs []sessionRecord
 	a.mu.Lock()
 	next := slices.Clone(a.sessions)
 	hasTerminal := false
@@ -609,11 +714,11 @@ func (a *authStore) issueChat(w http.ResponseWriter, r *http.Request) (rec sessi
 	// Abgelaufene Einträge und Überlauf vor dem Speichern entfernen.
 	orig := a.sessions
 	a.sessions = next
-	evicted = a.evictLocked(now)
+	expiredRecs, evictedRecs = a.evictLocked(now)
 	rec = sessionRecord{Hash: hash, Created: now, LastUsed: now, Chat: true, Terminal: hasTerminal, Secure: secure}
 	a.sessions = append(a.sessions, rec)
 	days = a.days
-	if err := a.saveDataLocked(authData{Days: a.days, Sessions: a.sessions}); err != nil {
+	if err := a.saveCurrentLocked(); err != nil {
 		a.sessions = orig
 		a.mu.Unlock()
 		return sessionRecord{}, 0, "", err
@@ -621,7 +726,9 @@ func (a *authStore) issueChat(w http.ResponseWriter, r *http.Request) (rec sessi
 	a.dirty = false
 	a.lastSave = now
 	a.mu.Unlock()
-	a.notifyRevoke(evicted, 4001)
+	a.recordExpired(expiredRecs, "idle")
+	a.recordExpired(evictedRecs, "evicted")
+	a.notifyRevoke(sessionHashes(expiredRecs, evictedRecs), 4001)
 	setSessionCookie(w, r, token, rec.cookieMaxAge(days, now))
 	return rec, days, oldHash, nil
 }
@@ -639,7 +746,7 @@ func (a *authStore) issueOrReuseTerminal(w http.ResponseWriter, r *http.Request)
 			a.sessions[idx].Terminal = true
 			a.sessions[idx].LastUsed = now
 			updated := a.sessions[idx]
-			if err := a.saveDataLocked(authData{Days: a.days, Sessions: a.sessions}); err != nil {
+			if err := a.saveCurrentLocked(); err != nil {
 				a.sessions = orig
 				a.mu.Unlock()
 				return sessionRecord{}, 0, false, err
@@ -659,11 +766,11 @@ func (a *authStore) issueOrReuseTerminal(w http.ResponseWriter, r *http.Request)
 	}
 	a.mu.Lock()
 	orig := slices.Clone(a.sessions)
-	evicted := a.evictLocked(now)
+	expiredRecs, evictedRecs := a.evictLocked(now)
 	rec = sessionRecord{Hash: hash, Created: now, LastUsed: now, Terminal: true, Secure: r.TLS != nil}
 	a.sessions = append(a.sessions, rec)
 	days = a.days
-	if err := a.saveDataLocked(authData{Days: a.days, Sessions: a.sessions}); err != nil {
+	if err := a.saveCurrentLocked(); err != nil {
 		a.sessions = orig
 		a.mu.Unlock()
 		return sessionRecord{}, 0, false, err
@@ -671,35 +778,43 @@ func (a *authStore) issueOrReuseTerminal(w http.ResponseWriter, r *http.Request)
 	a.dirty = false
 	a.lastSave = now
 	a.mu.Unlock()
-	a.notifyRevoke(evicted, 4001)
+	a.recordExpired(expiredRecs, "idle")
+	a.recordExpired(evictedRecs, "evicted")
+	a.notifyRevoke(sessionHashes(expiredRecs, evictedRecs), 4001)
 	setSessionCookie(w, r, token, rec.cookieMaxAge(days, now))
 	return rec, days, true, nil
 }
 
 func (a *authStore) revoke(hash string, code int) bool {
+	_, ok := a.revokeRecord(hash, code)
+	return ok
+}
+
+func (a *authStore) revokeRecord(hash string, code int) (sessionRecord, bool) {
 	if hash == "" {
-		return false
+		return sessionRecord{}, false
 	}
 	now := a.now()
 	a.mu.Lock()
 	idx := a.findLocked(hash)
 	if idx < 0 {
 		a.mu.Unlock()
-		return false
+		return sessionRecord{}, false
 	}
+	victim := a.sessions[idx]
 	orig := slices.Clone(a.sessions)
 	a.sessions = slices.Delete(a.sessions, idx, idx+1)
-	if err := a.saveDataLocked(authData{Days: a.days, Sessions: a.sessions}); err != nil {
+	if err := a.saveCurrentLocked(); err != nil {
 		a.sessions = orig
 		a.mu.Unlock()
 		log.Printf("auth: could not persist revocation: %v", err)
-		return false
+		return sessionRecord{}, false
 	}
 	a.dirty = false
 	a.lastSave = now
 	a.mu.Unlock()
 	a.notifyRevoke([]string{hash}, code)
-	return true
+	return victim, true
 }
 
 func (a *authStore) revokeIfNoChat(hash string, code int) bool {
@@ -715,7 +830,7 @@ func (a *authStore) revokeIfNoChat(hash string, code int) bool {
 	}
 	orig := slices.Clone(a.sessions)
 	a.sessions = slices.Delete(a.sessions, idx, idx+1)
-	if err := a.saveDataLocked(authData{Days: a.days, Sessions: a.sessions}); err != nil {
+	if err := a.saveCurrentLocked(); err != nil {
 		a.sessions = orig
 		a.mu.Unlock()
 		return false
@@ -731,26 +846,39 @@ func (a *authStore) setDays(days int) error {
 	if days < 0 || days > maxSessionDays {
 		return errors.New("days must be between 0 and 365")
 	}
+	if a.settings != nil {
+		if _, _, err := a.settings.setSessionDays(days); err != nil {
+			return err
+		}
+	}
 	now := a.now()
 	var expired []string
+	var expiredRecs []sessionRecord
 	a.mu.Lock()
 	surviving := make([]sessionRecord, 0, len(a.sessions))
 	for _, s := range a.sessions {
 		if s.expired(days, now) {
 			expired = append(expired, s.Hash)
+			expiredRecs = append(expiredRecs, s)
 			continue
 		}
 		surviving = append(surviving, s)
 	}
-	if err := a.saveDataLocked(authData{Days: days, Sessions: surviving}); err != nil {
+	origDays, origSessions, origKeep := a.days, a.sessions, a.keepLegacyDays
+	a.days = days
+	a.sessions = surviving
+	if a.settings != nil {
+		a.keepLegacyDays = false
+	}
+	if err := a.saveCurrentLocked(); err != nil {
+		a.days, a.sessions, a.keepLegacyDays = origDays, origSessions, origKeep
 		a.mu.Unlock()
 		return err
 	}
-	a.days = days
-	a.sessions = surviving
 	a.dirty = false
 	a.lastSave = now
 	a.mu.Unlock()
+	a.recordExpired(expiredRecs, "shortened")
 	a.notifyRevoke(expired, 4001)
 	a.notifyDuration(days)
 	return nil
@@ -830,7 +958,8 @@ func (a *authStore) handleStatus(gate *terminalServer) http.HandlerFunc {
 
 func (a *authStore) handleDuration(gate *terminalServer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := gate.checkMutate(w, r, "/api/session/duration"); !ok {
+		ip, ok := gate.checkMutate(w, r, "/api/session/duration")
+		if !ok {
 			return
 		}
 		body, ok := readStrictJSON(w, r, 64)
@@ -842,7 +971,7 @@ func (a *authStore) handleDuration(gate *terminalServer) http.HandlerFunc {
 			http.Error(w, "days must be an integer from 0 to 365", http.StatusBadRequest)
 			return
 		}
-		token, rec, _, present, valid := a.lookup(r)
+		token, rec, oldDays, present, valid := a.lookup(r)
 		if !valid {
 			if present {
 				clearSessionCookie(w, r)
@@ -857,6 +986,17 @@ func (a *authStore) handleDuration(gate *terminalServer) http.HandlerFunc {
 		if err := a.setDays(days); err != nil {
 			http.Error(w, "could not save session duration", http.StatusInternalServerError)
 			return
+		}
+		if oldDays != days && a.audit != nil {
+			a.audit.record(auditEvent{
+				Event:   "settings.changed",
+				Scope:   "settings",
+				Outcome: "ok",
+				Peer:    peerString(ip),
+				Changes: map[string]string{
+					"sessionDays": formatTransition(strconv.Itoa(oldDays), strconv.Itoa(days), true),
+				},
+			})
 		}
 		// Prüfen, ob die eigene Sitzung durch das Verkürzen sofort abgelaufen ist.
 		rec, days, stillValid := a.get(rec.Hash)
@@ -873,7 +1013,8 @@ func (a *authStore) handleDuration(gate *terminalServer) http.HandlerFunc {
 
 func (a *authStore) handleLogout(gate *terminalServer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := gate.checkMutate(w, r, "/api/logout"); !ok {
+		ip, ok := gate.checkMutate(w, r, "/api/logout")
+		if !ok {
 			return
 		}
 		body, ok := readStrictJSON(w, r, 64)
@@ -886,7 +1027,15 @@ func (a *authStore) handleLogout(gate *terminalServer) http.HandlerFunc {
 		}
 		_, hash, _ := readSessionCookie(r)
 		if hash != "" {
-			a.revoke(hash, 1000)
+			if rec, removed := a.revokeRecord(hash, 1000); removed && a.audit != nil {
+				peer := peerString(ip)
+				if rec.Chat {
+					a.audit.record(auditEvent{Event: "chat.logout", Scope: "chat", Outcome: "ok", Peer: peer, Reason: "logout"})
+				}
+				if rec.Terminal {
+					a.audit.record(auditEvent{Event: "terminal.logout", Scope: "terminal", Outcome: "ok", Peer: peer, Reason: "logout"})
+				}
+			}
 		}
 		clearSessionCookie(w, r)
 		w.WriteHeader(http.StatusNoContent)

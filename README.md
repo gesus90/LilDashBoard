@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.8.2](https://img.shields.io/badge/Version-v1.8.2-178260?style=flat)
+![Version: v1.8.3](https://img.shields.io/badge/Version-v1.8.3-178260?style=flat)
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Go dependencies: 3](https://img.shields.io/badge/Go_dependencies-3-2ed573?style=flat)
@@ -183,6 +183,12 @@ The check reads what the kernel already knows about NVMe drives. It does not tou
 
 Under **Settings**, choose off (default), daily at 09:00, a custom daily time, selected weekdays or a monthly day from 1 to 28. Times follow the server clock. A skipped clock time runs at the first valid minute and a repeated time runs once. Missed checks catch up once. All checks share a one-hour cooldown. The server stores the schedule and cached result in `~/.config/lildashboard/settings.json`.
 
+### Shared settings and activity log
+
+Language, appearance, process sorting/kernel toggle, terminal font (`Dots`/`Mono`), firmware schedule and session duration are stored together in `~/.config/lildashboard/settings.json` (mode `0600`, atomic writes with file locking, preserving unknown fields and never overwriting a corrupt file). Existing browser values and the v1.8.2 session duration in `sessions.json` migrate automatically while the server file does not yet have those keys. Tab-specific restore state (`sessionStorage` IDs for the last open LilChat conversation and SSH session) stays local in each browser tab.
+
+When `-chat` or `-terminal` is enabled, LilDashBoard appends logins, failed attempts, logouts, expirations and setting changes to `~/.local/share/lildashboard/log/events.jsonl` (mode `0600`, rotated at 256 KiB with up to 3 backups). Passwords, tokens, one-time codes, keys, usernames and chat or terminal contents are never logged. The log viewer under **Settings** is only accessible while signed in (with `-chat` enabled, a LilChat login is required).
+
 ### File types
 
 Each drive shows how much space media, programs, archives, source code, documents, databases and everything else use. This is an estimate based on file extension, size and execute permission. LilDashBoard never opens a file. The browser only gets the total size and number of files per group, no names, paths or extensions.
@@ -209,7 +215,7 @@ Turn a provider off with `off`, for example `-codex off`. Values a provider does
 
 ## Languages
 
-English, German, Chinese (simplified), Japanese, Spanish, French, Portuguese and Italian. The page follows the language of your browser and falls back to English. You can also choose one under Settings, the choice is stored in the browser.
+English, German, Chinese (simplified), Japanese, Spanish, French, Portuguese and Italian. The page follows the language of your browser and falls back to English. You can also choose one under Settings; the choice is saved on the server in `settings.json` and shared across your devices.
 
 The texts are in `lang/`. After changing Chinese or Japanese texts, `go test` tells you if characters are missing in the dot font and `fonts/update.go` explains how to add them.
 
