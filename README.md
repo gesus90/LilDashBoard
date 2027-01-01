@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.5.2](https://img.shields.io/badge/Version-v1.5.2-178260?style=flat)
+![Version: v1.6.0](https://img.shields.io/badge/Version-v1.6.0-178260?style=flat)
 ![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Dependencies: none](https://img.shields.io/badge/Dependencies-none-2ed573?style=flat)
@@ -15,6 +15,7 @@ LilDashBoard is a small dashboard for your Linux server. It is a single program 
 - CPU, RAM, disks, temperature, network and uptime
 - System view: load, clock and temperature per core, CPU details, RAM breakdown and modules
 - Process view: all processes with CPU, RAM, status, threads and uptime, sortable and searchable
+- Drives with capacity, SMART health, wear, temperature, firmware and the age of each reading
 - Status of your own services
 - AI usage of Codex, Claude, Gemini, Z.AI and OpenRouter
 - Light and dark theme
@@ -130,6 +131,14 @@ Like a task manager, but read only: LilDashBoard cannot stop or change a process
 
 If your system hides the processes of other users (`hidepid`), they are missing or show as `—`.
 
+## Drives
+
+Opening Drives loads a separate one-minute cache. The dashboard reads Linux sysfs, udev and matching NVMe or ATA logs in `/var/lib/smartmontools/attrlog.*.csv`. It never opens a disk device or polls sleeping HDDs. Serial numbers stay on the server.
+
+Check the age of each reading. Missing values show as `—`. ATA wear and write counters vary by vendor. Rejected commands can increase the error log count even on healthy drives. Firmware shows the installed version only.
+
+If logs are unavailable, see the [optional standalone SMART timer](contrib/smart/). The web server needs no extra privileges.
+
 ## AI usage
 
 LilDashBoard uses the logins that already exist on your server. Set up only what you use:
@@ -158,7 +167,7 @@ The texts are in `lang/`. After changing Chinese or Japanese texts, `go test` te
 ./lildashboard -demo demo
 ```
 
-This writes a static demo to the folder `demo`. It runs on any web host without a server and plays an invented three-minute recording in a loop. All values are made up, nothing comes from your machine.
+This writes a static demo to the folder `demo`. It runs on any web host and loops an invented three-minute recording. The demo reads no server data and saves no preferences.
 
 ## Options
 

@@ -168,3 +168,13 @@ Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
 - gofmt, go vet, go test einschließlich Race-Check, Linux-Builds für amd64 und arm64, arm64 unter QEMU getestet. Headless-Chromium mit Verzögerung, Ausfällen, Serverneustart und Tabwechsel bei 320, 390 und 1440 px, hell und dunkel.
 - Lokal geprüft. Echte Handys, Firefox und Safari blieben ungeprüft.
 - Abnahme und Deployment (Mokona): ein Commit auf v1.5.1, gofmt, go vet, go test, go build erneut fehlerfrei, Diff und Screenshots geprüft; Dienst auf Port 6067, Cloudflare-Demo und Tag v1.5.2 ausgerollt.
+
+## 2027-01-01 – v1.6.0 Laufwerke (Codex)
+
+- Neue Ansicht mit Modell, Kapazität, Firmware, SMART-Zustand, Betriebswerten und Alter der Messung. Fehlerlog-Einträge zählen unabhängig von Medienfehlern.
+- `GET /api/drives` liest beim Öffnen sysfs, udev und passende smartd-Protokolle im Hintergrund. Alle Besucher teilen sich einen Cache für eine Minute. Seriennummern bleiben lokal.
+- Optionaler SMART-Timer unter `contrib/smart/` mit getrenntem Programm und systemd-Beispielen. Keine Installation oder Rechteänderung.
+- Acht Sprachen, Punktzeichen ergänzt, Navigation ab 320 px. Die Demo zeigt sieben erfundene Laufwerke und speichert keine Einstellungen.
+- Geprüft mit gofmt, go vet, go test einschließlich Race-Check, Builds für amd64 und arm64, arm64-Tests unter QEMU und Headless-Chromium in hell und dunkel. Beide lokalen NVMe-Laufwerke mit den Quellen abgeglichen.
+- SATA und Standby mit Testdaten geprüft. Keine echte HDD, kein Lauf des root-Timers, kein Deployment.
+- Abnahme und Deployment (Mokona): ein Commit auf v1.5.2, gofmt, go vet, go test -race, go build erneut fehlerfrei, Diff und Screenshots geprüft, Abgleich mit echten Seriennummern und Keys ohne Treffer; Dienst auf Port 6067, Cloudflare-Demo und Tag v1.6.0 ausgerollt.

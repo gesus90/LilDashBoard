@@ -1,7 +1,7 @@
 // LilDashBoard ist ein kleines, nur lesendes Server-Dashboard für Linux.
 // Hier stehen Messung, HTTP-Server und Weboberfläche, in hardware.go die Werte der
-// Ansicht "System", in processes.go die der Ansicht "Prozesse", in lang.go die Sprachen
-// und in demo.go der Export der statischen Demo.
+// Ansicht "System", in processes.go die der Ansicht "Prozesse", in drives.go die der
+// Ansicht "Laufwerke", in lang.go die Sprachen und in demo.go der Export der statischen Demo.
 package main
 
 import (
@@ -53,7 +53,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.5.2"
+var version = "1.6.0"
 
 // ---------------------------------------------------------------- Werte
 
@@ -1542,6 +1542,7 @@ func newHandler(c *collector) http.Handler {
 		w.Write(*b)
 	})
 	mux.Handle("GET /api/processes", &processReader{})
+	mux.Handle("GET /api/drives", &driveReader{read: func() []drive { return readDrives("") }})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -1934,6 +1935,7 @@ const dotTails = `
 const dotIcons = `
 chip ...#.#.#... ...#.#.#... ..#######.. ###.....### ..#.###.#.. ###.###.### ..#.###.#.. ###.....### ..#######.. ...#.#.#... ...#.#.#...
 cores ..#..#..#.. .#########. .#.......#. ##.....#.## .#...#.#.#. .#...#.#.#. ##.#.#.#.## .#.#.#.#.#. .#.......#. .#########. ..#..#..#..
+drives .#########. #.........# #...###...# #..#...#..# #.#.....#.# #.#..#..#.# #.#.....#.# #..#...#..# #...###...# #.........# .###..####.
 list ###........ #.#.####### ###........ ........... ###........ #.#.#####.. ###........ ........... ###........ #.#.###.... ###........
 search ..#####.... .##...##... ##.....##.. #.......#.. #.......#.. #.......#.. ##.....##.. .##...##... ..#######.. ........##. .........##
 stack .....#..... ...##.##... .##.....##. #.........# .##.....##. #..##.##..# .##..#..##. #..##.##..# .##..#..##. ...##.##... .....#.....
@@ -2243,6 +2245,7 @@ const pageHTML = `<!doctype html>
 <a href="#dashboard" data-t-tip="dashboard"><i class="ic" aria-hidden="true">/*gauge*/</i><span data-t="dashboard"></span></a>
 <a href="#system" data-t-tip="system"><i class="ic" aria-hidden="true">/*cores*/</i><span data-t="system"></span></a>
 <a href="#processes" data-t-tip="processes"><i class="ic" aria-hidden="true">/*list*/</i><span data-t="processes"></span></a>
+<a href="#drives" data-t-tip="drives"><i class="ic" aria-hidden="true">/*drives*/</i><span data-t="drives"></span></a>
 <a href="#usage" data-t-tip="usage"><i class="ic" aria-hidden="true">/*usage*/</i><span data-t="usage"></span></a>
 <a href="#settings" data-t-tip="settings"><i class="ic" aria-hidden="true">/*gear*/</i><span data-t="settings"></span></a>
 </nav>
@@ -2270,6 +2273,11 @@ const pageHTML = `<!doctype html>
 <div id="task-table" role="table" data-t-label="processes"><div class="cols" role="row"></div><div class="pool" role="rowgroup"></div></div>
 <p id="task-note" hidden></p>
 </section>
+</div>
+<div class="row" id="drives" hidden>
+<p id="drive-note" class="card" role="status"><i aria-hidden="true"></i><span></span></p>
+<div id="drive-list"></div>
+<p id="drive-hint" data-t="drive.hint" hidden></p>
 </div>
 <div class="row usage" id="usage" hidden></div>
 <div id="settings" hidden>
@@ -2359,7 +2367,7 @@ header{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:24px;
 .demo .conn{padding:calc(3*var(--p)) calc(6*var(--p));border-radius:9px;background:var(--accent);color:var(--on-accent)}
 .demo .conn .led{display:none}
 
-nav{position:fixed;left:0;top:56px;bottom:0;width:64px;z-index:2;display:flex;flex-direction:column;align-items:center;gap:12px;padding-top:12px;background:var(--panel)}
+nav{position:fixed;left:0;top:56px;bottom:0;width:64px;z-index:2;display:flex;flex-direction:column;align-items:center;gap:12px;padding-top:12px;overflow-y:auto;background:var(--panel)}
 nav a{flex:none;width:36px;height:36px;display:grid;place-items:center;padding-left:var(--p);border-radius:8px;color:var(--muted);text-decoration:none}
 nav a:hover{color:var(--text)}
 nav a[aria-current]{background:var(--nav);color:var(--accent)}
@@ -2453,6 +2461,51 @@ dd{margin-top:3px;white-space:nowrap}
 .cell b{margin-left:auto;color:var(--c,var(--text));font-size:calc(10*var(--big));line-height:1.1;white-space:nowrap}
 .cell.old b{opacity:.5}
 .pips{flex:1 1 56px;max-width:154px;height:8px;background:linear-gradient(90deg,var(--c) var(--on),var(--free) 0);-webkit-mask:radial-gradient(circle,#000 2.5px,transparent 3.1px) 0 0/7px 8px round;mask:radial-gradient(circle,#000 2.5px,transparent 3.1px) 0 0/7px 8px round}
+
+/* Laufwerke */
+#drives{grid-template-columns:minmax(0,1fr);scroll-margin-top:100vh}
+#drive-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:12px}
+#drive-list:empty{display:none}
+.drive{min-width:0;padding:16px;display:flex;flex-direction:column;overflow-wrap:anywhere}
+.drive-label,.drive-state,.drive-wear,.drive-age,.drive dl>div{display:flex;align-items:center;gap:10px}
+.drive-label{gap:14px;flex:auto;padding-bottom:16px}
+.drive-label .ic{font-size:calc(20*var(--p));color:var(--system)}
+.drive-label h2{position:static;display:block;font-size:calc(10*var(--big));line-height:1.15}
+.drive-label p{color:var(--muted);margin-top:4px}
+.drive-state,.drive-wear{color:var(--muted)}
+.drive-state{padding-top:12px;border-top:1px solid var(--line);--health:var(--muted)}
+.drive-state .led{margin-left:auto;background:var(--health)}
+.drive-state.passed{--health:var(--accent)}
+.drive-state.worn{--health:var(--g4)}
+.drive-state.warning,.drive-state.failed{--health:var(--g5)}
+.drive-state b{color:var(--health);text-align:right}
+.drive-wear{margin:10px 0 16px}
+.drive-wear b{color:var(--text);white-space:nowrap}
+.drive-wear .pips{display:block;max-width:none;flex:1}
+.drive dl{grid-template-columns:minmax(0,1fr);height:auto;padding:0;gap:8px;grid-auto-rows:auto}
+.drive dl>div{justify-content:space-between}
+.drive dl dd{margin:0;text-align:right;white-space:normal}
+.drive dl dt{min-width:0}
+.drive dl>div:last-child{margin-top:6px;border-top:1px solid var(--line);padding-top:12px}
+.drive-age,#drive-hint,#drive-note{color:var(--muted)}
+.drive-age{margin-top:8px;gap:6px}
+.drive-age .ic{color:inherit}
+#drive-hint{padding:0 4px;word-break:normal}
+#drive-note{display:flex;gap:14px;justify-content:center;align-items:center;padding:24px 12px}
+#drive-note i{display:none}
+#drive-note.loading i{display:block;width:8px;height:8px;border-radius:50%;margin:0 12px;background:var(--accent);box-shadow:-12px 0 var(--free),12px 0 var(--free)}
+@media (prefers-reduced-motion:no-preference){
+#drive-note.loading i{animation:waiting .72s steps(1) 3}
+@keyframes waiting{
+0%{background:var(--free);box-shadow:-12px 0 var(--accent),12px 0 var(--free)}
+33%{background:var(--accent);box-shadow:-12px 0 var(--free),12px 0 var(--free)}
+66%{background:var(--free);box-shadow:-12px 0 var(--free),12px 0 var(--accent)}
+}}
+@media (max-width:699px){
+.drive{padding:12px}
+#drive-list{gap:10px}
+.drive-label{gap:10px}
+}
 
 /* AI Usage: --n ist die Zahl der Anbieter mit Zeitfenstern, --pad der Rand in den Karten. */
 .usage{--pad:16px;flex:1 0 auto;max-height:1040px;grid-template-columns:repeat(var(--n),minmax(0,1fr));grid-template-rows:1fr auto}
@@ -2732,8 +2785,12 @@ header{position:relative;padding-left:48px;margin-left:0}
 .demo .conn{top:14px;height:28px}
 nav{position:static;width:auto;min-height:62px;margin:0 12px;padding:3px;display:grid;grid-auto-flow:column;align-items:stretch;gap:0;border-radius:12px;box-shadow:var(--shadow)}
 nav a{width:auto;height:auto;min-height:56px;padding:0 4px;text-align:center;align-content:center;gap:calc(2*var(--p));border-radius:9px}
+nav.tight{grid-auto-columns:minmax(0,1fr)}
 nav.tight a{padding:0 2px}
-nav:not(.tight) span,nav [aria-current] span{position:static;width:auto;height:auto;clip-path:none;font-size:calc(10*var(--name,var(--p)));overflow-wrap:normal}
+nav.tight+main h1{position:static;width:auto;height:auto;clip-path:none;font-size:inherit;overflow-wrap:anywhere}
+nav.tight+main .head{gap:10px;flex-wrap:wrap}
+nav.tight+main #host.full{flex-basis:130px}
+nav:not(.tight) span{position:static;width:auto;height:auto;clip-path:none;font-size:calc(10*var(--name,var(--p)));overflow-wrap:normal}
 h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 main{gap:10px}
 .head{min-height:34px;margin-bottom:-10px}
@@ -2832,9 +2889,11 @@ const scriptJS = `
   var LANG_KEY = 'lildashboard-lang';
   var langChoice = 'system', lang = 'en', WORDS = LANGS.en, LOCALE = 'en-GB', FONT = '', fontsReady = 0;
   function stored(key) {
+    if (demo) return null;
     try { return localStorage.getItem(key); } catch (e) { return null; }
   }
   function store(key, v) {
+    if (demo) return;
     try { localStorage.setItem(key, v); } catch (e) { /* gilt dann nur bis zum Neuladen */ }
   }
   // Die erste bekannte Sprache des Browsers in jeder Region (zh-TW ist zh), sonst Englisch.
@@ -3086,7 +3145,7 @@ const scriptJS = `
     dots(brand, 'LilDashBoard', phone ? 1.5 : 3, max, 1);
     // Passen auf dem Handy nicht alle Namen in höchstens zwei Zeilen in die Leiste, wird
     // ihre Schrift feiner, bis hinab zu einem Punktabstand von 1px. Reicht auch das nicht,
-    // bleibt nur der aktuelle Name.
+    // stehen nur die Symbole in der Leiste und der aktuelle Name darunter.
     var nav = document.querySelector('nav'), key = [phone, innerWidth, P, lang, fontsReady, nav.querySelectorAll('[hidden]').length].join();
     if (nav.fitKey === key) return;
     nav.fitKey = key;
@@ -4238,6 +4297,111 @@ const scriptJS = `
     if (c[1].matches(':hover')) $('tip').hidden = true; // gehörte zur vorigen Zeile
   }
 
+  // ---- Laufwerke
+
+  // Eigener Takt nur in der sichtbaren Ansicht. Beim Nachladen bleiben
+  // die letzten Karten samt Alter stehen. Der Status-Abruf wartet nie mit.
+  var driveRequest, driveTimer, driveData, driveClock, driveError, driveRetry = 300;
+  function stopDrives() {
+    clearTimeout(driveTimer);
+    if (driveRequest) driveRequest.abort();
+    driveRequest = null;
+    driveRetry = 300;
+  }
+  async function loadDrives() {
+    if (view !== 'drives' || document.hidden || driveRequest) return;
+    var abort = driveRequest = new AbortController(), delay = 60000;
+    var limit = setTimeout(function () { abort.abort(); }, 10000);
+    try {
+      var update;
+      if (demo) {
+        update = demo.drives();
+      } else {
+        var res = await fetch('api/drives', { signal: abort.signal, cache: 'no-store' });
+        if (!res.ok) throw new Error();
+        update = await res.json();
+      }
+      if (driveRequest !== abort) return;
+      if (update.drives) {
+        driveData = update.drives;
+        driveClock = update.now - Date.now();
+      }
+      driveError = false;
+      if (update.pending) {
+        delay = driveRetry;
+        driveRetry = Math.min(driveRetry * 2, 5000);
+      } else driveRetry = 300;
+    } catch (e) {
+      if (driveRequest !== abort) return;
+      driveError = true;
+      delay = 10000;
+    } finally {
+      clearTimeout(limit);
+    }
+    driveRequest = null;
+    drawDrives();
+    if (!demo) driveTimer = setTimeout(loadDrives, delay);
+  }
+
+  // Herstellerangaben und SMART-Schreibvolumen in dezimalen Einheiten.
+  function driveSize(v) {
+    if (!has(v)) return '—';
+    var i = 0;
+    while (v >= 1000 && i < 6) { v /= 1000; i++; }
+    return joined(dec(v, v < 100 ? 1 : 0) + ' ' + ['B', 'kB', 'MB', 'GB', 'TB', 'PB', 'EB'][i]);
+  }
+  function driveCard(d) {
+    var card = el('section', 'card drive'), label = el('div', 'drive-label');
+    var icon = el('i', 'ic', d.kind === 'SSD' ? '/*disk*/' : '/*drives*/'), info = el('div');
+    icon.setAttribute('aria-hidden', 'true');
+    info.append(el('h2', 'own', d.model || '—'), el('p', '', items(d.name, d.kind || '—', d.size ? driveSize(d.size) : '—')));
+    label.append(icon, info);
+
+    var status = el('p', 'drive-state ' + d.health);
+    status.append(el('span', '', 'SMART'), el('i', 'led'), el('b', '', d.health ? t('drive.' + d.health) : '—'));
+    var wear = el('p', 'drive-wear'), meter = el('i', 'pips');
+    meter.style.setProperty('--c', has(d.wear) ? heat(d.wear / 100) : C.free);
+    meter.style.setProperty('--on', Math.min(100, d.wear || 0) + '%');
+    wear.append(el('span', '', t('drive.wear')), meter, el('b', '', pct(d.wear)));
+
+    function count(v) { return has(v) ? v.toLocaleString(LOCALE) : '—'; }
+    var list = el('dl');
+    facts(list, [
+      [t('drive.hours'), has(d.hours) ? joined(count(d.hours) + ' h') : '—'],
+      [t('drive.temp'), has(d.temp) ? joined(d.temp + ' °C') : '—'],
+      [t('drive.written'), driveSize(d.written)],
+      [t('drive.spare'), pct(d.spare)],
+      [t('drive.cycles'), count(d.cycles)],
+      [t('drive.unsafe'), count(d.unsafe)],
+      [t('drive.media'), count(d.media), d.media > 0 ? C.g5 : ''],
+      [t('drive.log'), count(d.logEntries)],
+      [t('drive.firmware'), d.firmware || '—']
+    ]);
+    var time = el('p', 'drive-age'), clock = el('i', 'ic', '/*clock*/');
+    clock.setAttribute('aria-hidden', 'true');
+    time.append(clock, el('span'));
+    card.append(label, status, wear, list, time);
+    return card;
+  }
+  function drawDrives() {
+    var box = $('drive-list'), note = $('drive-note'), empty = driveData && !driveData.length;
+    note.hidden = !!driveData && !empty && !driveError;
+    note.classList.toggle('loading', !driveData && !driveError);
+    setText(note.lastChild, driveError ? say('unavailable') : empty ? t('nodata') : t('drive.loading'));
+    if (!driveData) return;
+    var key = [lang, LOCALE, root.dataset.theme].join();
+    if (box.data !== driveData || box.key !== key) {
+      box.replaceChildren.apply(box, driveData.map(driveCard));
+      box.key = key;
+      box.data = driveData;
+      $('drive-hint').hidden = !driveData.some(function (d) { return d.logEntries > 0; });
+    }
+    driveData.forEach(function (d, i) {
+      var age = d.at ? ago(Date.now() + driveClock - d.at) : '—';
+      setText(box.children[i].lastChild.lastChild, t('drive.age', { age: age }));
+    });
+  }
+
   // ---- Dienste
 
   var serviceKey = null;
@@ -4646,6 +4810,7 @@ const scriptJS = `
     pitch();
     var d = data;
     if (line) { switchView(); title(); }
+    if (view === 'drives') { drawDrives(); return; }
     if (view === 'settings') { drawLooks(); return; }
     if (view === 'processes') { drawTasks(d); return; } // zeigt auch das Warten auf die erste Antwort
     if (!d) return;
@@ -4681,8 +4846,8 @@ const scriptJS = `
 
   // Das Alter zählt ab dem letzten Empfang, die Ausfallfrist nur im sichtbaren Tab.
   var demo = window.lilDemo, linkState = 'connecting', lastReply = 0, expiry = 0;
-  function sinceReply() {
-    var s = Math.max(0, Math.floor((Date.now() - lastReply) / 1000));
+  function ago(ms) {
+    var s = Math.max(0, Math.floor(ms / 1000));
     if (s < 60) return t('ago.s', { n: s });
     if (s < 3600) return t('ago.m', { n: Math.floor(s / 60) });
     if (s < 86400) return t('ago.h', { n: Math.floor(s / 3600) });
@@ -4692,7 +4857,7 @@ const scriptJS = `
     var c = $('conn').firstChild, offline = linkState === 'offline';
     c.firstChild.className = 'led' + { connecting: ' wait', online: '', delayed: ' delayed', offline: ' off' }[linkState];
     setText(c.lastChild, demo ? 'Demo' : offline ? say('offline') : t(linkState));
-    setText($('age'), offline && lastReply ? sinceReply() : '');
+    setText($('age'), offline && lastReply ? ago(Date.now() - lastReply) : '');
     root.classList.toggle('demo', !!demo);
     $('main').classList.toggle('stale', offline);
     if (view === 'processes' && !tasks) $('task-note').hidden = offline;
@@ -4756,9 +4921,14 @@ const scriptJS = `
     clearTimeout(timer);
     if (request) { request.abort(); request = null; }
     if (document.hidden || e.type === 'pagehide') {
+      stopDrives();
       clearTimeout(expiry);
       expiry = 0;
       return;
+    }
+    if (e.type !== 'pageshow' || e.persisted) {
+      stopDrives();
+      loadDrives();
     }
     if (!expiry) {
       if (linkState === 'offline') {
@@ -4770,20 +4940,22 @@ const scriptJS = `
     poll();
   }
 
-  // Fünf Ansichten, gewählt über die Adresse. Ohne oder mit fremdem Anker gilt
+  // Sechs Ansichten, gewählt über die Adresse. Ohne oder mit fremdem Anker gilt
   // das Dashboard, ebenso #usage, wenn alle Anbieter abgeschaltet sind.
-  var VIEWS = ['dashboard', 'system', 'processes', 'usage', 'settings'], view = '';
+  var VIEWS = ['dashboard', 'system', 'processes', 'drives', 'usage', 'settings'], view = '';
   function switchView() {
     var on = !data || !!data.usage, next = location.hash.slice(1);
     if (VIEWS.indexOf(next) < 0 || (next === 'usage' && !on)) next = 'dashboard';
     document.querySelector('nav a[href="#usage"]').hidden = !on;
     if (next !== view) {
       view = next;
+      stopDrives();
+      loadDrives();
       tasks = null; // beim nächsten Öffnen wäre die Liste veraltet
       endHover();
       $('main').dataset.view = view;
       VIEWS.forEach(function (id) { $(id).hidden = id !== view; });
-      document.querySelector('.scale').hidden = view === 'settings';
+      document.querySelector('.scale').hidden = view === 'settings' || view === 'drives';
       document.querySelectorAll('nav a').forEach(function (a) {
         if (a.hash === '#' + view) a.setAttribute('aria-current', 'page');
         else a.removeAttribute('aria-current');
@@ -4791,7 +4963,7 @@ const scriptJS = `
     }
     setText(document.querySelector('h1'), t(view));
     // Der Name des Servers steht in einem eigenen Feld, er folgt nicht der Sprache.
-    var live = view === 'system' || view === 'processes', own = !demo && (view === 'dashboard' || live), rest = '';
+    var live = view === 'system' || view === 'processes', own = !demo && (view === 'dashboard' || view === 'drives' || live), rest = '';
     if (demo) rest = t('demo');
     else if (live && data) rest = '\u00a0· ' + t('asof', { time: moment(data.history.now) });
     else if (view === 'usage') rest = t('asof', { time: usageTime() });
@@ -4833,7 +5005,7 @@ const scriptJS = `
         applyTheme();
       });
     });
-    document.querySelectorAll('.value, dd').forEach(function (n) { dots(n, '—', mode() === 'm' ? 1.5 : 2, 100); });
+    document.querySelectorAll('.value, #server dd').forEach(function (n) { dots(n, '—', mode() === 'm' ? 1.5 : 2, 100); });
     document.querySelectorAll('canvas.plot').forEach(function (cv) { watcher.observe(cv); });
     document.querySelectorAll('.plot[tabindex]').forEach(bindHover);
     addEventListener('scroll', function () { endHover(); $('tip').hidden = true; }, { passive: true });

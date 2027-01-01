@@ -1,0 +1,18 @@
+[Unit]
+Description=Read SMART counters for LilDashBoard
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/libexec/lildashboard-smart
+RuntimeDirectory=lildashboard-smart
+RuntimeDirectoryPreserve=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_RAWIO
+StandardOutput=null
+StandardError=null

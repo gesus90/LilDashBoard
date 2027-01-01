@@ -23,7 +23,7 @@ func writeDemo(dir string) error {
 	return nil
 }
 
-// demoJS ersetzt /api/status und /api/processes durch eine erfundene Aufnahme von drei
+// demoJS ersetzt die API durch eine erfundene Aufnahme von drei
 // Minuten im selben Format wie snapshot und processList: ruhig, ein Download, ein Rechenjob mit voller CPU und viel RAM,
 // Ergebnis schreiben und hochladen, wieder ruhig. Alle Kurven sind über die Länge der
 // Schleife periodisch, deshalb gibt es an ihrem Ende keinen Sprung. Welches Bild
@@ -202,7 +202,27 @@ const demoJS = `
     return { label: label, kind: kind, mount: label ? '/mnt/' + label : '/', used: share * total, total: total };
   }
 
-  window.lilDemo = { status: status, processes: function () {
+  // Dieselben sieben Laufwerke wie in der Speicherplatzkarte, vor dem
+  // Formatieren. SMART-Werte ändern sich langsamer als die übrige Demo.
+  function drives() {
+    var now = Date.now(), at = Math.floor(now / (30 * MINUTE)) * 30 * MINUTE;
+    return { now: now, drives: [
+      { name: 'nvme0n1', kind: 'SSD', model: 'Orbit M1', size: 1e12, firmware: 'M1.04', at: at,
+        health: 'passed', hours: 3510, temp: 38, wear: 6, spare: 100, written: 14.8e12, cycles: 76, unsafe: 2, media: 0, logEntries: 31 },
+      { name: 'nvme1n1', kind: 'SSD', model: 'Orbit Pro', size: 2e12, firmware: 'P2.08', at: at,
+        health: 'worn', hours: 36214, temp: 51, wear: 102, spare: 74, written: 1.24e15, cycles: 612, unsafe: 17, media: 0, logEntries: 0 },
+      { name: 'sda', kind: 'HDD', model: 'Fjord 20', size: 20e12, firmware: 'F3.02', at: at, health: 'standby' },
+      { name: 'sdb', kind: 'HDD', model: 'Fjord 18', size: 18e12, firmware: 'F3.01', at: at,
+        health: 'passed', hours: 12137, temp: 32, cycles: 144 },
+      { name: 'sdc', kind: 'HDD', model: 'Fjord 18', size: 18e12, firmware: 'F3.01', at: at,
+        health: 'passed', hours: 12131, temp: 33, cycles: 139 },
+      { name: 'sdd', kind: 'HDD', model: 'Fjord 12', size: 12e12, firmware: 'F2.13', at: at - HOUR,
+        health: 'passed', hours: 8050, temp: 28, cycles: 574 },
+      { name: 'sde', kind: 'SSD', model: 'Pulse S5', size: 500e9, firmware: 'S5.07', at: at,
+        health: 'passed', hours: 2486, temp: 41, cycles: 64 }
+    ] };
+  }
+  window.lilDemo = { status: status, drives: drives, processes: function () {
     var now = Date.now(), i = loop(Math.floor(now / 1000 / STEP));
     return processes(now, i, memory(tape.ram[i] / 100));
   } };
