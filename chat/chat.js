@@ -4,7 +4,8 @@
     var headers = panel.querySelectorAll('.chat-provider');
     var providers = [], provider, model, level = '', yolo = false, sessions = [], current = '', archive = false;
     var parts = new Map(), busy = false, sending = false, locale, usageStamp, host;
-    var names = { opencode: 'OpenCode Zen', 'zai-coding-plan': 'Z.AI', openrouter: 'OpenRouter' };
+    var names = { opencode: 'OpenCode Zen', 'zai-coding-plan': 'Z.AI', openrouter: 'OpenRouter', codex: 'OpenAI Codex', claude: 'Anthropic Claude' };
+    var logos = { 'zai-coding-plan': 'zai', openrouter: 'openrouter', codex: 'codex', claude: 'claude' };
     function label(key) { return t('chat.' + key); }
     function button(text, fn, cls) {
       var b = el('button', cls, text);
@@ -20,16 +21,18 @@
     function providerName(id) {
       return Object.hasOwn(names, id) ? names[id] : label('unknown');
     }
+    // Das Programm hinter einem Anbieter. Eine Session bleibt immer bei ihrem.
+    function agent(id) { return id === 'codex' ? 'Codex' : id === 'claude' ? 'Claude Code' : 'OpenCode'; }
     function logo(id) {
       if (id === 'opencode') return icon('/*zen*/');
-      if (id !== 'openrouter' && id !== 'zai-coding-plan') {
+      if (!Object.hasOwn(logos, id)) {
         var neutral = icon();
         neutral.classList.add('chat-unknown');
         return neutral;
       }
       var i = el('span');
       // Nur die eingebetteten, statischen SVGs einsetzen.
-      i.innerHTML = PROVIDERS[id === 'openrouter' ? 'openrouter' : 'zai'][1];
+      i.innerHTML = PROVIDERS[logos[id]][1];
       if (id === 'openrouter') i.firstChild.classList.add('chat-router');
       return i.firstChild;
     }
@@ -100,7 +103,7 @@
       list.replaceChildren();
       providers.forEach(function (p) {
         var matches = p.models.filter(function (m) {
-          return [names[p.id], m.name, m.id].join(' ').toLowerCase().includes(q);
+          return [names[p.id], agent(p.id), m.name, m.id].join(' ').toLowerCase().includes(q);
         });
         var group = el('div'), head = el('div', 'chat-group');
         var link = button('', function () {
@@ -117,12 +120,14 @@
         link.append(logo(p.id), el('span', '', names[p.id]), el('small', '', matches.length));
         rail.append(link);
         if (!matches.length && !p.reason) return;
-        head.append(logo(p.id), el('span', '', names[p.id]), el('small', '', 'OpenCode'));
+        head.append(logo(p.id), el('span', '', names[p.id]), el('small', '', agent(p.id)));
         group.append(head);
         if (p.reason) group.append(el('p', '', label(p.reason)));
         matches.forEach(function (m) {
           var b = button(m.id, function () {
             if (m !== model) level = '';
+            var session = selected();
+            if (session && agent(p.id) !== agent((session.model || {}).providerID)) fresh();
             provider = p;
             model = m;
             controls();
@@ -259,6 +264,13 @@
       $('chat-error').textContent = input.value = '';
       input.style.height = '';
     }
+    // Codex, Claude und OpenCode können Sessions nicht voneinander übernehmen.
+    function fresh() {
+      var draft = input.value;
+      clearChat();
+      input.value = draft;
+      recent();
+    }
     $('chat-new').onclick = $('chat-create').onclick = function () {
       manager.close();
       clearChat();
@@ -288,7 +300,7 @@
       var s = p.state, title = el('div'), arg = s.input || {};
       node.className = 'chat-box chat-tool';
       title.append(el('span', '', arg.command ? '$ ' + arg.command : p.tool + ' ' + (arg.filePath || arg.pattern || s.title || '')),
-        el('b', '', s.status === 'completed' ? label('done') : s.status === 'error' ? label('failed') : t('code.running')));
+        el('b', '', s.status === 'completed' ? label('done') : s.status === 'error' ? label('failed') : s.status === 'rejected' ? label('rejected') : t('code.running')));
       node.replaceChildren(title);
       if (s.output || s.error) node.append(el('pre', '', s.output || s.error));
     }
@@ -325,7 +337,7 @@
           if (answers.every(function (a) { return a.length; })) send({ action: 'answer', id: r.id, answers: answers });
         }, 'chat-on'));
       } else {
-        var text = el('div', '', 'OpenCode · ' + r.permission);
+        var text = el('div', '', agent(((selected() || {}).model || {}).providerID) + ' · ' + r.permission);
         text.append(el('code', '', (r.patterns || []).join('\n')));
         box.append(text, button(label('allow'), function () { send({ action: 'allow', id: r.id }); }, 'chat-on'));
       }
@@ -414,7 +426,7 @@
         case 'retry': setText($('chat-thinking').lastChild, label('retry')); break;
         case 'error':
           sending = input.readOnly = false;
-          $('chat-error').textContent = label(d === 'model' ? 'modelError' : 'error');
+          $('chat-error').textContent = label(d === 'model' ? 'modelError' : d === 'forked' ? 'forked' : 'error');
           manager.close();
           controls();
           break;

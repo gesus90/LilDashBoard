@@ -65,6 +65,7 @@ main[data-view=chat]{height:calc(100dvh - 56px);min-height:500px}
 .chat-tool>div{display:flex;align-items:baseline;gap:12px;justify-content:space-between}
 .chat-tool b{color:var(--accent);flex:none}
 .chat-tool pre,.chat-request code{display:block;white-space:pre-wrap;font:13px/1.55 ui-monospace,monospace}
+.chat-request code{max-height:min(40dvh,320px);overflow:auto}
 .chat-tool pre{max-height:240px;overflow:auto;margin-top:6px;color:var(--muted)}
 .chat-request,#chat-thinking{margin:12px 0 0 38px}
 .chat-request{border-color:var(--accent);gap:10px}
@@ -166,5 +167,6 @@ main[data-view=chat]{height:calc(100dvh - 56px);min-height:500px}
  #chat .chat-request>div{flex-basis:100%}
  #chat .chat-actions button{font-size:13px}
  #chat #chat-text{font-size:16px}
- #chat-choices{flex-direction:column}
+ #chat-choices{flex-flow:column}
+ #chat-choices>small{flex-basis:auto}
 }

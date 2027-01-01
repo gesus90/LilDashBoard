@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,10 +20,16 @@ type chatCommand struct {
 }
 
 type chatSession struct {
-	api         *openCode
+	options     chatOptions
+	api         *openCode // nil, wenn OpenCode fehlt
+	offline     string    // Grund dafür
+	agents      map[string]chatAgent
+	store       *chatStore
+	logins      []string // Token von Codex und Claude
 	write       func([]byte) error
 	providers   []chatProvider
 	sessions    map[string]*chatSummary
+	listed      []chatSummary // zuletzt von OpenCode gemeldet
 	current     string
 	busy, yolo  bool
 	userMessage string
@@ -64,24 +71,26 @@ type chatSelection struct {
 }
 
 type chatPart struct {
-	ID        string `json:"id"`
-	SessionID string `json:"sessionID"`
-	MessageID string `json:"messageID"`
-	Type      string `json:"type"`
-	Text      string `json:"text,omitempty"`
-	Synthetic bool   `json:"synthetic,omitempty"`
-	Tool      string `json:"tool,omitempty"`
-	State     *struct {
-		Status string `json:"status"`
-		Title  string `json:"title"`
-		Input  struct {
-			Command string `json:"command"`
-			File    string `json:"filePath"`
-			Pattern string `json:"pattern"`
-		} `json:"input"`
-		Output string `json:"output"`
-		Error  string `json:"error"`
-	} `json:"state,omitempty"`
+	ID        string         `json:"id"`
+	SessionID string         `json:"sessionID"`
+	MessageID string         `json:"messageID"`
+	Type      string         `json:"type"`
+	Text      string         `json:"text,omitempty"`
+	Synthetic bool           `json:"synthetic,omitempty"`
+	Tool      string         `json:"tool,omitempty"`
+	State     *chatToolState `json:"state,omitempty"`
+}
+
+type chatToolState struct {
+	Status string `json:"status"`
+	Title  string `json:"title"`
+	Input  struct {
+		Command string `json:"command"`
+		File    string `json:"filePath"`
+		Pattern string `json:"pattern"`
+	} `json:"input"`
+	Output string `json:"output"`
+	Error  string `json:"error"`
 }
 
 func (p chatPart) visible() bool {
@@ -90,29 +99,35 @@ func (p chatPart) visible() bool {
 
 type chatMessage struct {
 	Info struct {
-		ID    string `json:"id"`
-		Role  string `json:"role"`
-		Error *struct {
-			Name string `json:"name"`
-		} `json:"error,omitempty"`
+		ID    string     `json:"id"`
+		Role  string     `json:"role"`
+		Error *chatError `json:"error,omitempty"`
 	} `json:"info"`
 	Parts []chatPart `json:"parts"`
 }
 
+type chatError struct {
+	Name string `json:"name"`
+}
+
 type chatRequest struct {
-	ID         string   `json:"id"`
-	SessionID  string   `json:"sessionID"`
-	Permission string   `json:"permission,omitempty"`
-	Patterns   []string `json:"patterns,omitempty"`
-	Questions  []struct {
-		Question string `json:"question"`
-		Multiple bool   `json:"multiple"`
-		Custom   *bool  `json:"custom"`
-		Options  []struct {
-			Label       string `json:"label"`
-			Description string `json:"description"`
-		} `json:"options"`
-	} `json:"questions,omitempty"`
+	ID         string         `json:"id"`
+	SessionID  string         `json:"sessionID"`
+	Permission string         `json:"permission,omitempty"`
+	Patterns   []string       `json:"patterns,omitempty"`
+	Questions  []chatQuestion `json:"questions,omitempty"`
+}
+
+type chatQuestion struct {
+	Question string       `json:"question"`
+	Multiple bool         `json:"multiple"`
+	Custom   *bool        `json:"custom"`
+	Options  []chatOption `json:"options"`
+}
+
+type chatOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description"`
 }
 
 type chatFields map[string]any
@@ -123,14 +138,46 @@ func (c *chatSession) send(kind string, data any) error {
 		return err
 	}
 	// Auch in Werkzeugausgaben oder im Verlauf können Zugangsdaten auftauchen.
-	for _, secret := range c.api.secrets {
+	for _, secret := range c.secrets() {
 		quoted, _ := json.Marshal(secret)
 		msg = bytes.ReplaceAll(msg, quoted[1:len(quoted)-1], []byte("[…]"))
 	}
 	return c.write(msg)
 }
 
+func (c *chatSession) secrets() []string {
+	if c.api == nil {
+		return c.logins
+	}
+	return append(c.api.secrets[:len(c.api.secrets):len(c.api.secrets)], c.logins...)
+}
+
+// readLogins folgt den Token, die eine CLI zwischendurch erneuert.
+func (c *chatSession) readLogins() {
+	for _, path := range c.options.logins() {
+		for _, secret := range loginSecrets(path) {
+			if !slices.Contains(c.logins, secret) {
+				c.logins = append(c.logins, secret)
+			}
+		}
+	}
+}
+
+// agent ist der Adapter einer eigenen Session von Codex oder Claude. Ohne
+// Eintrag in der Liste gehört sie OpenCode.
+func (c *chatSession) agent(id string) (agent chatAgent, s *chatSummary) {
+	if s = c.store.find(id); s != nil {
+		agent = c.agents[s.Model.Provider]
+	}
+	return agent, s
+}
+
+func isAgent(provider string) bool { return provider == "codex" || provider == "claude" }
+
+// init meldet die Modelle. Die Gründe für fehlende Agenten stehen schon in providers.
 func (c *chatSession) init() error {
+	ready := c.providers
+	c.providers = nil
 	var result struct {
 		Providers []struct {
 			ID     string
@@ -141,11 +188,16 @@ func (c *chatSession) init() error {
 			}
 		}
 	}
-	if err := c.api.call("GET", "/config/providers", nil, &result); err != nil {
-		return err
+	if c.api != nil {
+		if err := c.api.call("GET", "/config/providers", nil, &result); err != nil {
+			return err
+		}
 	}
 	for _, id := range []string{"opencode", "zai-coding-plan", "openrouter"} {
-		p := chatProvider{ID: id, Reason: c.api.missing[id], Models: []chatModel{}}
+		p := chatProvider{ID: id, Reason: c.offline, Models: []chatModel{}}
+		if c.api != nil {
+			p.Reason = c.api.missing[id]
+		}
 		if p.Reason == "" {
 			for _, provider := range result.Providers {
 				if provider.ID != id {
@@ -181,7 +233,8 @@ func (c *chatSession) init() error {
 		}
 		c.providers = append(c.providers, p)
 	}
-	if err := c.send("ready", chatFields{"providers": c.providers, "folder": c.api.folder}); err != nil {
+	c.providers = append(c.providers, ready...)
+	if err := c.send("ready", chatFields{"providers": c.providers, "folder": c.options.folder()}); err != nil {
 		return err
 	}
 	return c.list()
@@ -218,24 +271,49 @@ func (c *chatSession) validModel(cmd chatCommand) bool {
 var chatID = regexp.MustCompile(`^(ses|per|que)_[a-zA-Z0-9_-]{1,128}$`)
 
 func (c *chatSession) list() error {
-	var list []chatSummary
-	if err := c.api.call("GET", "/session?roots=true&limit=1000", nil, &list); err != nil {
-		return err
+	list := []chatSummary{}
+	if c.api != nil {
+		if err := c.api.call("GET", "/session?roots=true&limit=1000", nil, &list); err != nil {
+			return err
+		}
 	}
-	c.sessions = make(map[string]*chatSummary, len(list))
-	for i := range list {
-		s := &list[i]
+	for _, s := range list {
 		if !chatID.MatchString(s.ID) || !strings.HasPrefix(s.ID, "ses_") {
 			return errOpenCode
 		}
-		c.sessions[s.ID] = s
+	}
+	c.listed = list
+	return c.publish()
+}
+
+// publish genügt, wenn sich nur Sessions von Codex oder Claude geändert haben.
+// Ihre Aufträge hängen so nicht von OpenCode ab.
+func (c *chatSession) publish() error {
+	list := append([]chatSummary{}, c.listed...)
+	c.sessions = make(map[string]*chatSummary, len(list))
+	for i := range list {
+		c.sessions[list[i].ID] = &list[i]
+	}
+	if c.store != nil {
+		for i := range c.store.list {
+			c.sessions[c.store.list[i].ID] = &c.store.list[i]
+		}
+		list = append(list, c.store.list...)
 	}
 	return c.send("sessions", list)
 }
 
 func (c *chatSession) history() error {
 	var list []chatMessage
-	if err := c.api.call("GET", "/session/"+c.current+"/message", nil, &list); err != nil {
+	if agent, s := c.agent(c.current); s != nil {
+		if agent == nil {
+			return errAgent
+		}
+		var err error
+		if list, err = agent.history(c.current); err != nil {
+			return err
+		}
+	} else if err := c.api.call("GET", "/session/"+c.current+"/message", nil, &list); err != nil {
 		return err
 	}
 	for i, m := range list {
@@ -249,6 +327,10 @@ func (c *chatSession) command(cmd chatCommand) error {
 		switch cmd.Action {
 		case "abort":
 			c.yolo = false
+			if agent, _ := c.agent(c.current); agent != nil {
+				agent.abort()
+				return nil
+			}
 			return c.api.call("POST", "/session/"+c.current+"/abort", nil, nil)
 		case "allow", "reject", "answer":
 			return c.reply(cmd)
@@ -276,6 +358,9 @@ func (c *chatSession) command(cmd chatCommand) error {
 		return c.history()
 	}
 	if cmd.Action == "fork" {
+		if agent, s := c.agent(cmd.ID); s != nil {
+			return c.forkAgent(agent, *s)
+		}
 		var fork chatSummary
 		if err := c.api.call("POST", "/session/"+cmd.ID+"/fork", chatFields{}, &fork); err != nil {
 			return err
@@ -293,6 +378,7 @@ func (c *chatSession) command(cmd chatCommand) error {
 		if title == "" || len([]rune(title)) > 160 {
 			return errOpenCode
 		}
+		cmd.Text = title
 		patch = chatFields{"title": title}
 	case "pin", "unpin":
 		patch = chatFields{"metadata": chatFields{"pinned": cmd.Action == "pin"}}
@@ -307,30 +393,134 @@ func (c *chatSession) command(cmd chatCommand) error {
 	default:
 		return errOpenCode
 	}
+	if cmd.Action == "delete" {
+		// Verzweigungen stehen in der Liste hinter ihrem Ursprung und gehen zuerst.
+		place := func(id string) int {
+			return slices.IndexFunc(c.store.all(), func(s chatSummary) bool { return s.ID == id })
+		}
+		slices.SortStableFunc(ids, func(a, b string) int { return place(b) - place(a) })
+	}
+	foreign := false // auch Sessions von OpenCode
 	for _, id := range ids {
-		if err := c.api.call(method, "/session/"+id, patch, nil); err != nil {
+		var err error
+		if agent, s := c.agent(id); s != nil {
+			err = c.manageAgent(agent, s, cmd)
+		} else {
+			foreign = true
+			err = c.api.call(method, "/session/"+id, patch, nil)
+		}
+		if err != nil {
 			if len(ids) > 1 {
 				c.list()
 			}
 			return err
 		}
 	}
+	if !foreign {
+		return c.publish()
+	}
 	return c.list()
+}
+
+// manageAgent ändert die eigene Liste. Nur Löschen erreicht auch die CLI.
+func (c *chatSession) manageAgent(agent chatAgent, s *chatSummary, cmd chatCommand) error {
+	switch cmd.Action {
+	case "rename":
+		s.Title = cmd.Text
+	case "pin", "unpin":
+		s.Metadata.Pinned = cmd.Action == "pin"
+	case "archive":
+		s.Time.Archived = time.Now().UnixMilli()
+	case "restore":
+		s.Time.Archived = 0
+	case "delete":
+		if agent == nil {
+			return errAgent // ohne CLI bliebe der Verlauf liegen
+		}
+		if err := agent.remove(s.ID); err != nil {
+			return err
+		}
+		c.store.remove(s.ID)
+	default:
+		return errAgent
+	}
+	return c.store.save()
+}
+
+func (c *chatSession) forkAgent(agent chatAgent, s chatSummary) error {
+	if agent == nil {
+		return errAgent
+	}
+	var err error
+	if s.ID, err = agent.fork(s.ID); err != nil {
+		return err
+	}
+	s.Title = strings.TrimSuffix(s.Title, " (2)") + " (2)"
+	s.Time.Updated, s.Time.Archived, s.Metadata.Pinned = time.Now().UnixMilli(), 0, false
+	c.store.list = append(c.store.list, s)
+	if err = errors.Join(c.store.save(), c.publish()); err != nil {
+		return err
+	}
+	return c.command(chatCommand{Action: "open", ID: s.ID})
+}
+
+func (c *chatSession) title(text string) string {
+	for _, secret := range c.secrets() {
+		text = strings.ReplaceAll(text, secret, "[…]")
+	}
+	title := []rune(strings.Join(strings.Fields(text), " "))
+	return string(title[:min(64, len(title))])
+}
+
+func (c *chatSession) promptAgent(cmd chatCommand) error {
+	agent, s := c.agent(cmd.ID)
+	if cmd.ID == "" {
+		agent = c.agents[cmd.Provider]
+	} else if s == nil || s.Time.Archived > 0 || s.Model.Provider != cmd.Provider {
+		return errAgent
+	}
+	if agent == nil {
+		return errAgent
+	}
+	id, err := agent.prompt(cmd)
+	if err != nil {
+		return err
+	}
+	// Ab hier läuft der Auftrag. Das Trennen bricht ihn auch nach einem Fehler ab.
+	c.begin(id, cmd.Yolo)
+	if s == nil {
+		c.store.list = append(c.store.list, chatSummary{ID: id, Title: c.title(cmd.Text)})
+		s = &c.store.list[len(c.store.list)-1]
+	}
+	s.Time.Updated = time.Now().UnixMilli()
+	s.Model = chatSelection{ID: cmd.Model, Provider: cmd.Provider, Variant: cmd.Variant}
+	if err := errors.Join(c.store.save(), c.publish()); err != nil {
+		agent.abort()
+		return err
+	}
+	return c.send("started", id)
+}
+
+func (c *chatSession) begin(id string, yolo bool) {
+	c.current = id
+	c.busy, c.yolo = true, yolo
+	c.userMessage = ""
+	c.tails = map[string]string{}
+	c.pending = map[string]string{}
 }
 
 func (c *chatSession) prompt(cmd chatCommand) error {
 	if strings.TrimSpace(cmd.Text) == "" || !c.validModel(cmd) {
 		return errOpenCode
 	}
+	c.readLogins()
+	if isAgent(cmd.Provider) {
+		return c.promptAgent(cmd)
+	}
 	if cmd.ID == "" {
-		text := cmd.Text
-		for _, secret := range c.api.secrets {
-			text = strings.ReplaceAll(text, secret, "[…]")
-		}
-		title := []rune(strings.Join(strings.Fields(text), " "))
 		var s chatSummary
 		create := chatFields{
-			"title": string(title[:min(64, len(title))]),
+			"title": c.title(cmd.Text),
 			"model": chatSelection{ID: cmd.Model, Provider: cmd.Provider, Variant: cmd.Variant},
 		}
 		if err := c.api.call("POST", "/session", create, &s); err != nil {
@@ -341,7 +531,7 @@ func (c *chatSession) prompt(cmd chatCommand) error {
 		}
 		cmd.ID = s.ID
 	}
-	if s := c.sessions[cmd.ID]; s == nil || s.Time.Archived > 0 {
+	if s := c.sessions[cmd.ID]; s == nil || s.Time.Archived > 0 || c.store.find(cmd.ID) != nil {
 		return errOpenCode
 	}
 	c.current = cmd.ID
@@ -353,10 +543,7 @@ func (c *chatSession) prompt(cmd chatCommand) error {
 	if err := c.api.call("POST", "/session/"+cmd.ID+"/prompt_async", body, nil); err != nil {
 		return err
 	}
-	c.busy, c.yolo = true, cmd.Yolo
-	c.userMessage = ""
-	c.tails = map[string]string{}
-	c.pending = map[string]string{}
+	c.begin(cmd.ID, cmd.Yolo)
 	return c.send("started", cmd.ID)
 }
 
@@ -383,7 +570,11 @@ func (c *chatSession) reply(cmd chatCommand) error {
 	default:
 		return errOpenCode
 	}
-	if err := c.api.call("POST", path, body, nil); err != nil {
+	if agent, _ := c.agent(c.current); agent != nil {
+		if err := agent.reply(cmd); err != nil {
+			return err
+		}
+	} else if err := c.api.call("POST", path, body, nil); err != nil {
 		return err
 	}
 	delete(c.pending, cmd.ID)
@@ -415,11 +606,12 @@ func (c *chatSession) requests(kind string) error {
 // Ein Schlüssel kann über mehrere SSE-Nachrichten verteilt sein. Erst senden,
 // wenn der Rest kein Präfix eines Geheimnisses mehr sein kann.
 func (c *chatSession) stream(id, text string) string {
-	for _, secret := range c.api.secrets {
+	secrets := c.secrets()
+	for _, secret := range secrets {
 		text = strings.ReplaceAll(text, secret, "[…]")
 	}
 	n := 0
-	for _, secret := range c.api.secrets {
+	for _, secret := range secrets {
 		for i := min(len(text), len(secret)-1); i > n; i-- {
 			if strings.HasSuffix(text, secret[:i]) {
 				n = i
@@ -487,11 +679,69 @@ func (c *chatSession) event(e chatEvent) error {
 		return nil
 	}
 
-	c.busy, c.yolo = false, false
-	c.pending = nil
-	c.tails = nil
+	c.reset()
 	if err := c.list(); err != nil {
 		return err
 	}
 	return c.history()
+}
+
+// agentEvent verarbeitet die Meldungen von Codex und Claude.
+func (c *chatSession) agentEvent(e agentEvent) error {
+	if e.Kind == "gone" {
+		return errAgent
+	}
+	if !c.busy || e.Session != c.current {
+		return nil
+	}
+	switch e.Kind {
+	case "part":
+		if e.Part.Type == "text" {
+			e.Part.Text = c.stream(e.Part.ID, e.Part.Text)
+		}
+		return c.send("part", e.Part)
+	case "delta":
+		if tail, ok := c.tails[e.ID]; ok {
+			return c.send("delta", chatFields{"id": e.ID, "text": c.stream(e.ID, tail+e.Text)})
+		}
+	case "ask":
+		kind := "permission"
+		if len(e.Ask.Questions) > 0 {
+			kind = "question"
+		}
+		c.pending[e.Ask.ID] = kind
+		if c.yolo && kind == "permission" {
+			// Schlägt fehl, wenn die CLI die Rückfrage gerade zurückgezogen hat.
+			c.reply(chatCommand{Action: "allow", ID: e.Ask.ID})
+			return nil
+		}
+		return c.send("ask", e.Ask)
+	case "cancel":
+		delete(c.pending, e.ID)
+		return c.send("resolved", e.ID)
+	case "retry":
+		return c.send("retry", nil)
+	case "error":
+		return c.send("error", "model")
+	case "idle":
+		if s := c.store.find(c.current); s != nil {
+			s.Time.Updated = time.Now().UnixMilli()
+			if err := c.store.save(); err != nil {
+				return err
+			}
+		}
+		c.readLogins()
+		c.reset()
+		if err := c.publish(); err != nil {
+			return err
+		}
+		return c.history()
+	}
+	return nil
+}
+
+func (c *chatSession) reset() {
+	c.busy, c.yolo = false, false
+	c.pending = nil
+	c.tails = nil
 }

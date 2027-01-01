@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"syscall"
@@ -17,7 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// OpenCode läuft mit den Rechten des Dienstkontos. Nur dieses Konto darf
+// OpenCode, Codex und Claude Code laufen mit den Rechten des Dienstkontos. Nur dieses Konto darf
 // sich anmelden. Der Einmalcode ist lokal (auch per SSH) lesbar und gehört
 // weder in die URL noch in Cookies. Während eines Chats gibt es keinen Code.
 type chatServer struct {
@@ -28,7 +29,7 @@ type chatServer struct {
 	code    string
 }
 
-func newChat(host, home, router, zai string) (*chatServer, error) {
+func newChat(host, home, router, zai, codex, claude string) (*chatServer, error) {
 	if err := validatePrivateHost(host); err != nil {
 		return nil, err
 	}
@@ -58,7 +59,7 @@ func newChat(host, home, router, zai string) (*chatServer, error) {
 	s := &chatServer{
 		gate:    terminalServer{host: host, idle: 15 * time.Minute},
 		dir:     dir,
-		options: chatOptions{cwd: cwd, home: home, root: path, router: router, zai: zai},
+		options: chatOptions{cwd: cwd, home: home, root: path, router: router, zai: zai, codex: codex, claude: claude},
 	}
 	if err := s.issue(); err != nil {
 		s.close()
@@ -147,29 +148,16 @@ func (s *chatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	oc, err := startOpenCode(ctx, s.options)
-	if err != nil {
-		finishTerminal(ws, 4002)
-		return
-	}
-	chat := &chatSession{api: oc, write: func(message []byte) error {
+	chat := &chatSession{options: s.options, write: func(message []byte) error {
 		ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		return ws.WriteMessage(websocket.TextMessage, message)
 	}}
+	updates := make(chan agentEvent, 256)
 	defer func() {
 		cancel()
-		if chat.busy {
-			// Die Browserverbindung ist schon weg. OpenCode kann Werkzeuge in
-			// eigenen Prozessgruppen starten, daher vor SIGTERM selbst abbrechen.
-			cleanup, stop := context.WithTimeout(context.Background(), 2*time.Second)
-			if r, err := oc.request(cleanup, "POST", "/session/"+chat.current+"/abort", nil); err == nil {
-				r.Close()
-			}
-			stop()
-		}
-		oc.stop()
+		chat.stop()
 	}()
-	events, err := oc.events(ctx)
+	events, err := chat.start(ctx, updates)
 	if err != nil || chat.init() != nil {
 		finishTerminal(ws, 4002)
 		return
@@ -192,15 +180,90 @@ func (s *chatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case cmd := <-commands:
 			timeout.Reset(s.gate.idle)
 			if err := chat.command(cmd); err != nil {
-				if chat.send("error", "request") != nil {
+				why := "request"
+				if errors.Is(err, errForked) {
+					why = "forked"
+				}
+				if chat.send("error", why) != nil {
 					return
 				}
 			}
 		case event, ok := <-events:
 			if !ok || chat.event(event) != nil {
+				log.Print("chat: closed after an OpenCode error")
+				finishTerminal(ws, 4003)
+				return
+			}
+		case update := <-updates:
+			if chat.agentEvent(update) != nil {
+				log.Printf("chat: closed after an agent error (%s)", update.Kind)
 				finishTerminal(ws, 4003)
 				return
 			}
 		}
 	}
+}
+
+// start ruft alle drei CLIs gleichzeitig auf. Fehlt eine, nennt ihre Gruppe in
+// der Modellauswahl den Grund, und die anderen bleiben nutzbar.
+func (c *chatSession) start(ctx context.Context, updates chan<- agentEvent) (events <-chan chatEvent, err error) {
+	if err = os.MkdirAll(c.options.directory(), 0700); err != nil {
+		return nil, err
+	}
+	if c.store, err = openChatStore(filepath.Join(c.options.directory(), "agents.json")); err != nil {
+		return nil, err
+	}
+	c.agents = map[string]chatAgent{}
+	c.readLogins()
+	var codex *codexAgent
+	var claude *claudeAgent
+	var codexOffline, claudeOffline string
+	var wait sync.WaitGroup
+	wait.Go(func() { c.api, c.offline = openCodeOr(ctx, c.options) })
+	wait.Go(func() { codex, codexOffline = startCodex(ctx, c.options, updates) })
+	wait.Go(func() { claude, claudeOffline = startClaude(ctx, c.options, updates) })
+	wait.Wait()
+	c.providers = []chatProvider{{ID: "codex", Reason: codexOffline, Models: []chatModel{}}, {ID: "claude", Reason: claudeOffline, Models: []chatModel{}}}
+	if codex != nil {
+		c.agents["codex"], c.providers[0] = codex, codex.provider
+	}
+	if claude != nil {
+		c.agents["claude"], c.providers[1] = claude, claude.provider
+	}
+	c.readLogins() // der Start kann Token erneuert haben
+	if c.api == nil {
+		return nil, ctx.Err()
+	}
+	return c.api.events(ctx)
+}
+
+func openCodeOr(ctx context.Context, o chatOptions) (*openCode, string) {
+	if _, err := exec.LookPath("opencode"); err != nil {
+		return nil, "nocli"
+	}
+	api, err := startOpenCode(ctx, o)
+	if err != nil {
+		return nil, "nostart"
+	}
+	return api, ""
+}
+
+func (c *chatSession) stop() {
+	var wait sync.WaitGroup
+	for _, agent := range c.agents {
+		wait.Go(agent.stop)
+	}
+	if c.api != nil {
+		if _, s := c.agent(c.current); c.busy && s == nil {
+			// Die Browserverbindung ist schon weg. OpenCode kann Werkzeuge in
+			// eigenen Prozessgruppen starten, daher vor SIGTERM selbst abbrechen.
+			cleanup, stop := context.WithTimeout(context.Background(), 2*time.Second)
+			if r, err := c.api.request(cleanup, "POST", "/session/"+c.current+"/abort", nil); err == nil {
+				r.Close()
+			}
+			stop()
+		}
+		c.api.stop()
+	}
+	wait.Wait()
 }

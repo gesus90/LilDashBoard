@@ -57,7 +57,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.8.0"
+var version = "1.8.1"
 
 // ---------------------------------------------------------------- Werte
 
@@ -1678,7 +1678,7 @@ func run() error {
 	router := flag.String("openrouter", env("OPENROUTER", home+"/.config/lildashboard/openrouter.key"), "`file` with the OpenRouter key; \"off\" disables it")
 	count := flag.String("filetypes", "ssd", "count space per file type on \"ssd\" drives, on \"all\" local drives (wakes sleeping HDDs) or \"off\"")
 	firmware := flag.String("firmware", "lvfs", "firmware check against the \"lvfs\" catalog, which it downloads when you run or schedule a check, or \"off\"")
-	enableChat := flag.Bool("chat", false, "enable private LilChat with OpenCode (use HTTPS or Tailscale)")
+	enableChat := flag.Bool("chat", false, "enable private LilChat with OpenCode, Codex and Claude Code (use HTTPS or Tailscale)")
 	enableTerminal := flag.Bool("terminal", false, "enable the private web terminal (use HTTPS or Tailscale)")
 	sshPort := flag.Int("terminal-port", 22, "local SSH port for -terminal")
 	hostKey := flag.String("terminal-host-key", "/etc/ssh/ssh_host_ed25519_key.pub", "trusted public SSH host key file for -terminal")
@@ -1708,7 +1708,7 @@ func run() error {
 	var chat *chatServer
 	if *enableChat {
 		var err error
-		chat, err = newChat(*terminalHost, home, *router, *zai)
+		chat, err = newChat(*terminalHost, home, *router, *zai, *codex, *claude)
 		if err != nil {
 			return fmt.Errorf("chat: %w", err)
 		}

@@ -22,15 +22,16 @@ import (
 
 type chatOptions struct {
 	cwd, home, root, router, zai string
+	codex, claude                string // Programm und Anmeldedatei wie bei der Verbrauchsabfrage
 }
 
 type openCode struct {
-	ctx                   context.Context
-	url, password, folder string
-	client                *http.Client
-	secrets               []string
-	missing               map[string]string
-	stop                  func()
+	ctx           context.Context
+	url, password string
+	client        *http.Client
+	secrets       []string
+	missing       map[string]string
+	stop          func()
 }
 
 // Die interaktive OpenCode-Installation (Anmeldungen, Plugins, Datenbank)
@@ -44,6 +45,30 @@ const chatConfig = `{
 
 func (o chatOptions) directory() string {
 	return filepath.Join(o.root, fmt.Sprintf("%x", sha256.Sum256([]byte(o.cwd))))
+}
+
+func (o chatOptions) folder() string {
+	if o.cwd == o.home || strings.HasPrefix(o.cwd, o.home+"/") {
+		return "~" + strings.TrimPrefix(o.cwd, o.home)
+	}
+	return o.cwd
+}
+
+func (o chatOptions) codexHome() string {
+	if dir := os.Getenv("CODEX_HOME"); filepath.IsAbs(dir) {
+		return dir
+	}
+	return filepath.Join(o.home, ".codex")
+}
+
+// logins sind die Anmeldungen der CLIs, private alles, was Werkzeuge in der
+// Sandbox von Codex auch nach einer Freigabe nicht lesen dürfen.
+func (o chatOptions) logins() []string {
+	return []string{filepath.Join(o.codexHome(), "auth.json"), o.claude}
+}
+
+func (o chatOptions) private() []string {
+	return append(o.logins(), o.router, o.zai, o.root)
 }
 
 // 1.19.5 schreibt Fehler auch mit --print-logs in opencode.log. In der
@@ -97,30 +122,25 @@ func startOpenCode(ctx context.Context, o chatOptions) (*openCode, error) {
 	if err := o.discardLog(); err != nil {
 		return nil, err
 	}
-	oc := &openCode{ctx: ctx, password: rand.Text() + rand.Text(), folder: o.cwd}
-	if o.cwd == o.home || strings.HasPrefix(o.cwd, o.home+"/") {
-		oc.folder = "~" + strings.TrimPrefix(o.cwd, o.home)
-	}
+	oc := &openCode{ctx: ctx, password: rand.Text() + rand.Text()}
 	// Kein Proxy aus der Umgebung, keine Weiterleitungen mit Basic Auth.
 	oc.client = &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 15 * time.Second},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	cmd := exec.Command("opencode", "serve", "--pure", "--print-logs", "--log-level", "ERROR", "--hostname", "127.0.0.1", "--port", "0")
 	cmd.Dir = o.cwd
 	cmd.Env = oc.environment(o)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 	stdout, writer, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
 	cmd.Stdout = writer
-	err = cmd.Start()
+	done, err := startChild(cmd)
 	writer.Close()
 	if err != nil {
 		stdout.Close()
 		return nil, err
 	}
 	address := make(chan string, 1)
-	done := make(chan struct{})
 	go func() {
 		r := bufio.NewReader(stdout)
 		line, partial, _ := r.ReadLine()
@@ -131,9 +151,8 @@ func startOpenCode(ctx context.Context, o chatOptions) (*openCode, error) {
 		io.Copy(io.Discard, r)
 	}()
 	go func() {
-		cmd.Wait()
+		<-done
 		stdout.Close()
-		close(done)
 	}()
 	oc.stop = func() {
 		oc.client.CloseIdleConnections()

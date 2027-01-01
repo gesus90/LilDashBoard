@@ -15,7 +15,7 @@
       receive('history', { id: s.id, messages: s.history });
       if (s.ask) {
         busy = true;
-        receive('ask', { id: s.id, permission: 'bash', patterns: ['systemctl --user is-active lildashboard'] });
+        receive('ask', { id: s.id, permission: s.ask[0], patterns: [s.ask[1]] });
         recent();
       }
     }
@@ -41,7 +41,7 @@
         case 'open': open(s); return;
         case 'allow': case 'reject': case 'abort':
           clearTimeout(timer);
-          s.ask = false;
+          s.ask = null;
           s.history.push(entry('assistant', label(cmd.action === 'allow' ? 'demo' : 'aborted')));
           open(s);
           return;
@@ -68,11 +68,13 @@
     first.history = [entry('user', label('example')), entry('assistant', label('check'))];
     first.history[1].parts.push({ type: 'tool', id: 'demo', tool: 'bash', state: {
       input: { command: 'hostname' }, status: 'completed', output: data && data.host || 'demo' } });
-    first.ask = true;
+    first.ask = ['bash', 'systemctl --user is-active lildashboard'];
+    var waiting = { codex: ['bash', 'ps aux --sort=-%cpu'], claude: ['Read', '/etc/os-release'] };
     ['drives', 'usage', 'processes', 'system'].forEach(function (key, i) {
       var p = samples[(i + 1) % samples.length];
       var s = sample(t(key), { id: p.models[1].id, providerID: p.id }, (i + 1) * 27000000);
       s.history.push(entry('user', t(key)), entry('assistant', label('demo')));
+      s.ask = waiting[p.id];
     });
     listing();
     open(first);
