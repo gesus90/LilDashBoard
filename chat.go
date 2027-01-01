@@ -21,7 +21,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// OpenCode, Codex und Claude Code laufen mit den Rechten des Dienstkontos. Nur dieses Konto darf
+// OpenCode, Codex, Claude Code und agy laufen mit den Rechten des Dienstkontos. Nur dieses Konto darf
 // sich anmelden. Der Einmalcode ist lokal (auch per SSH) lesbar und gehört
 // weder in die URL noch in Cookies. Nach gültigem Einmalcode hält ein gehashtes
 // Sitzungstoken (HttpOnly-Cookie) die Anmeldung aufrecht. Während eines Chats gibt es keinen Code.
@@ -70,7 +70,7 @@ func (c *chatConn) reason() (code int, superseded bool) {
 	return c.closeCode, c.superseded
 }
 
-func newChat(host, home, router, zai, codex, claude string, shared *authStore) (*chatServer, error) {
+func newChat(host, home, router, zai, agy, codex, claude string, shared *authStore) (*chatServer, error) {
 	if err := validatePrivateHost(host); err != nil {
 		return nil, err
 	}
@@ -112,7 +112,7 @@ func newChat(host, home, router, zai, codex, claude string, shared *authStore) (
 		dir:      dir,
 		auth:     auth,
 		ownsAuth: ownsAuth,
-		options:  chatOptions{cwd: cwd, home: home, root: path, router: router, zai: zai, codex: codex, claude: claude},
+		options:  chatOptions{cwd: cwd, home: home, root: path, router: router, zai: zai, agy: agy, codex: codex, claude: claude},
 	}
 	auth.addRevokeHook(s.revokeSessions)
 	auth.addDurationHook(s.notifyDuration)
@@ -510,6 +510,9 @@ func (s *chatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if err := chat.command(cmd); err != nil {
 				why := "request"
+				if errors.Is(err, errAgySlash) {
+					why = "agySlash"
+				}
 				if errors.Is(err, errForked) {
 					why = "forked"
 				}
@@ -533,7 +536,7 @@ func (s *chatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// start ruft alle drei CLIs gleichzeitig auf. Fehlt eine, nennt ihre Gruppe in
+// start ruft die CLIs gleichzeitig auf. Fehlt eine, nennt ihre Gruppe in
 // der Modellauswahl den Grund, und die anderen bleiben nutzbar.
 func (c *chatSession) start(ctx context.Context, updates chan<- agentEvent) (events <-chan chatEvent, err error) {
 	if err = os.MkdirAll(c.options.directory(), 0700); err != nil {
@@ -546,18 +549,27 @@ func (c *chatSession) start(ctx context.Context, updates chan<- agentEvent) (eve
 	c.readLogins()
 	var codex *codexAgent
 	var claude *claudeAgent
-	var codexOffline, claudeOffline string
+	var agy *agyAgent
+	var codexOffline, claudeOffline, agyOffline string
 	var wait sync.WaitGroup
 	wait.Go(func() { c.api, c.offline = openCodeOr(ctx, c.options) })
 	wait.Go(func() { codex, codexOffline = startCodex(ctx, c.options, updates) })
+	wait.Go(func() { agy, agyOffline = startAgy(ctx, c.options, updates) })
 	wait.Go(func() { claude, claudeOffline = startClaude(ctx, c.options, updates) })
 	wait.Wait()
-	c.providers = []chatProvider{{ID: "codex", Reason: codexOffline, Models: []chatModel{}}, {ID: "claude", Reason: claudeOffline, Models: []chatModel{}}}
+	c.providers = []chatProvider{
+		{ID: "codex", Reason: codexOffline, Models: []chatModel{}},
+		{ID: "claude", Reason: claudeOffline, Models: []chatModel{}},
+		{ID: "agy", Reason: agyOffline, Models: []chatModel{}},
+	}
 	if codex != nil {
 		c.agents["codex"], c.providers[0] = codex, codex.provider
 	}
 	if claude != nil {
 		c.agents["claude"], c.providers[1] = claude, claude.provider
+	}
+	if agy != nil {
+		c.agents["agy"], c.providers[2] = agy, agy.provider
 	}
 	c.readLogins() // der Start kann Token erneuert haben
 	if c.api == nil {

@@ -91,12 +91,12 @@ func TestChatGate(t *testing.T) {
 
 func TestChatLogin(t *testing.T) {
 	dir := t.TempDir()
-	s, err := newChat("", dir, "off", "off", "off", "off", nil)
+	s, err := newChat("", dir, "off", "off", "off", "off", "off", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.close()
-	if second, err := newChat("", dir, "off", "off", "off", "off", nil); err == nil {
+	if second, err := newChat("", dir, "off", "off", "off", "off", "off", nil); err == nil {
 		second.close()
 		t.Fatal("second server overwrote login")
 	}
@@ -201,7 +201,7 @@ func TestChatSocket(t *testing.T) {
 	}
 	t.Setenv("PATH", home)
 	t.Setenv("OPENCODE_CONFIG", "not inherited")
-	s, err := newChat("", home, filepath.Join(home, "router"), filepath.Join(home, "zai"), "off", "off", nil)
+	s, err := newChat("", home, filepath.Join(home, "router"), filepath.Join(home, "zai"), "off", "off", "off", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

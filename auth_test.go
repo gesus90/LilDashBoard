@@ -264,7 +264,7 @@ func TestAuthAndTerminalHTTPGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer auth.close()
-	chat, err := newChat("", home, "off", "off", "off", "off", auth)
+	chat, err := newChat("", home, "off", "off", "off", "off", "off", auth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +462,7 @@ func TestChatSupersedeDurationAndRevoke(t *testing.T) {
 	auth.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
 	defer auth.close()
 
-	chat, err := newChat("", home, "off", "off", "off", "off", auth)
+	chat, err := newChat("", home, "off", "off", "off", "off", "off", auth)
 	if err != nil {
 		t.Fatal(err)
 	}

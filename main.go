@@ -57,7 +57,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.8.3"
+var version = "1.8.4"
 
 // ---------------------------------------------------------------- Werte
 
@@ -1729,14 +1729,14 @@ func run() error {
 		}
 		return fallback
 	}
-	agy := flag.String("agy", env("AGY", "agy"), "agy `program` for the AI usage, name or path; \"off\" disables it")
+	agy := flag.String("agy", env("AGY", "agy"), "agy `program` for AI usage and LilChat, name or path; \"off\" disables it")
 	codex := flag.String("codex", env("CODEX", "codex"), "codex `program` for the AI usage, name or path; \"off\" disables it")
 	claude := flag.String("claude", env("CLAUDE", home+"/.claude/.credentials.json"), "login `file` of Claude Code, read only; \"off\" disables it")
 	zai := flag.String("zai", env("ZAI", home+"/.config/lildashboard/zai.key"), "`file` with the Z.AI Coding Plan key; \"off\" disables it")
 	router := flag.String("openrouter", env("OPENROUTER", home+"/.config/lildashboard/openrouter.key"), "`file` with the OpenRouter key; \"off\" disables it")
 	count := flag.String("filetypes", "ssd", "count space per file type on \"ssd\" drives, on \"all\" local drives (wakes sleeping HDDs) or \"off\"")
 	firmware := flag.String("firmware", "lvfs", "firmware check against the \"lvfs\" catalog, which it downloads when you run or schedule a check, or \"off\"")
-	enableChat := flag.Bool("chat", false, "enable private LilChat with OpenCode, Codex and Claude Code (use HTTPS or Tailscale)")
+	enableChat := flag.Bool("chat", false, "enable private LilChat with OpenCode, Codex, Claude Code and agy (use HTTPS or Tailscale)")
 	enableTerminal := flag.Bool("terminal", false, "enable the private web terminal (use HTTPS or Tailscale)")
 	sshPort := flag.Int("terminal-port", 22, "local SSH port for -terminal")
 	hostKey := flag.String("terminal-host-key", "/etc/ssh/ssh_host_ed25519_key.pub", "trusted public SSH host key file for -terminal")
@@ -1785,7 +1785,7 @@ func run() error {
 	var chat *chatServer
 	if *enableChat {
 		var err error
-		chat, err = newChat(*terminalHost, home, *router, *zai, *codex, *claude, auth)
+		chat, err = newChat(*terminalHost, home, *router, *zai, *agy, *codex, *claude, auth)
 		if err != nil {
 			return fmt.Errorf("chat: %w", err)
 		}

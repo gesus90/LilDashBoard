@@ -5,8 +5,8 @@
     var providers = [], provider, model, level = '', yolo = false, sessions = [], current = '', archive = false;
     var parts = new Map(), busy = false, sending = false, locale, usageStamp, host;
     var sessionState = { days: 5, expiresAt: 0, hasTerminal: false };
-    var names = { opencode: 'OpenCode Zen', 'zai-coding-plan': 'Z.AI', openrouter: 'OpenRouter', codex: 'OpenAI Codex', claude: 'Anthropic Claude' };
-    var logos = { 'zai-coding-plan': 'zai', openrouter: 'openrouter', codex: 'codex', claude: 'claude' };
+    var names = { opencode: 'OpenCode Zen', 'zai-coding-plan': 'Z.AI', openrouter: 'OpenRouter', codex: 'OpenAI Codex', claude: 'Anthropic Claude', agy: 'Gemini · agy' };
+    var logos = { 'zai-coding-plan': 'zai', openrouter: 'openrouter', codex: 'codex', claude: 'claude', agy: 'agy' };
     function label(key) { return t('chat.' + key); }
     function button(text, fn, cls) {
       var b = el('button', cls, text);
@@ -23,7 +23,7 @@
       return Object.hasOwn(names, id) ? names[id] : label('unknown');
     }
     // Das Programm hinter einem Anbieter. Eine Session bleibt immer bei ihrem.
-    function agent(id) { return id === 'codex' ? 'Codex' : id === 'claude' ? 'Claude Code' : 'OpenCode'; }
+    function agent(id) { return id === 'codex' ? 'Codex' : id === 'claude' ? 'Claude Code' : id === 'agy' ? 'agy' : 'OpenCode'; }
     function logo(id) {
       if (id === 'opencode') return icon('/*zen*/');
       if (!Object.hasOwn(logos, id)) {
@@ -66,6 +66,7 @@
       if (model) $('chat-model').append(logo(provider.id));
       $('chat-model').append(el('span', '', model ? model.id : label('model')));
       $('chat-model').title = model ? names[provider.id] + ' · ' + model.id : label('model');
+      $('chat-level').hidden = !model || !model.variants.length;
       setText($('chat-level'), level || label('default'));
       $('chat-yolo').setAttribute('aria-pressed', String(yolo));
       setText($('chat-yolo'), 'YOLO ' + (yolo ? label('on') : t('fw.off')));
@@ -88,15 +89,22 @@
     // Modell- und Varianten-IDs kommen ausschließlich aus der Serverantwort.
     function variants() {
       var box = $('chat-variants');
-      box.replaceChildren(el('small', '', label('effort')));
-      if (!model) return;
-      [''].concat(model.variants).forEach(function (v) {
+      box.hidden = !model || !model.variants.length;
+      box.replaceChildren();
+      if (box.hidden) return;
+      box.append(el('small', '', label('effort')));
+      var levels = provider.id === 'agy' ? model.variants : [''].concat(model.variants);
+      levels.forEach(function (v) {
         box.append(button(v || label('default'), function () {
           level = v;
           controls();
           variants();
         }, level === v ? 'chat-on' : ''));
       });
+    }
+    // agy models listet nur konkrete Stufen. Die niedrigste vorauswählen.
+    function initialLevel(p, m) {
+      return p && p.id === 'agy' && m && m.variants[0] || '';
     }
     function models() {
       var q = $('chat-q').value.trim().toLowerCase(), rail = $('chat-rail'), list = $('chat-models');
@@ -126,7 +134,7 @@
         if (p.reason) group.append(el('p', '', label(p.reason)));
         matches.forEach(function (m) {
           var b = button(m.id, function () {
-            if (m !== model) level = '';
+            if (m !== model) level = initialLevel(p, m);
             var session = selected();
             if (session && agent(p.id) !== agent((session.model || {}).providerID)) fresh();
             provider = p;
@@ -321,7 +329,7 @@
       $('chat-error').textContent = input.value = '';
       input.style.height = '';
     }
-    // Codex, Claude und OpenCode können Sessions nicht voneinander übernehmen.
+    // Die CLIs können Sessions nicht voneinander übernehmen.
     function fresh() {
       var draft = input.value;
       clearChat();
@@ -357,7 +365,7 @@
       var s = p.state, title = el('div'), arg = s.input || {};
       node.className = 'chat-box chat-tool';
       title.append(el('span', '', arg.command ? '$ ' + arg.command : p.tool + ' ' + (arg.filePath || arg.pattern || s.title || '')),
-        el('b', '', s.status === 'completed' ? label('done') : s.status === 'error' ? label('failed') : s.status === 'rejected' ? label('rejected') : t('code.running')));
+        el('b', '', s.status === 'completed' ? label('done') : s.status === 'error' ? label('failed') : s.status === 'rejected' ? label('rejected') : s.status === 'pending' ? label('waiting') : t('code.running')));
       node.replaceChildren(title);
       if (s.output || s.error) node.append(el('pre', '', s.output || s.error));
     }
@@ -412,7 +420,7 @@
       var s = selected(), saved = s && s.model;
       provider = saved && providers.find(function (p) { return p.id === saved.providerID; });
       model = provider && provider.models.find(function (m) { return m.id === saved.id; });
-      level = model && model.variants.includes(saved.variant) ? saved.variant : '';
+      level = model && model.variants.includes(saved.variant) ? saved.variant : initialLevel(provider, model);
       d.messages.forEach(function (m) {
         if (m.info.role === 'user') {
           messages.append(el('div', 'chat-me', m.parts.map(function (p) { return p.text; }).join('\n')));
@@ -433,7 +441,7 @@
           providers = d.providers;
           provider = providers.find(function (p) { return p.models.length; });
           model = provider && provider.models[0];
-          level = '';
+          level = initialLevel(provider, model);
           $('chat-folder').textContent = d.folder;
           if (!demo) $('chat-login').hidden = true;
           panel.hidden = false;
@@ -487,7 +495,7 @@
         case 'retry': setText($('chat-thinking').lastChild, label('retry')); break;
         case 'error':
           sending = input.readOnly = false;
-          $('chat-error').textContent = label(d === 'model' ? 'modelError' : d === 'forked' ? 'forked' : 'error');
+          $('chat-error').textContent = label(d === 'model' ? 'modelError' : d === 'forked' || d === 'agySlash' ? d : 'error');
           manager.close();
           controls();
           break;

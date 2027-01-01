@@ -22,7 +22,7 @@ import (
 
 type chatOptions struct {
 	cwd, home, root, router, zai string
-	codex, claude                string // Programm und Anmeldedatei wie bei der Verbrauchsabfrage
+	agy, codex, claude           string // Programm und Anmeldedatei wie bei der Verbrauchsabfrage
 }
 
 type openCode struct {
@@ -64,7 +64,7 @@ func (o chatOptions) codexHome() string {
 // logins sind die Anmeldungen der CLIs, private alles, was Werkzeuge in der
 // Sandbox von Codex auch nach einer Freigabe nicht lesen dürfen.
 func (o chatOptions) logins() []string {
-	return []string{filepath.Join(o.codexHome(), "auth.json"), o.claude}
+	return []string{filepath.Join(o.codexHome(), "auth.json"), o.claude, o.agyLogin()}
 }
 
 func (o chatOptions) private() []string {

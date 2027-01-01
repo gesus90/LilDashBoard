@@ -25,7 +25,7 @@ type chatSession struct {
 	offline     string    // Grund dafür
 	agents      map[string]chatAgent
 	store       *chatStore
-	logins      []string // Token von Codex und Claude
+	logins      []string // Token der CLIs
 	write       func([]byte) error
 	providers   []chatProvider
 	sessions    map[string]*chatSummary
@@ -163,7 +163,7 @@ func (c *chatSession) readLogins() {
 	}
 }
 
-// agent ist der Adapter einer eigenen Session von Codex oder Claude. Ohne
+// agent ist der Adapter einer eigenen Session von Codex, Claude oder agy. Ohne
 // Eintrag in der Liste gehört sie OpenCode.
 func (c *chatSession) agent(id string) (agent chatAgent, s *chatSummary) {
 	if s = c.store.find(id); s != nil {
@@ -172,7 +172,9 @@ func (c *chatSession) agent(id string) (agent chatAgent, s *chatSummary) {
 	return agent, s
 }
 
-func isAgent(provider string) bool { return provider == "codex" || provider == "claude" }
+func isAgent(provider string) bool {
+	return provider == "codex" || provider == "claude" || provider == "agy"
+}
 
 // init meldet die Modelle. Die Gründe für fehlende Agenten stehen schon in providers.
 func (c *chatSession) init() error {
@@ -260,7 +262,13 @@ func (c *chatSession) validModel(cmd chatCommand) bool {
 			continue
 		}
 		for _, m := range p.Models {
-			if m.ID == cmd.Model && (cmd.Variant == "" || slices.Contains(m.Variants, cmd.Variant)) {
+			if m.ID != cmd.Model {
+				continue
+			}
+			if p.ID == "agy" && len(m.Variants) > 0 {
+				return slices.Contains(m.Variants, cmd.Variant)
+			}
+			if cmd.Variant == "" || slices.Contains(m.Variants, cmd.Variant) {
 				return true
 			}
 		}
@@ -286,7 +294,7 @@ func (c *chatSession) list() error {
 	return c.publish()
 }
 
-// publish genügt, wenn sich nur Sessions von Codex oder Claude geändert haben.
+// publish genügt, wenn sich nur Sessions von Codex, Claude oder agy geändert haben.
 // Ihre Aufträge hängen so nicht von OpenCode ab.
 func (c *chatSession) publish() error {
 	list := append([]chatSummary{}, c.listed...)
@@ -686,7 +694,7 @@ func (c *chatSession) event(e chatEvent) error {
 	return c.history()
 }
 
-// agentEvent verarbeitet die Meldungen von Codex und Claude.
+// agentEvent verarbeitet die Meldungen der CLI-Adapter.
 func (c *chatSession) agentEvent(e agentEvent) error {
 	if e.Kind == "gone" {
 		return errAgent

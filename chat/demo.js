@@ -80,8 +80,8 @@
     first.history[1].parts.push({ type: 'tool', id: 'demo', tool: 'bash', state: {
       input: { command: 'hostname' }, status: 'completed', output: data && data.host || 'demo' } });
     first.ask = ['bash', 'systemctl --user is-active lildashboard'];
-    var waiting = { codex: ['bash', 'ps aux --sort=-%cpu'], claude: ['Read', '/etc/os-release'] };
-    ['drives', 'usage', 'processes', 'system'].forEach(function (key, i) {
+    var waiting = { codex: ['bash', 'ps aux --sort=-%cpu'], claude: ['Read', '/etc/os-release'], agy: ['execute', 'uptime'] };
+    ['drives', 'usage', 'processes', 'system', 'uptime'].forEach(function (key, i) {
       var p = samples[(i + 1) % samples.length];
       var s = sample(t(key), { id: p.models[1].id, providerID: p.id }, (i + 1) * 27000000);
       s.history.push(entry('user', t(key)), entry('assistant', label('demo')));

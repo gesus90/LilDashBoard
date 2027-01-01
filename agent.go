@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-// Codex und Claude Code laufen über ihre installierten CLIs, mit deren eigener
+// Codex, Claude Code und agy laufen über ihre installierten CLIs, mit deren eigener
 // Anmeldung. Jeder Auftrag geht an genau einen dieser Adapter oder an OpenCode.
 type chatAgent interface {
 	history(id string) ([]chatMessage, error)
@@ -116,7 +116,11 @@ func startChild(cmd *exec.Cmd) (<-chan struct{}, error) {
 // agentCommand sucht das Programm wie die Verbrauchsabfrage. Die Umgebung ist
 // neu, damit keine Einstellungen oder Schlüssel des Dienstes mitgehen.
 func agentCommand(o chatOptions, name string, env []string, args ...string) (*exec.Cmd, error) {
-	cmd, err := toolCommand(context.Background(), name, args...)
+	return agentCommandContext(context.Background(), o, name, env, args...)
+}
+
+func agentCommandContext(ctx context.Context, o chatOptions, name string, env []string, args ...string) (*exec.Cmd, error) {
+	cmd, err := toolCommand(ctx, name, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +227,7 @@ func markedProcesses(mark string) (pids []int) {
 
 // ---------------------------------------------------------------- Sessions
 
-// chatStore nennt die Sessions, die LilChat selbst bei Codex und Claude angelegt
+// chatStore nennt die Sessions, die LilChat selbst bei Codex, Claude und agy angelegt
 // hat. Nur diese werden angezeigt, geändert oder gelöscht. Titel, Anheften und
 // Archiv stehen nur hier, der Verlauf bleibt bei der CLI.
 type chatStore struct {

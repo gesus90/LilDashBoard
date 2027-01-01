@@ -63,7 +63,7 @@ main[data-view=chat]{height:calc(100dvh - 56px);min-height:500px}
 .chat-reply>div{flex:1;min-width:0;display:flex;flex-direction:column;gap:9px}
 .chat-box{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:11px 14px;font:15px/1.5 LilDots,var(--han,LilDots),system-ui,sans-serif}
 .chat-tool>div{display:flex;align-items:baseline;gap:12px;justify-content:space-between}
-.chat-tool b{color:var(--accent);flex:none}
+.chat-tool b{color:var(--accent);flex:none;max-width:48%;text-align:right}
 .chat-tool pre,.chat-request code{display:block;white-space:pre-wrap;font:13px/1.55 ui-monospace,monospace}
 .chat-request code{max-height:min(40dvh,320px);overflow:auto}
 .chat-tool pre{max-height:240px;overflow:auto;margin-top:6px;color:var(--muted)}

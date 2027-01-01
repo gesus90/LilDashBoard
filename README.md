@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.8.3](https://img.shields.io/badge/Version-v1.8.3-178260?style=flat)
+![Version: v1.8.4](https://img.shields.io/badge/Version-v1.8.4-178260?style=flat)
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Go dependencies: 3](https://img.shields.io/badge/Go_dependencies-3-2ed573?style=flat)
@@ -19,7 +19,7 @@ LilDashBoard is a small dashboard for your Linux server. It is a single program 
 - Space per file type on each drive: media, programs, archives, source code, documents and databases
 - Status of your own services
 - Optional web terminal with a local SSH login
-- LilChat with OpenCode, Codex and Claude Code, live model selection and tool approvals
+- LilChat with OpenCode, Codex, Claude Code and agy, live model selection and tool approvals
 - AI usage of Codex, Claude, Gemini, Z.AI and OpenRouter
 - Light and dark theme
 - Eight languages
@@ -72,7 +72,7 @@ Use Ctrl+Shift+C/V or the clipboard buttons. The buttons may need HTTPS and brow
 
 ## LilChat
 
-LilChat appears in the navigation even when disabled. To enable it, install [OpenCode](https://opencode.ai/), [Codex](https://developers.openai.com/codex/cli/) or [Claude Code](https://code.claude.com/docs/) on the server and start `./lildashboard -chat` in the directory you want to work in. One of them is enough. The model picker says why a provider is missing. Use HTTPS or Tailscale. The terminal's direct network, host, origin and login attempt restrictions apply. As the dashboard user, read the single-use code locally or over SSH with `cat ~/.local/share/lildashboard/chat/login` and enter it in LilChat.
+LilChat appears in the navigation even when disabled. To enable it, install [OpenCode](https://opencode.ai/), [Codex](https://developers.openai.com/codex/cli/), [Claude Code](https://code.claude.com/docs/) or [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/) on the server and start `./lildashboard -chat` in the directory you want to work in. One of them is enough. The model picker says why a provider is missing. Use HTTPS or Tailscale. The terminal's direct network, host, origin and login attempt restrictions apply. As the dashboard user, read the single-use code locally or over SSH with `cat ~/.local/share/lildashboard/chat/login` and enter it in LilChat.
 
 **The agents run with the dashboard user's permissions.** Only approve commands and file access you trust. YOLO is off by default and applies to one message. It answers the same approval requests automatically and never turns them off in the CLI. The selected provider receives your prompt and may receive file contents and tool output. One chat connection is allowed at a time. After signing in with the single-use code, a random token stored server-side only as a SHA-256 hash (`~/.local/share/lildashboard/auth/sessions.json`, mode `0600`) keeps your login in an `HttpOnly`, `SameSite=Strict` cookie (`Secure` over HTTPS). It survives reloads, view switches, browser restarts and service restarts until you disconnect/log out or it expires. The sliding duration is configurable while signed in (default 5 days, 1–365 days or `0` for unlimited); shortening applies immediately. Closing a tab stops running agent processes while keeping the login valid. Disconnecting revokes the token server-side, ends linked SSH sessions and renews the one-time code.
 
@@ -81,8 +81,9 @@ Choose a model below the message box. Models and effort levels come from the CLI
 - **OpenCode** runs as a password-protected loopback `opencode serve` with its own data per working directory under `~/.local/share/lildashboard/chat/`. It offers OpenCode Zen, OpenRouter and Z.AI Coding Plan. The last two use the existing key files below via the child environment. The global OpenCode configuration and login are left alone.
 - **Codex** runs as `codex app-server` with your existing Codex login. Every command and file change asks first. Approved commands stay in the Codex sandbox, which can write to the working directory but has no network access and cannot read the login files. Codex may ask to run a command outside it. Web search, MCP servers, hooks, plugins, subagents and project instructions are off. If you have your own rules in `~/.codex/rules`, Codex stays off in LilChat because they could skip approvals. Sessions are stored with your other Codex sessions.
 - **Claude Code** runs as `claude -p` with your existing login and a private configuration folder per working directory. Every tool call asks first, including reading files. Approved commands have no sandbox. Your settings, MCP servers, hooks, plugins and `CLAUDE.md` are not loaded, and subagents are off.
+- **agy** uses `agy acp` with a private profile per working directory and a link to your existing Google login. Models and effort levels come from `agy models`. The lowest available effort is preselected. Strict permissions ask even for reads. Approved commands may run outside the sandbox. Slash commands are disabled. Project hooks, plugins or MCP configurations keep agy off in LilChat.
 
-LilChat only lists, changes and deletes the sessions it created itself. Titles, pins and the archive for Codex and Claude exist only in LilChat. Codex keeps a session until its forks are deleted. Tested with OpenCode 1.19.5, Codex 0.180.0 and Claude Code 2.1.322.
+LilChat only lists, changes and deletes the sessions it created itself. Titles, pins and the archive for Codex, Claude and agy exist only in LilChat. Codex keeps a session until its forks are deleted. Tested with OpenCode 1.19.5, Codex 0.180.0, Claude Code 2.1.322 and agy 1.6.7.
 
 ## Run as a service
 
@@ -234,12 +235,12 @@ This writes a static demo to the folder `demo`. It runs on any web host and loop
 | `-addr` | `:6067` | Address and port, for example `:8080` |
 | `-services` | none | File with your services |
 | `-cert`, `-key` | none | TLS certificate and key (PEM) for HTTPS, always both |
-| `-chat` | off | Enable private LilChat with OpenCode, Codex and Claude Code |
+| `-chat` | off | Enable private LilChat with OpenCode, Codex, Claude Code and agy |
 | `-terminal` | off | Enable the private web terminal |
 | `-terminal-port` | `22` | SSH port on IPv4 loopback |
 | `-terminal-host-key` | `/etc/ssh/ssh_host_ed25519_key.pub` | Trusted public host key, read at startup |
 | `-terminal-host` | none | Also allow one exact, trusted DNS name for direct terminal and chat access |
-| `-agy`, `-codex` | `agy`, `codex` | Name or path of the program. `-codex` also applies to LilChat |
+| `-agy`, `-codex` | `agy`, `codex` | Name or path of the program. Both flags also apply to LilChat |
 | `-claude` | `~/.claude/.credentials.json` | Claude Code login. The AI usage only reads it, LilChat lets the CLI use it |
 | `-zai` | `~/.config/lildashboard/zai.key` | Path to the Z.AI key file or `off`. You can also set `LILDASHBOARD_ZAI` |
 | `-openrouter` | `~/.config/lildashboard/openrouter.key` | File with your OpenRouter key |

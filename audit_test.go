@@ -163,7 +163,7 @@ func TestAuditLogHTTPSecurity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer auth.close()
-	chat, err := newChat("", home, "off", "off", "off", "off", auth)
+	chat, err := newChat("", home, "off", "off", "off", "off", "off", auth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestAuditLogIntegrationLifecycle(t *testing.T) {
 	}
 	auth.now = func() time.Time { return now }
 	defer auth.close()
-	chat, err := newChat("", home, "off", "off", "off", "off", auth)
+	chat, err := newChat("", home, "off", "off", "off", "off", "off", auth)
 	if err != nil {
 		t.Fatal(err)
 	}

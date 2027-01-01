@@ -218,7 +218,7 @@ func newAgentTest(t *testing.T) *agentTest {
 	t.Setenv("PATH", a.home)
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("SOME_KEY", "SERVICE_SECRET")
-	if a.chat, err = newChat("", a.home, "off", "off", "codex", filepath.Join(a.home, ".claude/.credentials.json"), nil); err != nil {
+	if a.chat, err = newChat("", a.home, "off", "off", "off", "codex", filepath.Join(a.home, ".claude/.credentials.json"), nil); err != nil {
 		t.Fatal(err)
 	}
 	a.server = httptest.NewServer(newHandler(&collector{}, &firmwareService{}, nil, nil, a.chat))
