@@ -1,12 +1,17 @@
 package main
 
 import (
+	"encoding/json"
+	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"lildashboard/internal/spd"
 )
 
 // Hier stehen die Werte der Ansicht "System": Aufbau und Temperatur der CPU, Last und
@@ -534,8 +539,8 @@ func parseMeminfo(text string) memInfo {
 	return m
 }
 
-// memModule ist ein Speichermodul. Seriennummer und Inventarnummer stehen in derselben
-// Quelle und bleiben bewusst weg, denn die Seite hat keine Anmeldung.
+// memModule ist ein Speichermodul. Seriennummer, Inventarnummer und Teilenummer stehen in
+// derselben Quelle und bleiben bewusst weg, denn die Seite hat keine Anmeldung.
 type memModule struct {
 	Slot  string `json:"slot"` // kurzer Name des Steckplatzes
 	Size  num    `json:"size"`
@@ -545,6 +550,16 @@ type memModule struct {
 	Speed num    `json:"speed"` // eingestellt, in MT/s
 	Rated num    `json:"rated"` // höchstens möglich
 	Form  string `json:"form"`  // "socketed", "soldered" oder leer
+	Ranks num    `json:"ranks"`
+	Volt  num    `json:"volt"` // eingestellt
+}
+
+// memBoard sind Angaben zu allen Modulen zusammen.
+type memBoard struct {
+	Slots    num           `json:"slots"`    // Steckplätze, auch leere
+	Filled   num           `json:"filled"`   // davon belegt
+	Channels num           `json:"channels"` // Kanäle, an denen Module hängen
+	Timings  []spd.Profile `json:"timings"`  // null = nicht lesbar
 }
 
 // udevDMI schreibt udev beim Systemstart aus den DMI-Tabellen, die selbst nur root lesen darf.
@@ -556,10 +571,12 @@ var (
 	slotDIMM       = regexp.MustCompile(`(?i)dimm[-_ ]?([a-z]?\d+)$`)
 	slotPlain      = regexp.MustCompile(`^[A-Za-z]?\d{0,2}$`)
 	bankChannel    = regexp.MustCompile(`(?i)channel[-_ ]?([a-z])$`)
+	channelName    = regexp.MustCompile(`(?i)^(.*channel[-_ ]?(?:[a-z]|\d+))(?:[^a-z0-9]|$)`)
 	hexOnly        = regexp.MustCompile(`^(0[xX])?[0-9A-Fa-f]{4,}$`)
 )
 
-func parseModules(text string) []memModule {
+func parseModules(text string) ([]memModule, memBoard) {
+	board := memBoard{Slots: none, Filled: none, Channels: none}
 	devices := map[int]map[string]string{}
 	last := -1
 	for _, line := range strings.Split(text, "\n") {
@@ -594,32 +611,114 @@ func parseModules(text string) []memModule {
 	}
 	var list []memModule
 	var slots, banks []string
+	sockets, filled, unclear := 0, 0, false
 	for id := 0; id <= last; id++ {
 		d := devices[id]
-		size := positive(d["SIZE"])
+		if d == nil {
+			continue
+		}
+		switch d["TYPE"] {
+		case "Flash", "ROM", "EEPROM", "FEPROM", "EPROM": // der Chip des BIOS, kein RAM
+			continue
+		}
+		size, form := positive(d["SIZE"]), formFactor(d["FORM_FACTOR"])
+		switch form {
+		case "socketed":
+			sockets++
+			if size.ok() {
+				filled++
+			}
+		case "":
+			unclear = true
+		}
 		if !size.ok() { // leerer Steckplatz
 			continue
 		}
-		m := memModule{Size: size, Type: word(d["TYPE"]), Maker: word(d["MANUFACTURER"]),
+		m := memModule{Form: form, Ranks: positive(d["RANK"]), Volt: voltage(d["CONFIGURED_VOLTAGE"]), Size: size, Type: word(d["TYPE"]), Maker: word(d["MANUFACTURER"]),
 			Speed: positive(d["CONFIGURED_SPEED_MTS"]), Rated: positive(d["SPEED_MTS"])}
 		if hexOnly.MatchString(m.Maker) { // Kennnummer statt Name
 			m.Maker = ""
 		}
 		// 72 statt 64 Leitungen: Die zusätzlichen tragen die Prüfsumme.
 		m.ECC = positive(d["DATA_WIDTH"]).ok() && parseNum(d["TOTAL_WIDTH"]) > parseNum(d["DATA_WIDTH"])
-		switch form := strings.ToLower(d["FORM_FACTOR"]); {
-		case strings.Contains(form, "dimm") || strings.Contains(form, "camm"):
-			m.Form = "socketed"
-		case form == "row of chips" || form == "chip" || form == "die":
-			m.Form = "soldered"
-		}
 		list = append(list, m)
 		slots, banks = append(slots, word(d["LOCATOR"])), append(banks, word(d["BANK_LOCATOR"]))
 	}
 	for i, name := range slotNames(slots, banks) {
 		list[i].Slot = name
 	}
-	return list
+	if len(list) > 0 && sockets > 0 && !unclear {
+		board.Slots, board.Filled = num(sockets), num(filled)
+	}
+	board.Channels = channels(slots, banks)
+	return list, board
+}
+
+func formFactor(s string) string {
+	switch s = strings.ToLower(s); {
+	case strings.Contains(s, "dimm") || strings.Contains(s, "camm"):
+		return "socketed"
+	case s == "row of chips" || s == "chip" || s == "die":
+		return "soldered"
+	}
+	return ""
+}
+
+// voltage liest eine Spannung in Volt. udev rundet glatte Zehntel auf eine Ziffer: Aus
+// 1,1 und 1,2 V wird beides "1". Ganze Zahlen sagen deshalb nichts aus.
+func voltage(s string) num {
+	if v := parseNum(s); strings.Contains(s, ".") && v > 0 && v < 5 {
+		return v
+	}
+	return none
+}
+
+// channels zählt die Kanäle, an denen Module hängen. Das geht nur, wenn das BIOS sie beim
+// Namen nennt: "A1" oder "DIMM_A1" meint je nach Hersteller den Kanal oder die CPU.
+func channels(slots, banks []string) num {
+	found, places := map[string]bool{}, map[string]bool{}
+	for i, slot := range slots {
+		name, place := channelName.FindStringSubmatch(slot), slot
+		if name == nil {
+			name, place = channelName.FindStringSubmatch(banks[i]), slot+"\n"+banks[i]
+		}
+		// Derselbe Platz zweimal, etwa bei zwei CPUs: Dann ist auch der Kanal nicht eindeutig.
+		if name == nil || places[place] {
+			return none
+		}
+		places[place], found[strings.ToUpper(name[1])] = true, true
+	}
+	if len(found) == 0 {
+		return none
+	}
+	return num(len(found))
+}
+
+// readTimings liest, was der optionale Helfer aus contrib/spd hinterlegt hat. Der Server
+// selbst greift nie auf die Module zu. Nur wenn die Profile zu Zahl und Typ der Module
+// passen, gelten sie für den ganzen Speicher.
+func readTimings(root string, list []memModule) []spd.Profile {
+	f, err := os.Open(root + "/run/lildashboard-spd/profiles.json")
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var r spd.Report
+	b, err := io.ReadAll(io.LimitReader(f, 1<<16+1))
+	if err != nil || len(b) > 1<<16 || json.Unmarshal(b, &r) != nil {
+		return nil
+	}
+	count := 0
+	for _, p := range r.Profiles {
+		if !p.Valid() || slices.ContainsFunc(list, func(m memModule) bool { return m.Type != p.Type }) {
+			return nil
+		}
+		count += p.Count
+	}
+	if count == 0 || count != len(list) {
+		return nil
+	}
+	return r.Profiles
 }
 
 // slotNames kürzt Steckplätze auf zwei bis drei Zeichen, etwa "Controller0-ChannelA" auf

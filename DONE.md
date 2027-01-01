@@ -199,3 +199,15 @@ Nachbesserung vor Veröffentlichung, weiterhin Version 1.3.0:
 - Geprüft: gofmt, go vet, go test -race, auch mit Go 1.22, Builds für amd64 und arm64, arm64-Tests unter QEMU. In einer VM mit echten Dateisystemen: Btrfs-Layouts samt openSUSE, Btrfs über SSD und HDD, Bind-Mounts, hängender NFS-Server, vertauschte Gerätenamen nach einem Neustart. Headless-Chrome in acht Sprachen von 320 bis 2560 px, übrige Ansichten bildgleich mit v1.6.1.
 - Offen: nicht gepusht, nicht deployt. Der SATA-Fix ist in der VM mit nachgebildeten Laufwerken geprüft, nicht auf dem NAS. Ein ganz kalter Lauf und eine echte HDD sind nicht gemessen. Firefox, Safari und echte Handys ungeprüft.
 - Abnahme und Deployment (Mokona): Diff, gofmt, go vet, go test -race, Build und Screenshots geprüft. Ausrollen von v1.6.2 (Dienst, Tag, Demo, NAS) im Anschluss, ersetzt den Punkt "nicht gepusht, nicht deployt" oben.
+
+## 2027-01-01 – v1.6.3 RAM-Details (Claude)
+
+- Karte "Module" in der Ansicht System: oben Größe, Typ und laufender Takt, darunter die Timings. Einzelheiten: Module, Bauform, Takt, max. Takt, Hersteller, Spannung, Ranks, Kanäle, Steckplätze. Gemischte Module zeigen alle Werte, auch fehlende. Ohne Angaben überall "—".
+- Quelle ist weiter `/run/udev/data/+dmi:id`, ohne root und ohne fremdes Programm. `/api/status` liefert je Modul zusätzlich `ranks` und `volt`, dazu `board` (Steckplätze, Kanäle, Timings). Seriennummern, Inventarnummern und Teilenummern bleiben auf dem Server.
+- Gelesen wird einmal und dann gecacht. Nur in den ersten fünf Minuten nach dem Start sucht der Server alle zehn Sekunden nach Angaben, die noch fehlen.
+- Spannung: udev rundet glatte Zehntel auf eine Ziffer, aus 1,1 und 1,2 V wird "1". Solche Werte erscheinen als "—". Kanäle zählen nur, wenn das BIOS sie beim Namen nennt.
+- Timings nur mit dem optionalen Helfer `contrib/spd` (root ohne Capabilities, kein Netz, `/sys` nur lesend, kein Zugriff auf `/dev/i2c-*`). Er liest je Modul die ersten 128 Byte aus den Kerneltreibern ee1004 (DDR4) und spd5118 (DDR5) und gibt das JEDEC-Profil weiter, kein XMP oder EXPO. Die Seite kennzeichnet es als Profilwert. Passen Zahl oder Typ der Module nicht, bleibt "—".
+- DDR4 prüft die Prüfsumme. Bei DDR5 gilt sie für alle Seiten des Speichers, dafür müsste der Treiber über den Bus umblättern. Dort gelten Plausibilitätsprüfungen.
+- Geprüft: gofmt, go vet, go test -race, Builds für amd64 und arm64. 40 echte DDR4-SPD aus coreboot ergeben dieselben Timings wie decode-dimms. Helfer und Server liefen in einer Sandbox mit nachgestelltem udev und SPD. Headless-Chrome in acht Sprachen von 320 bis 2560 px, auch gemischt und ohne Angaben, übrige Ansichten bildgleich mit v1.6.2.
+- Offen: nicht gepusht, nicht deployt. Helfer nie auf echter Hardware gelaufen (hier LPDDR5 ohne SPD-Treiber), DDR5 nur mit nachgebauten Daten geprüft. Firefox, Safari und echte Handys ungeprüft.
+- Abnahme und Deployment (Mokona): Diff, gofmt, go vet, go test -race, Build und Screenshots geprüft. Ausrollen von v1.6.3 (Dienst, Tag, Demo, NAS) im Anschluss, ersetzt den Punkt "nicht gepusht, nicht deployt" oben. Helfer contrib/spd nirgends installiert.

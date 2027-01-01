@@ -204,24 +204,27 @@ func TestModules(t *testing.T) {
 		}
 		return out
 	}
-	list := parseModules("E:ID_VENDOR=x\nE:MEMORY_DEVICE_0_PRESENT=0\n" +
-		module(1, "LOCATOR=DIMM_A2,FORM_FACTOR=DIMM,TOTAL_WIDTH=72,DATA_WIDTH=64,SPEED_MTS=5600,CONFIGURED_SPEED_MTS=4800") +
+	list, board := parseModules("E:ID_VENDOR=x\nE:MEMORY_DEVICE_0_PRESENT=0\nE:MEMORY_DEVICE_0_FORM_FACTOR=DIMM\n" +
+		module(1, "LOCATOR=DIMM_A2,FORM_FACTOR=DIMM,TOTAL_WIDTH=72,DATA_WIDTH=64,SPEED_MTS=5600,CONFIGURED_SPEED_MTS=4800,RANK=2,CONFIGURED_VOLTAGE=1.35") +
 		module(10, "LOCATOR=DIMM_B2,FORM_FACTOR=Row Of Chips,MANUFACTURER=80CE000080CE,TYPE=Unknown"))
 	if len(list) != 2 {
 		t.Fatalf("%+v", list)
 	}
-	if want := (memModule{"A2", 16 << 30, "DDR5", true, "Samsung", 4800, 5600, "socketed"}); list[0] != want {
+	if want := (memModule{"A2", 16 << 30, "DDR5", true, "Samsung", 4800, 5600, "socketed", 2, 1.35}); list[0] != want {
 		t.Errorf("%+v", list[0])
 	}
-	if m := list[1]; m.Slot != "B2" || m.Type != "" || m.Maker != "" || m.ECC || m.Speed.ok() || m.Rated.ok() || m.Form != "soldered" {
+	if m := list[1]; m.Slot != "B2" || m.Type != "" || m.Maker != "" || m.ECC || m.Speed.ok() || m.Rated.ok() || m.Form != "soldered" || m.Ranks.ok() || m.Volt.ok() {
 		t.Errorf("%+v", m)
 	}
 	// Die Seite hat keine Anmeldung: Seriennummern dürfen nie im JSON stehen.
 	if b, err := json.Marshal(list); err != nil || strings.Contains(string(b), "SECRET") {
 		t.Errorf("%s %v", b, err)
 	}
-	if parseModules("") != nil {
-		t.Error("Module ohne Angaben")
+	if board.Slots != 2 || board.Filled != 1 || board.Channels.ok() {
+		t.Errorf("%+v", board)
+	}
+	if list, board := parseModules(""); list != nil || board.Slots.ok() || board.Filled.ok() || board.Channels.ok() || board.Timings != nil {
+		t.Errorf("ohne Angaben: %+v %+v", list, board)
 	}
 }
 
@@ -237,5 +240,139 @@ func TestSlotNames(t *testing.T) {
 		if got := slotNames(strings.Split(c.slots, ","), strings.Split(c.banks, ",")); !slices.Equal(got, strings.Split(c.want, ",")) {
 			t.Errorf("%s: %v, erwartet %s", c.slots, got, c.want)
 		}
+	}
+}
+
+// Aufbau wie in der udev-Datenbank eines Mini-PCs mit verlötetem LPDDR5.
+func TestSolderedMemory(t *testing.T) {
+	var text string
+	for i := 0; i < 8; i++ {
+		text += strings.ReplaceAll(fmt.Sprintf(`E:#TOTAL_WIDTH=16
+E:#DATA_WIDTH=16
+E:#SIZE=3221225472
+E:#FORM_FACTOR=Row Of Chips
+E:#LOCATOR=Controller%d-Channel%c
+E:#BANK_LOCATOR=BANK %d
+E:#TYPE=LPDDR5
+E:#SPEED_MTS=6400
+E:#MANUFACTURER=Samsung
+E:#SERIAL_NUMBER=SECRET
+E:#ASSET_TAG=SECRET
+E:#PART_NUMBER=SECRET
+E:#RANK=2
+E:#CONFIGURED_SPEED_MTS=5200
+E:#CONFIGURED_VOLTAGE=0.5
+E:#MODULE_MANUFACTURER_ID=Bank 1, Hex 0xCE
+E:#MODULE_PRODUCT_ID=SECRET
+`, i/4, 'A'+i%4, i%4), "#", fmt.Sprintf("MEMORY_DEVICE_%d_", i))
+	}
+	list, board := parseModules(text + "E:MEMORY_ARRAY_NUM_DEVICES=8\n")
+	if len(list) != 8 || list[7] != (memModule{"D1", 3 << 30, "LPDDR5", false, "Samsung", 5200, 6400, "soldered", 2, 0.5}) {
+		t.Fatalf("%+v", list)
+	}
+	if board.Channels != 8 || board.Slots.ok() || board.Filled.ok() {
+		t.Errorf("%+v", board)
+	}
+	b, err := json.Marshal(snapshot{Modules: list, Board: board})
+	if err != nil || strings.Contains(string(b), "SECRET") || !strings.Contains(string(b), `"board":{"slots":null,"filled":null,"channels":8,"timings":null}`) {
+		t.Errorf("%s %v", b, err)
+	}
+}
+
+func TestMixedMemory(t *testing.T) {
+	device := func(id int, lines string) (out string) {
+		for _, line := range strings.Split(lines, ",") {
+			out += fmt.Sprintf("E:MEMORY_DEVICE_%d_%s\n", id, line)
+		}
+		return out
+	}
+	list, board := parseModules(
+		device(0, "SIZE=17179869184,TYPE=DDR4,FORM_FACTOR=DIMM,LOCATOR=ChannelA-DIMM0,RANK=2,CONFIGURED_VOLTAGE=1.35") +
+			device(1, "PRESENT=0,TYPE=Unknown,FORM_FACTOR=DIMM,LOCATOR=ChannelA-DIMM1") +
+			device(2, "SIZE=8589934592,TYPE=DDR4,FORM_FACTOR=DIMM,LOCATOR=ChannelB-DIMM0,RANK=1,CONFIGURED_VOLTAGE=1") +
+			device(3, "PRESENT=0,TYPE=Unknown,FORM_FACTOR=DIMM,LOCATOR=ChannelB-DIMM1") +
+			device(4, "SIZE=16777216,TYPE=Flash,FORM_FACTOR=Chip,LOCATOR=BIOS"))
+	if len(list) != 2 || list[0].Ranks != 2 || list[1].Ranks != 1 || list[0].Volt != 1.35 || list[1].Volt.ok() {
+		t.Errorf("%+v", list)
+	}
+	if board.Slots != 4 || board.Filled != 2 || board.Channels != 2 {
+		t.Errorf("%+v", board)
+	}
+	// Unbekannte Bauform: Die Zahl der Steckplätze wäre geraten.
+	if _, board := parseModules(device(0, "SIZE=1073741824,FORM_FACTOR=DIMM") + device(1, "SIZE=1073741824,FORM_FACTOR=Other")); board.Slots.ok() {
+		t.Errorf("%+v", board)
+	}
+}
+
+func TestVoltage(t *testing.T) {
+	for text, want := range map[string]num{"1.35": 1.35, "0.5": 0.5, "1.05": 1.05} {
+		if got := voltage(text); got != want {
+			t.Errorf("%q: %v", text, got)
+		}
+	}
+	for _, text := range []string{"", "1", "2", "x", "0.0", "-1.2", "12.5"} {
+		if got := voltage(text); got.ok() {
+			t.Errorf("%q: %v", text, got)
+		}
+	}
+}
+
+func TestChannels(t *testing.T) {
+	for _, c := range []struct {
+		slots, banks string
+		want         num
+	}{
+		{"Controller0-ChannelA-DIMM0,Controller1-ChannelA-DIMM0", "BANK 0,BANK 0", 2},
+		{"ChannelA-DIMM0,ChannelA-DIMM1,ChannelB-DIMM0", ",,", 2},
+		{"DIMM 0,DIMM 1,DIMM 0,DIMM 1", "P0 CHANNEL A,P0 CHANNEL A,P0 CHANNEL B,P0 CHANNEL B", 2},
+		{"DIMM 0,DIMM 0", "P0 CHANNEL A,P1 CHANNEL A", 2},
+		{"D0,D1", "P0_Node0_Channel0_Dimm0,P0_Node0_Channel1_Dimm0", 2},
+		{"ChannelA-DIMM0,ChannelA-DIMM0", "BANK 0,BANK 1", none},
+		{"DIMM_A1,DIMM_B1", ",", none},
+		{"ChannelA-DIMM0,DIMM 2", ",", none},
+	} {
+		got := channels(strings.Split(c.slots, ","), strings.Split(c.banks, ","))
+		if got != c.want && (got.ok() || c.want.ok()) {
+			t.Errorf("%s: %v, erwartet %v", c.slots, got, c.want)
+		}
+	}
+	if channels(nil, nil).ok() {
+		t.Error("Kanäle ohne Module")
+	}
+}
+
+func TestTimings(t *testing.T) {
+	list := []memModule{{Type: "DDR5"}, {Type: "DDR5"}}
+	profile := `{"type":"DDR5","speed":5600,"cl":46,"rcd":45,"rp":45,"ras":90,"count":%d}`
+	two := fmt.Sprintf(`{"profiles":[`+profile+`]}`, 2)
+	read := func(text string, list []memModule) int {
+		root := t.TempDir()
+		if err := os.MkdirAll(root+"/run/lildashboard-spd", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(root+"/run/lildashboard-spd/profiles.json", []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return len(readTimings(root, list))
+	}
+	if read(two, list) != 1 || read(fmt.Sprintf(`{"profiles":[`+profile+`,`+strings.Replace(profile, "46", "40", 1)+`]}`, 1, 1), list) != 2 {
+		t.Error("gültige Profile fehlen")
+	}
+	for name, n := range map[string]int{
+		"leer":             read("", list),
+		"ohne Profile":     read(`{}`, list),
+		"ein Modul fehlt":  read(fmt.Sprintf(`{"profiles":[`+profile+`]}`, 1), list),
+		"falscher Typ":     read(two, []memModule{{Type: "DDR5"}, {Type: "DDR4"}}),
+		"keine Module":     read(two, nil),
+		"unmögliche Stufe": read(strings.Replace(two, "5600", "5601", 1), list),
+		"unmögliche Takte": read(strings.Replace(two, "46", "-1", 1), list),
+		"zu groß":          read(two+strings.Repeat(" ", 1<<16), list),
+	} {
+		if n != 0 {
+			t.Error(name)
+		}
+	}
+	if readTimings(t.TempDir(), list) != nil {
+		t.Error("ohne Datei")
 	}
 }

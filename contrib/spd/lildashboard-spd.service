@@ -1,0 +1,22 @@
+[Unit]
+Description=Read JEDEC memory timings for LilDashBoard
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/libexec/lildashboard-spd
+RuntimeDirectory=lildashboard-spd
+RuntimeDirectoryPreserve=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

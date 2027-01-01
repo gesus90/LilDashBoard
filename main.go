@@ -43,6 +43,7 @@ import (
 const (
 	sampleEvery  = 2 * time.Second  // CPU, RAM, Temperatur, Netzwerk, Disk-I/O
 	slowEvery    = 10 * time.Second // Dateisysteme, Prozesse, Container
+	moduleWait   = 5 * time.Minute  // so lange nach dem Start wird nach Angaben zu den RAM-Modulen gesucht
 	checkEvery   = 30 * time.Second // Dienst-Prüfungen
 	checkTimeout = 5 * time.Second
 	historySpan  = time.Hour
@@ -55,7 +56,7 @@ const (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.6.2"
+var version = "1.6.3"
 
 // ---------------------------------------------------------------- Werte
 
@@ -100,6 +101,7 @@ type snapshot struct {
 	HW      cpuInfo     `json:"hw"`
 	Mem     memInfo     `json:"mem"`
 	Modules []memModule `json:"modules"` // null = keine Angaben vom System
+	Board   memBoard    `json:"board"`
 	Temp    struct {
 		Now num `json:"now"`
 		Min num `json:"min"`
@@ -1349,10 +1351,12 @@ type collector struct {
 	procs      num
 	containers num
 	modules    []memModule
+	board      memBoard
 }
 
 func newCollector(services []*service, usage []*provider) *collector {
 	c := &collector{services: services, usage: usage, procs: none, containers: none}
+	_, c.board = parseModules("")
 	c.host, _ = os.Hostname()
 	return c
 }
@@ -1361,13 +1365,22 @@ func (c *collector) runSlow(ctx context.Context) {
 	tick := time.NewTicker(slowEvery)
 	defer tick.Stop()
 	var modules []memModule
+	_, board := parseModules("")
+	started := time.Now()
 	for {
 		fs, procs, containers := filesystems(), processCount(), containerCount()
-		if modules == nil { // beim Systemstart ist udev vielleicht noch nicht fertig
-			modules = parseModules(readString(udevDMI))
+		// Einmal gelesen genügt. Nur beim Systemstart sind udev und der Helfer für die
+		// Timings vielleicht noch nicht fertig.
+		if time.Since(started) < moduleWait {
+			if modules == nil {
+				modules, board = parseModules(readString(udevDMI))
+			}
+			if board.Timings == nil {
+				board.Timings = readTimings("", modules)
+			}
 		}
 		c.mu.Lock()
-		c.modules = modules
+		c.modules, c.board = modules, board
 		c.fs, c.procs, c.containers = fs, procs, containers
 		c.mu.Unlock()
 		select {
@@ -1471,7 +1484,7 @@ func (c *collector) publish(out snapshot, samples []sample, now time.Time) {
 		out.Load = []num{parseNum(f[0]), parseNum(f[1]), parseNum(f[2])}
 	}
 	c.mu.Lock()
-	out.FS, out.Procs, out.Containers, out.Modules = c.fs, c.procs, c.containers, c.modules
+	out.FS, out.Procs, out.Containers, out.Modules, out.Board = c.fs, c.procs, c.containers, c.modules, c.board
 	c.mu.Unlock()
 
 	out.History = buildHistory(samples, now)
@@ -2286,7 +2299,7 @@ const pageHTML = `<!doctype html>
 <div class="col">
 <section class="card gauge hero" id="sys-ram"><canvas class="plot" aria-hidden="true"></canvas><h2><i class="ic" aria-hidden="true">/*ram*/</i><span data-t="ram"></span></h2><p class="value">—</p><p class="sub"></p><p class="more"></p><p class="more last"></p></section>
 <section class="card" id="sys-split"><div class="bar"><h2><i class="ic" aria-hidden="true">/*stack*/</i><span data-t="split"></span></h2><p class="meta"></p></div><div class="tube"><canvas class="plot" aria-hidden="true"></canvas></div><dl></dl><p class="swap"><span data-t="swap"></span><i class="pips"></i><span></span></p></section>
-<section class="card" id="sys-modules"><div class="bar"><h2><i class="ic" aria-hidden="true">/*ram*/</i><span data-t="modules"></span></h2><p class="meta"></p></div><div class="mods"></div><p></p><p class="more"></p></section>
+<section class="card" id="sys-modules"><div class="bar"><h2><i class="ic" aria-hidden="true">/*ram*/</i><span data-t="modules"></span></h2></div><p class="kit"></p><p class="more"></p><p class="more"></p><div class="mods"></div><dl></dl></section>
 <section class="card trend" id="sys-ramtrend"><div class="bar"><h2><i class="ic" aria-hidden="true">/*chart*/</i><span data-t="trend.ram"></span></h2></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
 </div>
 </div>
@@ -2677,9 +2690,16 @@ h3{font-size:inherit;font-weight:400;color:var(--accent)}
 .swap .pips{display:block}
 .swap :first-child{color:var(--muted)}
 .swap :last-child{margin-left:auto}
-#sys-modules{display:flex;flex-direction:column;padding-bottom:10px}
+#sys-modules{display:flex;flex-direction:column;padding-bottom:calc(5*var(--p))}
 #sys-modules>p{padding:0 14px}
-#sys-modules .more{color:var(--muted)}
+#sys-modules .kit{margin-top:calc(4*var(--p))}
+#sys-modules .more{color:var(--muted);white-space:pre-line}
+/* Zwei Spalten, lange Werte gemischter Module (.wide) bekommen eine ganze Zeile. */
+#sys-modules dl{padding:0 14px;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:auto;grid-auto-flow:dense;gap:calc(1*var(--p)) 24px}
+#sys-modules dl>div{display:flex;gap:8px}
+#sys-modules .wide{grid-column:1/-1}
+#sys-modules dt{white-space:nowrap}
+#sys-modules dd{margin:0 0 0 auto;text-align:right;white-space:normal}
 .mods{flex:1;align-content:center;display:grid;gap:8px 0;padding:12px 8px 8px 14px;color:var(--muted);text-align:center}
 .mod{min-width:0}
 .mod p{white-space:nowrap}
@@ -2938,7 +2958,7 @@ main{gap:10px}
 .groups{padding:8px 6px}
 .grid{row-gap:10px}
 .core{--in:6px}
-#sys-split dl{column-gap:14px}
+#sys-split dl,#sys-modules dl{column-gap:14px}
 .fslist{grid-template-rows:auto 96px auto}
 .lines .fs{grid-template-columns:minmax(0,calc(80*var(--p))) minmax(56px,1fr) 58px}
 dl{grid-template-columns:1fr 1fr;row-gap:8px;padding-bottom:12px}
@@ -2991,7 +3011,7 @@ footer{margin-top:30px}
 .core{--in:4px}
 .groups{padding:8px 3px}
 .tube,.swap{margin-left:10px;margin-right:10px}
-#sys-split dl{padding-left:10px;padding-right:10px}
+#sys-split dl,#sys-modules dl{padding-left:10px;padding-right:10px}
 #sys-modules>p{padding:0 10px}
 .mods{padding-left:10px;padding-right:4px}
 .logo{left:8px}
@@ -3884,7 +3904,7 @@ const scriptJS = `
     gauge('sys-ram', share, percent(share === null ? null : share * 100), t('mem.used', { size: size(m.used) }),
       t('of', { total: size(m.total) }), t('mem.avail', { size: size(m.avail) }));
     drawSplit(m);
-    drawModules(d.modules || []);
+    drawModules(d.modules || [], d.board || {});
 
     var h = d.history, warm = has(d.temp.now) || known(h.temp).length > 0;
     setText($('sys-cputrend').querySelector('.meta'), warm ? t('trend.layers') : items(t('load.now'), t('temp') + ' —'));
@@ -4148,24 +4168,41 @@ const scriptJS = `
     });
   }
 
-  // Ein Bild je Modul, darunter die gemeinsamen Angaben. Ohne Angaben vom System
-  // stehen dort zwei leere Umrisse.
-  function drawModules(list) {
-    var card = $('sys-modules'), box = card.querySelector('.mods'), lines = card.querySelectorAll(':scope>p'), n = list.length;
-    var total = sum(list.map(function (m) { return m.size; })), sizes = [];
-    list.forEach(function (m) { if (sizes.indexOf(m.size) < 0) sizes.push(m.size); });
-    setText(card.querySelector('.meta'), n ? t('mods.total', { size: size(total) }) : '—');
-    function all(key) { return n && list.every(function (m) { return m[key] === list[0][key]; }) ? list[0][key] : null; }
-    if (n) {
-      setText(lines[0], items.apply(null, [sizes.map(function (s) {
-        return list.filter(function (m) { return m.size === s; }).length + ' × ' + size(s);
-      }).join(' + '), distinct(list.map(function (m) { return m.type; }), ' / ') + (all('ecc') ? ' ECC' : ''), distinct(list.map(function (m) { return m.maker; }), ' / ')].filter(Boolean)));
-      var speeds = distinct(list.map(function (m) { return m.speed; }), ' / '), most = all('rated'), form = all('form');
-      setText(lines[1], items.apply(null, [speeds ? speeds + ' MT/s' : t('clock') + ' —', most ? t('mods.rated', { n: most }) : '', form ? t(form) : ''].filter(Boolean)));
-    } else {
-      setText(lines[0], items(t('mods.size') + ' —', t('mods.type') + ' —', t('clock') + ' —'));
-      setText(lines[1], t('mods.none'));
+  // Oben Größe, Typ und laufender Takt, darunter die Timings. Dann ein Bild je Modul und
+  // die Einzelheiten. Ohne Angaben vom System stehen dort zwei leere Umrisse.
+  function drawModules(list, board) {
+    var card = $('sys-modules'), box = card.querySelector('.mods'), lines = card.querySelectorAll(':scope>p'), dl = card.querySelector('dl'), n = list.length;
+    // Sind die Module verschieden, stehen alle Werte da, auch ein fehlender.
+    function mix(key, say, after) {
+      var seen = list.map(function (m) { return m[key] ? joined(say ? say(m[key]) : String(m[key])) : '—'; });
+      var text = distinct(seen, '\u00a0/ ') || '—';
+      return text === '—' ? text : text + (after || '');
     }
+    var sizes = list.map(function (m) { return m.size; }).filter(function (v, i, all) { return all.indexOf(v) === i; });
+    var ecc = n && list.every(function (m) { return m.ecc; }) ? ' ECC' : '', clockNow = mix('speed', null, '\u00a0MT/s');
+    setText(lines[0], n ? items(size(sum(list.map(function (m) { return m.size; }))), mix('type') + ecc, clockNow === '—' ? t('clock') + ' —' : clockNow)
+      : items(t('mods.size') + ' —', t('mods.type') + ' —', t('clock') + ' —'));
+    // Die Timings stammen aus dem Profil im Modul, nicht aus dem laufenden Betrieb.
+    var profiles = board.timings || [];
+    setText(lines[1], !profiles.length ? t('mods.timings') + ' —' : profiles.map(function (p) {
+      return items((profiles.length > 1 ? p.count + ' × ' : '') + [p.cl, p.rcd, p.rp, p.ras].join('-'), t('mods.profile', { rate: p.speed + ' MT/s' }));
+    }).join('\n'));
+    lines[2].hidden = n > 0 && !profiles.length;
+    setText(lines[2], n ? t('mods.passive') : t('mods.none'));
+
+    facts(dl, [
+      [t('modules'), sizes.map(function (s) { return joined(list.filter(function (m) { return m.size === s; }).length + ' × ' + size(s)); }).join(' + ') || '—'],
+      [t('mods.form'), mix('form', t)],
+      [t('clock'), clockNow], [t('clock.max'), mix('rated', null, '\u00a0MT/s')],
+      [t('mods.maker'), mix('maker')], [t('mods.volt'), mix('volt', function (v) { return dec(v, 3); }, '\u00a0V')],
+      [t('mods.ranks'), mix('ranks')], [t('mods.channels'), has(board.channels) ? String(board.channels) : '—'],
+      [t('mods.slots'), has(board.slots) ? t('mods.filled', { n: board.filled, all: board.slots }) : '—']
+    ]);
+    ruler.font = 10 * P + 'px ' + FONT;
+    var half = (card.clientWidth - 28 - (mode() === 'm' ? 14 : 24)) / 2;
+    Array.from(dl.children).forEach(function (row) {
+      row.className = ruler.measureText(row.textContent).width + 10 > half ? 'wide' : '';
+    });
 
     var count = n || 2, per = Math.max(2, Math.ceil(count / Math.ceil(count / 8)));
     if (box.children.length !== count) {

@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · made-up values, no real server
 
-![Version: v1.6.2](https://img.shields.io/badge/Version-v1.6.2-178260?style=flat)
+![Version: v1.6.3](https://img.shields.io/badge/Version-v1.6.3-178260?style=flat)
 ![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Dependencies: none](https://img.shields.io/badge/Dependencies-none-2ed573?style=flat)
@@ -13,7 +13,7 @@
 LilDashBoard is a small dashboard for your Linux server. It is a single program that serves one web page for desktop, tablet and phone.
 
 - CPU, RAM, disks, temperature, network and uptime
-- System view: load, clock and temperature per core, CPU details, RAM breakdown and modules
+- System view: load, clock and temperature per core, CPU details, RAM breakdown, modules and timings
 - Process view: all processes with CPU, RAM, status, threads and uptime, sortable and searchable
 - Drives with capacity, SMART health, wear, temperature, firmware and the age of each reading
 - Space per file type on each drive: media, programs, archives, source code, documents and databases
@@ -117,9 +117,12 @@ When it runs as a service, put the full path into `ExecStart`, for example `Exec
 Everything is read without root from `/proc`, `/sys` and the udev database. What your server does not report shows as `—`:
 
 - Temperature per core needs the Intel `coretemp` sensor. AMD, ARM and most virtual machines report no temperature per core.
-- RAM modules come from the firmware tables that udev reads at boot. They are often missing in virtual machines and containers.
+- RAM modules come from the firmware tables that udev reads at boot. They are often missing in virtual machines and containers. Mixed modules show every value, for example `5600 / 4800 MT/s`.
+- RAM voltage is often missing: udev rounds both 1.1 V and 1.2 V to `1`, so LilDashBoard shows `—` instead.
+- Channels are counted only if the firmware names them.
+- RAM timings need the [optional SPD reader](contrib/spd/) and DDR4 or DDR5 modules. They are the JEDEC profile stored in the module, not the active timings.
 
-Serial numbers are never sent to the browser.
+Serial numbers, asset tags and part numbers of the modules are never sent to the browser.
 
 ## Process view
 

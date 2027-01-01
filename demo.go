@@ -270,8 +270,9 @@ const demoJS = `
       hw: processor(i),
       mem: memory(tape.ram[i] / 100),
       modules: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map(function (slot) {
-        return { slot: slot, size: RAM / 8, type: 'DDR5', ecc: true, maker: 'Demo', speed: 4800, rated: 5600, form: 'socketed' };
+        return { slot: slot, size: RAM / 8, type: 'DDR5', ecc: true, maker: 'Demo', speed: 4800, rated: 5600, form: 'socketed', ranks: 2, volt: 1.1 };
       }),
+      board: { slots: 16, filled: 8, channels: 8, timings: [{ type: 'DDR5', speed: 5600, cl: 46, rcd: 45, rp: 45, ras: 90, count: 8 }] },
       temp: { now: tape.temp[i], min: Math.min.apply(null, temps), avg: mean(temps), max: Math.max.apply(null, temps) },
       net: { rx: tape.rx[i], tx: tape.tx[i] },
       io: { r: tape.r[i], w: tape.w[i] },
