@@ -311,6 +311,12 @@ func TestChatEvents(t *testing.T) {
 	here.current, other.current = "ses_current", "ses_other"
 	chat := chatSession{api: &openCode{secrets: []string{testRouter}}, views: []*chatView{here, other}}
 	job := chat.begin("ses_current", "question", false, nil)
+	job.model = chatSelection{Provider: "opencode", ID: "model-on-phone"}
+	chat.started(here, job)
+	if len(received) != 1 || !strings.Contains(received[0], `"model":{"id":"model-on-phone"`) {
+		t.Fatal("missing model at the start of the reply")
+	}
+	received = nil
 	for _, raw := range []string{
 		`{"type":"session.idle","properties":{"sessionID":"ses_other"}}`,
 		`{"type":"message.updated","properties":{"info":{"id":"mine","role":"user","sessionID":"ses_current"}}}`,
@@ -336,6 +342,9 @@ func TestChatEvents(t *testing.T) {
 		t.Fatal("another chat got ", elsewhere)
 	}
 	// Wer später dazukommt, sieht dasselbe.
+	if selection := chatSelection(job.messages()[0].Info.Model); selection != job.model {
+		t.Errorf("live history has model %+v, want %+v", selection, job.model)
+	}
 	if raw, _ := json.Marshal(job.snapshot()); !strings.Contains(string(raw), `"text":"question"`) || !strings.Contains(string(raw), `"text":"visible!"`) || strings.Contains(string(raw), "private") {
 		t.Fatal(string(raw))
 	}

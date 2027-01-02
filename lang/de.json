@@ -95,6 +95,8 @@
   "chat.rejected": "Abgelehnt",
   "chat.forked": "Von dieser Session gibt es noch eine Verzweigung. Lösche sie zuerst.",
   "chat.demo": "Demo · Keine Befehle ausgeführt und keine Daten gesendet.",
+  "chat.space": "Wie voll ist mein NAS?",
+  "chat.spaceReply": "Auf Media sind noch 5,1 TB frei.",
   "chat.example": "Läuft das Dashboard auf diesem Rechner?",
   "chat.check": "Ich prüfe den Rechner und den Dienst.",
   "chat.active": "Aktiv",

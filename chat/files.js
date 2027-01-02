@@ -138,29 +138,6 @@
       list.forEach(function (f) { group.append(fileCard(f)); });
       body.append(group);
     }
-    // Externe Adressen nur auf ausdrücklichen Klick öffnen.
-    function setMessageText(body, text) {
-      body.replaceChildren();
-      if (demo) { body.textContent = text; return; }
-      var at = 0;
-      for (var match of text.matchAll(/https?:\/\/[^\s<>"'`]+/gi)) {
-        var address = match[0].replace(/[.,;:!?)\]]+$/, '');
-        var link = el('a', 'chat-url', address);
-        link.href = address;
-        if (!['http:', 'https:'].includes(link.protocol) || !link.hostname) continue;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        body.append(text.slice(at, match.index), link);
-        at = match.index + address.length;
-      }
-      body.append(text.slice(at));
-    }
-    function userMessage(text, list) {
-      var body = el('div', 'chat-me');
-      setMessageText(body, text);
-      messages.append(body);
-      showFiles(body, list);
-    }
     function forgetFiles(sent) {
       var old = pending;
       pending = [];

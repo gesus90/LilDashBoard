@@ -40,12 +40,15 @@
       return [m.name || fallbackID, m.detail, needsMaker(p, m) ? m.maker : ''].filter(Boolean).join(' · ');
     }
     function freeBadge() { return el('span', 'chat-free', label('free')); }
-    function sessionModelView(s) {
-      var saved = s && s.model;
-      if (!saved || !saved.id) return null;
-      var p = providers.find(function (x) { return x.id === saved.providerID; });
-      var live = p && p.models.find(function (m) { return m.id === saved.id; });
-      return live || s.modelInfo || { id: saved.id, name: saved.id };
+    function sessionModelView(s, turn) {
+      // OpenCode nennt das Modell pro Nachricht, andere Verläufe nur pro Session.
+      var saved = s && s.model, choice = turn && (turn.modelID || turn.id) ? turn : saved;
+      var id = choice && (choice.modelID || choice.id);
+      if (!id) return null;
+      var p = providers.find(function (x) { return x.id === choice.providerID; });
+      var live = p && p.models.find(function (m) { return m.id === id; });
+      var same = saved && saved.id === id && saved.providerID === choice.providerID;
+      return live || (same && s.modelInfo) || { id: id, name: id };
     }
     function providerHeader(session) {
       // Auch nicht mehr angebotene Modelle in alten Sessions benennen.
@@ -104,8 +107,10 @@
           if (p.reason) choices.append(el('small', '', names[p.id] + ' · ' + offline(p)));
         });
       }
-      $('chat-thinking').hidden = !busy;
-      setText($('chat-thinking').lastChild, asks.childElementCount ? label('waiting') : retry ? retryText() : t('code.running'));
+      var thinking = $('chat-thinking'), waiting = asks.childElementCount || retry;
+      thinking.hidden = !busy;
+      thinking.lastChild.className = waiting ? '' : 'sr';
+      setText(thinking.lastChild, asks.childElementCount ? label('waiting') : retry ? retryText() : t('code.running'));
     }
     // Ein ausgeschöpftes Tageskontingent kann erst Stunden später weitergehen.
     function retryText() {
@@ -338,7 +343,7 @@
       if (!keep) forgetFiles(false);
       current = '';
       busy = sending = yolo = false;
-      retry = null;
+      retry = liveReply = liveModel = null;
       parts.clear();
       if (!reuse) {
         forgetImages(messages);
@@ -366,21 +371,37 @@
     };
 
     // Chattext, Werkzeugausgabe und Fragen sind nicht vertrauenswürdig.
+    /*MARKDOWN*/
+    function userMessage(text, list) {
+      var body = el('div', 'chat-me');
+      if (text) {
+        var node = el('div');
+        markdown(node, text);
+        body.append(node);
+      }
+      messages.append(body);
+      showFiles(body, list);
+    }
     function reply() {
-      var row = el('div', 'chat-reply'), body = el('div');
-      row.append(icon('/*bubble*/'), body);
-      messages.append(row);
+      var body = el('div', 'chat-reply');
+      var name = el('div', 'chat-author', modelLabel(liveModel, label('unknown')));
+      if (liveModel) name.title = liveModel.id;
+      body.append(name);
+      messages.append(body);
       return body;
     }
     function renderPart(p, body) {
-      var node = parts.get(p.id);
-      if (!node) {
-        node = el('div');
-        (body || reply()).append(node);
-        parts.set(p.id, node);
+      // Kennungen gelten nur innerhalb der laufenden Antwort. Alte Texte
+      // dürfen auch dann stehen bleiben, wenn eine CLI dieselbe ID vergibt.
+      var part = body === liveReply && parts.get(p.id);
+      if (!part) {
+        part = { node: el('div') };
+        body.append(part.node);
+        if (body === liveReply) parts.set(p.id, part);
       }
+      var node = part.node;
       if (p.type === 'text') {
-        setMessageText(node, p.text || '');
+        part.append = markdown(node, p.text || '');
         return;
       }
       var s = p.state, title = el('div'), arg = s.input || {};
@@ -460,9 +481,11 @@
       provider = saved && providers.find(function (p) { return p.id === saved.providerID; });
       model = provider && provider.models.find(function (m) { return m.id === saved.id; });
       level = model && model.variants.includes(saved.variant) ? saved.variant : initialLevel(provider, model);
+      liveModel = sessionModelView(s);
       d.messages.forEach(function (m, i) {
         var next = d.messages[i + 1], failed = m.info.error, hint = '';
         if (m.info.role === 'user') {
+          liveModel = sessionModelView(s, m.info.model);
           userMessage(textOf(m), m.files);
           return;
         }
@@ -471,11 +494,11 @@
         else if (!m.parts.length && !m.files && (!next || next.info.role === 'user')) hint = 'noAnswer';
         if (!m.parts.length && !hint && !m.files && !m.fileError) return;
         var body = reply();
+        if (d.live && m === last) liveReply = body;
         m.parts.forEach(function (p) { renderPart(p, body); });
         showFiles(body, m.files);
         if (m.fileError) body.append(el('small', '', label('fileError')));
         if (hint) body.append(el('small', '', label(hint)));
-        if (d.live && m === last) liveReply = body;
       });
       fileGroups.clear();
       previous.forEach(function (row) { forgetImages(row); row.remove(); });
@@ -490,7 +513,7 @@
       recent();
     }
     function textOf(m) { return m.parts.map(function (p) { return p.text; }).join('\n'); }
-    var liveReply, unsure = false;
+    var liveReply, liveModel, unsure = false;
     function receive(type, d, session) {
       if (session && session !== current) return; // von einem Chat, den diese Ansicht schon verlassen hat
       var bottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
@@ -566,7 +589,9 @@
           } else if (current !== d.id) break;
           busy = true;
           yolo = !!d.yolo;
+          parts.clear();
           retry = liveReply = null;
+          liveModel = sessionModelView(selected(), d.model) || model;
           userMessage(d.text, d.files);
           $('chat-error').textContent = '';
           controls();
@@ -579,7 +604,8 @@
           renderPart(d, liveReply);
           break;
         case 'delta':
-          if (parts.has(d.id)) parts.get(d.id).append(d.text);
+          var part = parts.get(d.id);
+          if (part && part.append) part.append(d.text);
           break;
         case 'ask': request(d); bottom = true; break;
         case 'resolved':

@@ -95,6 +95,8 @@
   "chat.rejected": "拒否済み",
   "chat.forked": "このセッションには分岐があります。分岐を削除してください。",
   "chat.demo": "デモ · コマンドの実行やデータ送信はありません。",
+  "chat.space": "NAS の使用量は？",
+  "chat.spaceReply": "Media の空き容量は 5.1 TB です。",
   "chat.example": "この端末でダッシュボードは稼働中ですか？",
   "chat.check": "ホストとサービスを確認します。",
   "chat.active": "アクティブ",

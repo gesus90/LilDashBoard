@@ -42,6 +42,12 @@ OpenCode is only found through `PATH`. For the other agents LilDashBoard also lo
 
 ## Chat
 
+Your messages appear in green bubbles on the right. Replies appear in purple on the left, with the model name at the top. For older conversations where the agent only reports a model for the whole session, LilChat uses that name for each reply. Three dots move while the agent works. They stay still if you prefer reduced motion on your device.
+
+The message box and both sides of the conversation use LilDots. Your device supplies emoji and any characters missing from the bundled fonts. LilChat formats Markdown headings, lists, quotes, tables, bold text, links and code. Code uses a fixed-width version of LilDots. Scroll sideways inside a wide table or code block to see the rest.
+
+Select the whole message text to copy the original Markdown. Select code to copy it with its spacing and indentation. HTML stays plain text, and Markdown images never load automatically.
+
 Choose a model and effort level below the message box. Both lists come from the agents. If a provider is missing, the model list says why.
 
 Model names are formatted dynamically into readable titles with the maker and qualifiers underneath where applicable. Verified free models carry a **FREE** tag and can be filtered with the **All / Free** toggle in the picker. Detection uses price metadata first and falls back to `:free` or `-free` suffixes; when unclear (for example flat-rate subscriptions or unpriced OpenRouter routers), models are not marked free. The raw model ID stays unchanged for requests and saved sessions, remains searchable alongside the readable name and maker, and is shown in tooltips.

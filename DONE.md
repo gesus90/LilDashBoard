@@ -391,3 +391,11 @@ Improvements before release, still version 1.3.0:
 - Measured with a synthetic 4,201,195-byte JPEG in headless Chromium at 8 Mbit/s and 80 ms latency. First view took 210 ms for 35,654 bytes, down from 4,359 ms. The local draft appeared in 81 ms, down from 8,632 ms.
 - Checked gofmt, go vet, go test, go test -race and go build with Go 1.27.5. Also ran focused tests with Go 1.25.0. Checked the chat, draft and offline demo at 390, 834 and 1440 px in both themes with simulated conversations and no provider calls.
 - Firefox, Safari, physical phones and a real VPN remain untested. Deployed to the test server, the NAS and the online demo, then released as tag v1.9.2.
+
+## 2027-01-02 – v1.9.3 Dotted conversations in LilChat (Codex)
+
+- Green user bubbles on the right and purple replies on the left have dotted outlines, two-dot tails and a soft glow. Replies show the model name. The three typing dots respect reduced motion. The grid and shadows stay still.
+- Messages and drafts use LilDots with Chinese, Japanese, system and emoji fallbacks. LilDotsMono keeps code aligned. The browser formats headings, lists, quotes, tables, links and code using text nodes and a small set of elements. Wide code and tables scroll inside their bubbles. Selecting a complete message preserves its Markdown, and selecting code preserves indentation.
+- Live replies carry the model selection to other devices. Saved conversations use the session model when a per-message name is unavailable. The offline demo opens with a storage example in all eight languages and still offers the file and approval example.
+- Checked gofmt, go vet, go test, go test -race and go build with Go 1.27.5. Headless Chrome covered 320, 390, 834 and 1440 px in both themes, all eight demo languages, a simulated agent over WebSocket, streaming, joining a running chat, copying, file previews, approvals and long messages. No console errors or page overflow in the final checks.
+- No provider requests. Firefox, Safari and physical mobile devices remain untested. Deployed to the test server, the NAS and the online demo, then released as tag v1.9.3.

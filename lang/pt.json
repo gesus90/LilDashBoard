@@ -95,6 +95,8 @@
   "chat.rejected": "Recusado",
   "chat.forked": "Esta sessão ainda tem um ramo. Elimine primeiro o ramo.",
   "chat.demo": "Demo · Nenhum comando executado ou dado enviado.",
+  "chat.space": "Quanto espaço resta no NAS?",
+  "chat.spaceReply": "Ainda há 5,1 TB livres em Media.",
   "chat.example": "O painel está ativo neste computador?",
   "chat.check": "Vou verificar o computador e o serviço.",
   "chat.active": "Ativas",

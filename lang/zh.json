@@ -95,6 +95,8 @@
   "chat.rejected": "已拒绝",
   "chat.forked": "此会话有分支。请删除分支。",
   "chat.demo": "演示 · 未运行命令或发送数据。",
+  "chat.space": "NAS 的磁盘使用率高吗？",
+  "chat.spaceReply": "Media 可用空间为 5.1 TB。",
   "chat.example": "面板在这台主机上运行吗？",
   "chat.check": "我会检查主机和服务。",
   "chat.active": "活跃",

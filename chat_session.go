@@ -65,6 +65,7 @@ type chatJob struct {
 	yolo        bool
 	before      []chatMessage // Verlauf vor der Nachricht
 	text        string        // die Nachricht
+	model       chatSelection // auch beim Einstieg in eine laufende Antwort
 	files       []chatFile
 	parts       []*livePart   // bisherige Antwort, so wie sie im Browser steht
 	asks        []chatRequest // offene Rückfragen
@@ -173,6 +174,13 @@ func (p chatPart) visible() bool {
 	return (p.Type == "text" && !p.Synthetic) || (p.Type == "tool" && p.State != nil)
 }
 
+// Im Verlauf von OpenCode heißt die Kennung modelID, in der Session id.
+type chatMessageModel struct {
+	ID       string `json:"modelID"`
+	Provider string `json:"providerID"`
+	Variant  string `json:"variant"`
+}
+
 type chatMessage struct {
 	Files     []chatFile `json:"files,omitempty"`
 	FileError bool       `json:"fileError,omitempty"`
@@ -183,11 +191,7 @@ type chatMessage struct {
 		Time  struct {
 			Completed int64 `json:"completed"`
 		} `json:"time,omitzero"`
-		Model struct {
-			ID       string `json:"modelID"`
-			Provider string `json:"providerID"`
-			Variant  string `json:"variant"`
-		} `json:"model,omitzero"` // nur in Nachrichten des Benutzers
+		Model chatMessageModel `json:"model,omitzero"` // nur in Nachrichten des Benutzers
 	} `json:"info"`
 	Parts []chatPart `json:"parts"`
 }
@@ -874,6 +878,7 @@ func (c *chatSession) promptAgent(v *chatView, cmd *chatCommand, before []chatMe
 	}
 	s.Time.Updated = time.Now().UnixMilli()
 	s.Model = chatSelection{ID: cmd.Model, Provider: cmd.Provider, Variant: cmd.Variant}
+	job.model = s.Model
 	job.files = cmd.fileList()
 	err = errors.Join(c.store.save(), c.files.commit(cmd, id))
 	c.publish()
@@ -898,7 +903,7 @@ func (c *chatSession) begin(id, text string, yolo bool, before []chatMessage) *c
 // started meldet den Beginn. Wer die Session auch gerade zeigt, sieht die Nachricht des anderen
 // Geräts und behält seinen eigenen Entwurf.
 func (c *chatSession) started(v *chatView, job *chatJob) {
-	data := chatFields{"id": job.id, "text": job.text, "yolo": job.yolo, "files": job.files}
+	data := chatFields{"id": job.id, "text": job.text, "model": job.model, "yolo": job.yolo, "files": job.files}
 	c.send(without(c.watching(job.id), v), "started", "", data)
 	v.ticket++
 	v.current, v.opening = job.id, ""
@@ -973,6 +978,7 @@ func (c *chatSession) prompt(v *chatView, cmd chatCommand) error {
 		return err
 	}
 	job := c.begin(cmd.ID, cmd.Text, cmd.Yolo, before)
+	job.model = chatSelection{ID: cmd.Model, Provider: cmd.Provider, Variant: cmd.Variant}
 	job.files = cmd.fileList()
 	if err := c.files.commit(&cmd, job.id); err != nil {
 		job.yolo = false
@@ -1102,6 +1108,7 @@ func (c *chatSession) retry(job *chatJob, retry chatFields) {
 func (j *chatJob) messages() []chatMessage {
 	list := slices.Clone(j.before)
 	user, reply := newMessage("user"), newMessage("assistant")
+	user.Info.Model = chatMessageModel(j.model)
 	user.Files = j.files
 	user.Parts = []chatPart{{Type: "text", Text: j.text}}
 	for _, l := range j.parts {

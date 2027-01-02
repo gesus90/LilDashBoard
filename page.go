@@ -64,6 +64,7 @@ var pageParts = sync.OnceValue(func() []string {
 	glyphs, icons := dotGlyphs()
 	return append(append(icons, logoSVGs()...), "/*VERSION*/", html.EscapeString(version), "/*NOSCRIPT*/", noscriptHTML(), "/*TEXTS*/", scriptJSON(pageTexts()),
 		"/*FONT*/", font("LilDots", "", glyphs), "/*FONT-ZH*/", font("LilDotsZH", hanNote, hanGlyphs("zh")), "/*FONT-JA*/", font("LilDotsJA", hanNote, hanGlyphs("ja")),
+		"/*FONT-MONO*/", font("LilDotsMono", "", monoGlyphs(glyphs)),
 		"/*LOGO-LIGHT*/", logoURI(logoLight, 1), "/*LOGO-DARK*/", logoURI(logoDark, 1),
 		"/*ICON-LIGHT*/", logoURI(logoLight, faviconGrow), "/*ICON-DARK*/", logoURI(logoDark, faviconGrow))
 })

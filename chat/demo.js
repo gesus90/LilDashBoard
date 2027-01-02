@@ -1,5 +1,5 @@
     // Nur Speicher im Browser. Eigene Beispieldaten, keine Live-Modelle.
-    var records = new Map(), serial = 0, timer;
+    var records = new Map(), serial = 0;
     function remember() {}
     function hide() {}
     function checkSession() {}
@@ -31,8 +31,8 @@
       records.set(s.id, s);
       return s;
     }
-    function entry(role, text, files) {
-      return { files: files, info: { role: role }, parts: [{ type: 'text', id: String(++serial), text: text }] };
+    function entry(role, text, files, model) {
+      return { files: files, info: { role: role, model: model }, parts: [{ type: 'text', id: String(++serial), text: text }] };
     }
     function listing() {
       records.forEach(function (s) { s.state = s.ask ? 'waiting' : s.state; });
@@ -54,11 +54,11 @@
         if (!s) s = sample(cmd.text.slice(0, 60) || sampleFile.name, selection, 0);
         else s.model = selection;
         s.time.updated = Date.now();
-        s.history.push(entry('user', cmd.text, files));
+        s.history.push(entry('user', cmd.text, files, selection));
         s.state = 'running';
         listing();
-        receive('started', { id: s.id, text: cmd.text, files: files, yolo: cmd.yolo, own: true });
-        timer = setTimeout(function () {
+        receive('started', { id: s.id, text: cmd.text, model: selection, files: files, yolo: cmd.yolo, own: true });
+        s.timer = setTimeout(function () {
           s.state = '';
           s.history.push(entry('assistant', label('demo'), files.length ? [sampleImage] : undefined));
           listing();
@@ -70,7 +70,7 @@
       switch (cmd.action) {
         case 'open': open(s); return;
         case 'allow': case 'reject': case 'abort':
-          clearTimeout(timer);
+          clearTimeout(s.timer);
           s.ask = null;
           s.state = '';
           s.history.push(entry('assistant', label(cmd.action === 'allow' ? 'demo' : 'aborted')));
@@ -124,17 +124,21 @@
     ];
     setSessionInfo(demo.session(5));
     receive('ready', { providers: samples, folder: '~/Repo/LilDashBoard' });
-    var first = sample(label('example'), { id: 'demo-zen-spark-free', providerID: 'opencode' }, 0);
-    first.history = [entry('user', label('example'), [sampleFile]), entry('assistant', label('check'), [sampleImage])];
+    var first = sample(label('example'), { id: 'demo-zen-spark-free', providerID: 'opencode' }, 60000);
+    first.history = [entry('user', label('example'), [sampleFile], first.model), entry('assistant', label('check'), [sampleImage])];
     first.history[1].parts.push({ type: 'tool', id: 'demo', tool: 'bash', state: {
       input: { command: 'hostname' }, status: 'completed', output: data && data.host || 'demo' } });
     first.ask = ['bash', 'systemctl --user is-active lildashboard'];
+    // Dieselben erfundenen Füllstände wie in der Speicherplatzkarte.
+    var space = sample(t('storage'), first.model, 0);
+    var bars = 'Media   ▮▮▮▮▮▮▮▱▱▱ 66%\nBackup  ▮▮▮▱▱▱▱▱▱▱ 31%\nSSD     ▮▮▮▮▱▱▱▱▱▱ 42%';
+    space.history = [entry('user', label('space'), null, space.model), entry('assistant', label('spaceReply') + '\n\n```\n' + bars + '\n```')];
     var waiting = { codex: ['bash', 'ps aux --sort=-%cpu'], claude: ['Read', '/etc/os-release'], agy: ['execute', 'uptime'] };
     ['drives', 'usage', 'processes', 'system', 'uptime'].forEach(function (key, i) {
       var p = samples[(i + 1) % samples.length];
       var s = sample(t(key), { id: p.models[0].id, providerID: p.id }, (i + 1) * 27000000);
-      s.history.push(entry('user', t(key)), entry('assistant', label('demo')));
+      s.history.push(entry('user', t(key), null, s.model), entry('assistant', label('demo')));
       s.ask = waiting[p.id];
     });
     listing();
-    open(first);
+    open(space);

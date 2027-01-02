@@ -86,6 +86,24 @@ func dotGlyphs() (glyphs map[rune]*dotGlyph, icons []string) {
 	return glyphs, icons
 }
 
+// In Code belegt ein Zeichen sechs Punktabstände, ein Han-Zeichen der
+// vorhandenen Schnitte genau zwölf. Breitere Sonderzeichen und Symbole
+// überlassen wir der nächsten Schrift, damit sie keine Nachbarn überdecken.
+func monoGlyphs(glyphs map[rune]*dotGlyph) map[rune]*dotGlyph {
+	mono := make(map[rune]*dotGlyph)
+	for c, g := range glyphs {
+		if g.width > 5 {
+			continue
+		}
+		cell := &dotGlyph{width: 5, dots: slices.Clone(g.dots)}
+		for i := range cell.dots {
+			cell.dots[i][0] += (5 - g.width) / 2
+		}
+		mono[c] = cell
+	}
+	return mono
+}
+
 // dotFont baut aus den Punkten eine WOFF-Schrift, jeder Punkt ist ein Quadrat.
 // Ein Punktabstand ist ein Zehntel der Schriftgröße: Bei 20px liegen die Punkte
 // genau 2px auseinander und damit scharf auf dem Pixelraster. note ist der

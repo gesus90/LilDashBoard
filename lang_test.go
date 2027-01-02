@@ -8,6 +8,23 @@ import (
 	"testing"
 )
 
+func TestChatMono(t *testing.T) {
+	glyphs, _ := dotGlyphs()
+	mono := monoGlyphs(glyphs)
+	for c := ' '; c <= '~'; c++ {
+		if mono[c] == nil || mono[c].width != 5 {
+			t.Errorf("%q needs one code cell", c)
+		}
+	}
+	for _, lang := range []string{"ja", "zh"} {
+		for c, g := range hanGlyphs(lang) {
+			if g.width+1 != 2*(mono[' '].width+1) {
+				t.Errorf("%q needs two code cells", c)
+			}
+		}
+	}
+}
+
 // Jede Sprache braucht dieselben Schlüssel und Platzhalter, und jedes Zeichen
 // muss es als Punktzeichen geben.
 func TestLanguages(t *testing.T) {

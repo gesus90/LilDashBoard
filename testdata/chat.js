@@ -19,6 +19,8 @@ class Element {
   prepend(n) { n.parent = this; this.nodes.unshift(n); }
   moveBefore(n) { n.remove(); this.append(n); }
   get isConnected() { return this === page['chat-messages'] || !!this.parent?.isConnected; }
+  get protocol() { return new URL(this.href).protocol; }
+  get hostname() { return new URL(this.href).hostname; }
   async decode() {}
   async play() { this.playing = true; }
   appendChild(n) { this.append(n); return n; }
@@ -70,7 +72,7 @@ const chat = (0, eval)('(function () {\n' + require('node:fs').readFileSync(proc
   const feed = $('chat-feed');
   const receive = function (type, data, session) { ws.onmessage({ data: JSON.stringify({ type: type, data: data, session: session }) }); };
   const session = function (id) { return { id: id, title: id, metadata: {}, time: { updated: 1, archived: 0 }, model: { id: 'free', providerID: 'opencode' } }; };
-  const message = function (role, text, error) { return { info: { role: role, error: error }, parts: text ? [{ id: text, type: 'text', text: text }] : [] }; };
+  const message = function (role, text, error, model) { return { info: { role, error, model }, parts: text ? [{ id: text, type: 'text', text: text }] : [] }; };
   const shown = function () { return $('chat-messages').children.map(function (n) { return n.textContent; }); };
   const sent = function () { return ws.sent.splice(0); };
   receive('ready', { folder: '~', providers: [{ id: 'opencode', models: [{ id: 'free', name: 'Free', variants: [] }] }, { id: 'openrouter', models: [], reason: 'nokey' }] });
@@ -113,7 +115,7 @@ const chat = (0, eval)('(function () {\n' + require('node:fs').readFileSync(proc
   const failed = { name: 'APIError', reason: 'gone' }, aborted = { name: 'MessageAbortedError' };
   receive('history', { id: 'ses_old', messages: [message('user', 'a'), message('assistant', ''), message('assistant', 'b'), message('assistant', ''),
     message('user', 'c'), message('assistant', '', failed), message('assistant', 'd', { name: 'APIError' }), message('user', 'e'), message('assistant', '', aborted)] });
-  assert.deepEqual(shown(), ['a', 'b', 'chat.noAnswer', 'c', 'chat.gone', 'dchat.modelError', 'e', 'chat.aborted'].map(function (text, i) { return [0, 3, 6].includes(i) ? text : '/*bubble*/' + text; }));
+  assert.deepEqual(shown(), ['a', 'b', 'chat.noAnswer', 'c', 'chat.gone', 'dchat.modelError', 'e', 'chat.aborted'].map(function (text, i) { return [0, 3, 6].includes(i) ? text : 'Free' + text; }));
 
   // Eine Verzweigung bekommt ihr Modell erst kurz vor dem Verlauf.
   const fork = session('ses_fork');
@@ -152,11 +154,12 @@ const chat = (0, eval)('(function () {\n' + require('node:fs').readFileSync(proc
 
   // Mitten in einer Antwort dazugekommen: alles Bisherige, offene Rückfragen, danach geht es weiter.
   sent();
-  receive('history', { id: 'ses_new', messages: [message('user', 'q'), message('assistant', 'Hel')],
+  const turn = { modelID: 'free', providerID: 'opencode' };
+  receive('history', { id: 'ses_new', messages: [message('user', 'q', null, turn), message('assistant', 'Hel')],
     live: { yolo: false, asks: [{ id: 'ask_1', permission: 'bash', patterns: ['ls'] }] } });
   receive('delta', { id: 'Hel', text: 'lo' }, 'ses_new');
   receive('part', { id: 'z', type: 'text', text: 'more' }, 'ses_new');
-  assert.deepEqual(shown(), ['q', '/*bubble*/Hellomore'], 'the same answer goes on');
+  assert.deepEqual(shown(), ['q', 'FreeHellomore'], 'the same answer goes on');
   assert.equal(status(), 'chat.waiting');
   $('chat-asks').children[0].children[1].onclick();
   assert.deepEqual(sent(), [{ action: 'allow', id: 'ask_1', session: 'ses_new' }], 'an approval names its chat');
@@ -165,6 +168,33 @@ const chat = (0, eval)('(function () {\n' + require('node:fs').readFileSync(proc
   receive('resolved', 'ask_1', 'ses_new');
   assert.equal($('chat-asks').childElementCount, 0);
   assert.equal(status(), 'code.running');
+
+  // Markdown aus Verlauf und Stream, auch wenn mitten im Begrenzer getrennt wird.
+  const code = 'x  = 1\n\tlong_name = "<b>"  ';
+  const raw = ['## Überblick 😄', '- **Eins**', '- Zwei', '3. Drei', '> `Wert`',
+    '| A | B |', '|:-|--:|', '| 1 | 2 |', '| 3 | 4 |', '', '```js', code, '```', '',
+    '[Link](https://example.test/) [bad](javascript:alert()) <img src=x>'].join('\n');
+  receive('history', { id: 'ses_new', messages: [message('user', raw, null, turn)], live: { asks: [] } });
+  receive('part', { id: 'md', type: 'text', text: '' });
+  for (const text of raw) receive('delta', { id: 'md', text });
+  const formatted = $('chat-messages').querySelectorAll('.chat-markdown');
+  assert.equal(formatted.length, 2);
+  for (const body of formatted) {
+    for (const tag of ['h2', 'strong', 'ul', 'ol', 'blockquote', 'table', 'pre', 'a']) assert.equal(body.querySelectorAll(tag).length, 1, tag);
+    assert.equal(body.querySelectorAll('td').length, 4);
+    assert.equal(body.querySelectorAll('pre')[0].textContent, code);
+    assert.equal(body.querySelectorAll('a')[0].rel, 'noopener noreferrer');
+    assert.equal(body.querySelectorAll('img').length, 0);
+    assert.ok(body.textContent.includes('<img src=x>'));
+  }
+  assert.equal(formatted[0].textContent, formatted[1].textContent);
+  receive('part', { id: 'md', type: 'text', text: 'updated' });
+  assert.equal(formatted[1].textContent, 'updated');
+  assert.equal(formatted[0].querySelectorAll('pre')[0].textContent, code);
+  receive('started', { id: 'ses_new', text: 'again', model: { id: 'other', providerID: 'opencode' } });
+  receive('part', { id: 'md', type: 'text', text: 'new' });
+  assert.equal(formatted[1].textContent, 'updated', 'part IDs can recur in a later answer');
+  assert.equal(shown().pop(), 'othernew', 'the model on the sending device owns this turn');
 
   // In einem anderen Chat wartet etwas.
   receive('state', { id: 'ses_old', state: 'waiting' });

@@ -95,6 +95,8 @@
   "chat.rejected": "Refusé",
   "chat.forked": "Cette session a encore une branche. Supprimez-la d’abord.",
   "chat.demo": "Démo · Aucune commande exécutée et aucune donnée envoyée.",
+  "chat.space": "Combien de place reste-t-il sur mon NAS ?",
+  "chat.spaceReply": "Il reste 5,1 To sur Media.",
   "chat.example": "Le tableau de bord fonctionne sur cette machine ?",
   "chat.check": "Je vérifie la machine et le service.",
   "chat.active": "Actives",

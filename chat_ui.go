@@ -22,7 +22,7 @@ func chatPage(mode chatMode, demo bool) (html, js string) {
 		return `<div id="chat" hidden><div class="card chat-login"><div class="chat-brand"><i class="ic" aria-hidden="true">/*bubble*/</i>LilChat</div><p data-t="` + reason + `"></p>` + example + `</div></div>`, ""
 	}
 	panel := strings.Replace(asset("chat/panel.html"), "<!--DURATION-->", durationHTML("chat"), 1)
-	js = strings.NewReplacer("/*FILES*/", asset("chat/files.js"), "/*ADAPTER*/", asset(adapter)).Replace(asset("chat/chat.js"))
+	js = strings.NewReplacer("/*FILES*/", asset("chat/files.js"), "/*MARKDOWN*/", asset("chat/markdown.js"), "/*ADAPTER*/", asset(adapter)).Replace(asset("chat/chat.js"))
 	return `<div id="chat" hidden>` + login + panel + "</div>\n", js
 }
 

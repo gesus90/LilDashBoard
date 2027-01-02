@@ -95,6 +95,8 @@
   "chat.rejected": "Rejected",
   "chat.forked": "This session still has a fork. Delete the fork first.",
   "chat.demo": "Demo · No commands ran and no data was sent.",
+  "chat.space": "How full is my NAS?",
+  "chat.spaceReply": "Media has 5.1 TB left.",
   "chat.example": "Is the dashboard running on this computer?",
   "chat.check": "I will check the host and the service.",
   "chat.active": "Active",
