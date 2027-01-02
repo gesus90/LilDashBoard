@@ -298,75 +298,6 @@ func TestTerminalLimits(t *testing.T) {
 	admit("after-close", ip, false)
 }
 
-func startTerminalTest(t *testing.T, serverURL, user string, cols, rows uint16) (terminalSessionInfo, *http.Cookie) {
-	t.Helper()
-	body := fmt.Sprintf(`{"user":%q,"cols":%d,"rows":%d}`, user, cols, rows)
-	req, err := http.NewRequest(http.MethodPost, serverURL+"/api/terminal/sessions", strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Origin", serverURL)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("start terminal status %d", resp.StatusCode)
-	}
-	var info terminalSessionInfo
-	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
-		t.Fatal(err)
-	}
-	var outCookie *http.Cookie
-	for _, c := range resp.Cookies() {
-		if c.Name == sessionCookieName {
-			outCookie = c
-		}
-	}
-	if outCookie == nil || !outCookie.HttpOnly || outCookie.SameSite != http.SameSiteStrictMode {
-		t.Fatal("missing HttpOnly SameSite=Strict cookie")
-	}
-	return info, outCookie
-}
-
-func dialTerminal(t *testing.T, serverURL string, cookie *http.Cookie) *websocket.Conn {
-	t.Helper()
-	hdr := http.Header{"Origin": {serverURL}, "Cookie": {cookie.Name + "=" + cookie.Value}}
-	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(serverURL, "http")+"/api/terminal", hdr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ws.Close() })
-	ws.SetReadDeadline(time.Now().Add(5 * time.Second))
-	return ws
-}
-
-func readTerminal(t *testing.T, ws *websocket.Conn, end string) {
-	t.Helper()
-	var got []byte
-	for !bytes.HasSuffix(got, []byte(end)) {
-		kind, data, err := ws.ReadMessage()
-		if err != nil {
-			t.Fatalf("read: %v after %q", err, got)
-		}
-		if kind == websocket.TextMessage && strings.Contains(string(data), `"lead":`) {
-			continue // Größe und Führung, siehe shellConn
-		}
-		if kind != websocket.BinaryMessage {
-			t.Fatalf("read: type %d %q after %q", kind, data, got)
-		}
-		got = append(got, data...)
-		if err := ws.WriteMessage(websocket.TextMessage, []byte("ack")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if !bytes.Contains(got, []byte(end)) {
-		t.Fatalf("got %q, want suffix %q", got, end)
-	}
-}
-
 func TestTerminalProtocol(t *testing.T) {
 	for _, name := range []string{"", "-oProxyCommand", "--", "a@b", "a b", "a\n", "a;id", "a/b", strings.Repeat("x", 65)} {
 		if terminalUser.MatchString(name) {
@@ -381,24 +312,16 @@ func TestTerminalProtocol(t *testing.T) {
 	srv := httptest.NewServer(newHandler(&collector{}, nil, nil, s, nil, ""))
 	defer srv.Close()
 	defer s.close()
+	b := &browser{t: t, base: srv.URL}
 	for _, body := range []string{
 		`{"user":"-p","cols":80,"rows":24}`, `{"user":"a","cols":80,"rows":0}`,
 		`{"user":"a","cols":1001,"rows":24}`, `{"user":"a","cols":-1,"rows":24}`, "invalid",
+		`{"user":"a","cols":80}`, `{"user":"a","cols":80,"rows":24,"x":1}`, `{"user":"a","user":"b","cols":80,"rows":24}`,
 	} {
-		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/terminal/sessions", strings.NewReader(body))
-		req.Header.Set("Origin", srv.URL)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Errorf("body %q: status %d, want 400", body, resp.StatusCode)
-		}
+		b.want(http.StatusBadRequest, "POST", "/api/terminal/sessions", body)
 	}
 	// Unauthenticated WS dial is rejected before upgrade.
-	if _, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/api/terminal", http.Header{"Origin": {srv.URL}}); err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+	if _, status, err := b.dial("/api/terminal"); err == nil || status != http.StatusUnauthorized {
 		t.Fatal("accepted unauthenticated terminal websocket")
 	}
 }
@@ -422,96 +345,54 @@ func TestTerminalPTY(t *testing.T) {
 			srv := httptest.NewServer(newHandler(&collector{}, nil, nil, s, nil, ""))
 			defer srv.Close()
 			defer s.close()
-			info, cookie := startTerminalTest(t, srv.URL, "user-1", 80, 24)
-			ws := dialTerminal(t, srv.URL, cookie)
-			send := func(conn *websocket.Conn, kind int, msg string) {
-				t.Helper()
-				if err := conn.WriteMessage(kind, []byte(msg)); err != nil {
-					t.Fatal(err)
-				}
+			b := &browser{t: t, base: srv.URL}
+			c, info := b.shell("user-1", 80, 24)
+			if !privateCookie(b.cookie) {
+				t.Fatal("missing HttpOnly SameSite=Strict cookie")
 			}
-			send(ws, websocket.TextMessage, fmt.Sprintf(`{"attach":%q,"cols":80,"rows":24}`, info.ID))
-			readTerminal(t, ws, "24 80\n")
-			send(ws, websocket.TextMessage, `{"cols":126,"rows":35}`)
-			send(ws, websocket.BinaryMessage, "\n")
-			readTerminal(t, ws, "35 126\n")
+			c.expect("24 80\n")
+			if err := c.ws.WriteMessage(websocket.TextMessage, []byte(`{"cols":126,"rows":35}`)); err != nil {
+				t.Fatal(err)
+			}
+			c.send("\n")
+			c.expect("35 126\n")
 			const sample = "\x03\x1b[31mü猫\x1b[0m\x00\xff"
-			send(ws, websocket.BinaryMessage, sample)
-			readTerminal(t, ws, sample)
+			c.send(sample)
+			c.expect(sample)
+			if c.out != "24 80\n35 126\n"+sample {
+				t.Fatalf("output changed: %q", c.out)
+			}
 			switch action {
 			case "detach-reattach":
 				// Closing WS must NOT kill SSH; reattaching replays the buffer!
-				ws.Close()
+				c.ws.Close()
 				time.Sleep(50 * time.Millisecond)
-				s.mu.Lock()
-				alive := len(s.sessions)
-				s.mu.Unlock()
-				if alive != 1 || (child != nil && child.ProcessState != nil) {
+				if len(s.running()) != 1 || child.ProcessState != nil {
 					t.Fatal("SSH session died on websocket disconnect")
 				}
-				ws2 := dialTerminal(t, srv.URL, cookie)
-				send(ws2, websocket.TextMessage, fmt.Sprintf(`{"attach":%q,"cols":100,"rows":30}`, info.ID))
-				readTerminal(t, ws2, sample)
-				send(ws2, websocket.BinaryMessage, "BACK")
-				readTerminal(t, ws2, "BACK")
-				// End session explicitly via DELETE.
-				req, _ := http.NewRequest(http.MethodDelete, srv.URL+"/api/terminal/sessions/"+info.ID, strings.NewReader("{}"))
-				req.Header.Set("Origin", srv.URL)
-				req.Header.Set("Content-Type", "application/json")
-				req.AddCookie(cookie)
-				resp, err := http.DefaultClient.Do(req)
-				if err != nil {
-					t.Fatal(err)
-				}
-				resp.Body.Close()
-				if resp.StatusCode != http.StatusNoContent {
-					t.Fatalf("delete status %d", resp.StatusCode)
-				}
+				again := b.attach(info.ID, 100, 30, false)
+				again.expect(c.out)
+				again.send("BACK")
+				again.expect("BACK")
+				b.want(http.StatusNoContent, "DELETE", terminalIDPath+info.ID, "{}")
 			case "end":
-				req, _ := http.NewRequest(http.MethodDelete, srv.URL+"/api/terminal/sessions/"+info.ID, strings.NewReader("{}"))
-				req.Header.Set("Origin", srv.URL)
-				req.Header.Set("Content-Type", "application/json")
-				req.AddCookie(cookie)
-				resp, err := http.DefaultClient.Do(req)
-				if err != nil {
-					t.Fatal(err)
-				}
-				resp.Body.Close()
-				if resp.StatusCode != http.StatusNoContent {
-					t.Fatalf("delete status %d", resp.StatusCode)
-				}
+				b.want(http.StatusNoContent, "DELETE", terminalIDPath+info.ID, "{}")
 			case "shutdown":
 				s.close()
-				if _, _, err := ws.ReadMessage(); err == nil {
-					t.Error("open socket after shutdown")
-				}
-			default:
+				c.closed(websocket.CloseGoingAway)
+			case "bad-resize", "oversize":
 				code := websocket.ClosePolicyViolation
 				if action == "bad-resize" {
-					send(ws, websocket.TextMessage, `{"cols":190,"rows":900}`)
+					c.ws.WriteMessage(websocket.TextMessage, []byte(`{"cols":190,"rows":900}`))
 				} else {
-					send(ws, websocket.BinaryMessage, strings.Repeat("x", (32<<10)+1))
+					c.send(strings.Repeat("x", (32<<10)+1))
 					code = websocket.CloseMessageTooBig
 				}
-				if _, _, err := ws.ReadMessage(); !websocket.IsCloseError(err, code) {
-					t.Errorf("expected close code %d, got %v", code, err)
-				}
+				c.closed(code)
 				// Protocol violation detaches only; explicit close cleans up.
 				s.close()
 			}
-			deadline := time.Now().Add(2 * time.Second)
-			for {
-				s.mu.Lock()
-				active := len(s.sessions)
-				s.mu.Unlock()
-				if active == 0 {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("terminal did not release its slot")
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
+			eventually(t, "the terminal releases its slot", func() bool { return len(s.running()) == 0 })
 			if child == nil || child.ProcessState == nil {
 				t.Error("child was not reaped")
 			}

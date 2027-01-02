@@ -114,7 +114,6 @@
   "term.error": "SSH-Verbindung oder Anmeldung fehlgeschlagen. Prüfe Zugangsdaten und Servereinstellungen.",
   "term.ended": "Sitzung beendet.",
   "term.limit": "Zu viele Sitzungen oder Anmeldeversuche. Versuche es später erneut.",
-  "term.idle": "Sitzung abgelaufen.",
   "term.ssh": "Lokales SSH",
   "term.keys": "Zusatztasten",
   "term.copy": "Kopieren",

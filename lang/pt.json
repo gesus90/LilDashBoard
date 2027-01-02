@@ -114,7 +114,6 @@
   "term.error": "Falha na conexão SSH ou no login. Verifique as credenciais e as configurações do servidor.",
   "term.ended": "Sessão encerrada.",
   "term.limit": "Muitas sessões ou tentativas de login. Tente de novo mais tarde.",
-  "term.idle": "Sessão expirada.",
   "term.ssh": "SSH local",
   "term.keys": "Teclas extras",
   "term.copy": "Copiar",

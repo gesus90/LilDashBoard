@@ -114,7 +114,6 @@
   "term.error": "Connessione SSH o accesso non riusciti. Controlla le credenziali e le impostazioni del server.",
   "term.ended": "Sessione chiusa.",
   "term.limit": "Troppe sessioni o tentativi di accesso. Riprova più tardi.",
-  "term.idle": "Sessione scaduta.",
   "term.ssh": "SSH locale",
   "term.keys": "Tasti extra",
   "term.copy": "Copia",

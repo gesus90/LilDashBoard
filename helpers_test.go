@@ -79,3 +79,8 @@ func ask(h http.Handler, r *http.Request) *httptest.ResponseRecorder {
 	h.ServeHTTP(w, r)
 	return w
 }
+
+// privateCookie prüft, dass kein Skript und keine fremde Seite an die Anmeldung kommt.
+func privateCookie(c *http.Cookie) bool {
+	return c != nil && c.HttpOnly && c.SameSite == http.SameSiteStrictMode
+}

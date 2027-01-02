@@ -114,7 +114,6 @@
   "term.error": "No se pudo conectar por SSH o iniciar sesión. Revisa las credenciales y la configuración del servidor.",
   "term.ended": "Sesión cerrada.",
   "term.limit": "Demasiadas sesiones o intentos de acceso. Inténtalo más tarde.",
-  "term.idle": "Sesión vencida.",
   "term.ssh": "SSH local",
   "term.keys": "Teclas extra",
   "term.copy": "Copiar",

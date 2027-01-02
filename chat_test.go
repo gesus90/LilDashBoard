@@ -17,9 +17,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
-
-	"github.com/gorilla/websocket"
 )
 
 func TestChatPage(t *testing.T) {
@@ -222,110 +219,54 @@ func TestChatSocket(t *testing.T) {
 	file := filepath.Join(s.dir.Name(), "login")
 	code := readString(file)
 	pidFile := filepath.Join(home, "pid")
+	b := &browser{t: t, base: server.URL}
+	d := &chatDevice{browser: b}
 	// Unauthenticated WebSocket dial must be rejected before starting any child process.
-	if _, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/api/chat", http.Header{"Origin": {server.URL}}); err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized || readString(pidFile) != "" {
+	if _, status, err := b.dial("/api/chat"); err == nil || status != http.StatusUnauthorized || readString(pidFile) != "" {
 		t.Fatal("child started before authentication")
 	}
-	postLogin := func(c string) (*http.Response, *http.Cookie) {
+	login := func(status int, code string) {
 		t.Helper()
-		req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/chat/login", strings.NewReader(fmt.Sprintf(`{"code":%q}`, c)))
-		req.Header.Set("Origin", server.URL)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var ck *http.Cookie
-		for _, item := range resp.Cookies() {
-			if item.Name == sessionCookieName {
-				ck = item
-			}
-		}
-		return resp, ck
+		(&browser{t: t, base: server.URL}).want(status, "POST", "/api/chat/login", fmt.Sprintf(`{"code":%q}`, code))
 	}
-	badResp, badCookie := postLogin(`{"action":"send","text":"hello"}`)
-	badResp.Body.Close()
-	if badResp.StatusCode != http.StatusUnauthorized || badCookie != nil || readString(pidFile) != "" {
+	login(http.StatusUnauthorized, `{"action":"send","text":"hello"}`)
+	if readString(pidFile) != "" {
 		t.Fatal("accepted invalid login code")
 	}
-	okResp, cookie := postLogin(code)
-	okResp.Body.Close()
-	if okResp.StatusCode != http.StatusOK || cookie == nil || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
+	b.want(http.StatusOK, "POST", "/api/chat/login", fmt.Sprintf(`{"code":%q}`, code))
+	if !privateCookie(b.cookie) {
 		t.Fatal("expected HttpOnly SameSite=Strict session cookie")
 	}
-	// One-time code cannot be reused.
-	reuseResp, _ := postLogin(code)
-	reuseResp.Body.Close()
-	if reuseResp.StatusCode != http.StatusUnauthorized {
-		t.Fatal("one-time code was reused")
-	}
-	dial := func(ck *http.Cookie) *websocket.Conn {
-		t.Helper()
-		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/api/chat", http.Header{"Origin": {server.URL}, "Cookie": {ck.Name + "=" + ck.Value}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { ws.Close() })
-		ws.SetReadDeadline(time.Now().Add(10 * time.Second))
-		return ws
-	}
-	ws := dial(cookie)
-	var frames bytes.Buffer
-	read := func(kind string) string {
-		t.Helper()
-		for {
-			_, raw, err := ws.ReadMessage()
-			if err != nil {
-				t.Fatal(err)
-			}
-			frames.Write(raw)
-			var msg struct{ Type string }
-			if json.Unmarshal(raw, &msg) == nil && msg.Type == "state" {
-				continue
-			} else if msg.Type != kind {
-				t.Fatalf("expected %s, got %s", kind, msg.Type)
-			}
-			return string(raw)
-		}
-	}
-	if ready := read("ready"); !strings.Contains(ready, "from-api") || !strings.Contains(ready, "high") || strings.Contains(ready, "wrong") {
+	login(http.StatusUnauthorized, code) // One-time code cannot be reused.
+	d.connect()
+	if ready := d.read("ready"); !strings.Contains(ready, "from-api") || !strings.Contains(ready, "high") || strings.Contains(ready, "wrong") {
 		t.Fatal("provider filter")
 	}
-	read("sessions")
-	read("session")
+	d.read("sessions", "session")
 	if readString(file) != "" {
 		t.Fatal("code still available")
 	}
 	for _, cmd := range []chatCommand{{Action: "open", ID: "../config"}, {Action: "send", ID: "ses_1", Text: "test", Model: "unknown", Provider: "openrouter"}, {Action: "delete", ID: "ses_1"}} {
-		ws.WriteJSON(cmd)
-		read("error")
+		d.send(cmd)
+		d.read("error")
 	}
 	for _, auto := range []bool{false, true} {
-		ws.WriteJSON(chatCommand{Action: "send", ID: "ses_1", Text: "test", Model: "from-api", Provider: "openrouter", Variant: "high", Yolo: auto})
-		read("started")
-		read("part")
-		read("delta")
-		read("delta")
+		d.send(chatCommand{Action: "send", ID: "ses_1", Text: "test", Model: "from-api", Provider: "openrouter", Variant: "high", Yolo: auto})
+		d.read("started", "part", "delta", "delta")
 		if !auto {
-			if ask := read("ask"); !strings.Contains(ask, `"patterns":["cd / \u0026\u0026 pwd"]`) {
+			if ask := d.read("ask"); !strings.Contains(ask, `"patterns":["cd / \u0026\u0026 pwd"]`) {
 				t.Fatal("approval hides part of the command ", ask)
 			}
-			ws.WriteJSON(chatCommand{Action: "allow", ID: "per_1", Session: "ses_1"})
+			d.send(chatCommand{Action: "allow", ID: "per_1", Session: "ses_1"})
 		}
-		read("resolved")
-		read("sessions")
-		read("history")
+		d.read("resolved", "sessions", "history")
 	}
 	// Der Browser geht mitten in einer Freigabe. Erst abbrechen, dann
 	// den Prozess einsammeln, erst danach darf das nächste Login gelten.
-	ws.WriteJSON(chatCommand{Action: "send", ID: "ses_1", Text: "test", Model: "from-api", Provider: "openrouter"})
-	for _, kind := range []string{"started", "part", "delta", "delta", "ask"} {
-		read(kind)
-	}
-	ws.Close()
-	for deadline := time.Now().Add(5 * time.Second); readString(file) == "" && time.Now().Before(deadline); {
-		time.Sleep(10 * time.Millisecond)
-	}
+	d.send(chatCommand{Action: "send", ID: "ses_1", Text: "test", Model: "from-api", Provider: "openrouter"})
+	d.read("started", "part", "delta", "delta", "ask")
+	d.ws.Close()
+	eventually(t, "the next login code", func() bool { return readString(file) != "" })
 	if readString(filepath.Join(home, "aborted")) != "yes" {
 		t.Fatal("child was not asked to abort")
 	}
@@ -333,11 +274,11 @@ func TestChatSocket(t *testing.T) {
 		t.Fatal("OpenCode's private error log not disabled")
 	}
 	pid, err := strconv.Atoi(readString(pidFile))
-	if err != nil || pid <= 0 || syscall.Kill(pid, 0) != syscall.ESRCH || readString(file) == "" || readString(file) == code {
+	if err != nil || pid <= 0 || syscall.Kill(pid, 0) != syscall.ESRCH || readString(file) == code {
 		t.Fatal("child not reaped or code not rotated")
 	}
-	for _, secret := range []string{testRouter, testZai, code, cookie.Value, "router-dummy-", "secret-128", "PRIVATE"} {
-		if strings.Contains(frames.String()+logs.String(), secret) {
+	for _, secret := range []string{testRouter, testZai, code, b.cookie.Value, "router-dummy-", "secret-128", "PRIVATE"} {
+		if strings.Contains(d.frames.String()+logs.String(), secret) {
 			t.Fatal("secret in browser data or logs")
 		}
 	}
