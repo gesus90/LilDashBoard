@@ -108,6 +108,11 @@ var PREFS = {
     valid: function (v) { return v === 'system' || v === 'light' || v === 'dark'; },
     take: function (v) { choice = v; }
   },
+  design: {
+    key: 'lildashboard-design', now: 'classic', read: String, write: String, show: applyTheme,
+    valid: function (v) { return Object.hasOwn(DESIGNS, v); },
+    take: function (v) { design = v; }
+  },
   processes: {
     key: 'lildashboard-processes', now: 'cpu -1 1',
     read: function (s) { var v = s.split(' '); return { by: v[0], dir: v[1] === '1' ? 1 : -1, kernel: v[2] !== '0' }; },
@@ -222,7 +227,7 @@ function drawLog() {
 function logRow(ev) {
   var row = el('div', 'log-row' + ({ failed: ' fail', expired: ' warn', rate_limited: ' warn' }[ev.outcome] || ''));
   function named(prefix, code) { return WORDS.hasOwnProperty(prefix + code) ? t(prefix + code) : code; }
-  var labels = { lang: 'lang', theme: 'look', sessionDays: 'chat.duration', 'processes.by': 'processes', 'processes.dir': 'processes',
+  var labels = { lang: 'lang', theme: 'look', design: 'design', sessionDays: 'chat.duration', 'processes.by': 'processes', 'processes.dir': 'processes',
     'processes.kernel': 'kernel', 'terminal.mono': 'term.font' };
   var details = (ev.reason ? [named('log.r.', ev.reason)] : []).concat(Object.keys(ev.changes || {}).sort().map(function (key) {
     return t(labels[key] || key) + ': ' + ev.changes[key];
@@ -253,6 +258,37 @@ async function loadLog() {
 
 // ---- Settings
 
+// Das schmale Menü im Chat teilt sich Auswahl und Zustand mit den Einstellungen.
+function buildAppearance() {
+  var schemes = $('chat-schemes');
+  if (schemes) document.querySelectorAll('.looks button').forEach(function (b) {
+    var copy = button();
+    copy.dataset.choice = b.dataset.choice;
+    copy.dataset.t = b.querySelector('b').dataset.t;
+    schemes.append(copy);
+  });
+  document.querySelectorAll('.presets').forEach(function (group) {
+    Object.keys(DESIGNS).forEach(function (id) {
+      var b = button(DESIGNS[id].name);
+      b.dataset.preset = id;
+      if (!group.closest('#chat-sheet')) {
+        var swatch = el('i');
+        swatch.dataset.design = id;
+        swatch.setAttribute('aria-hidden', 'true');
+        b.prepend(swatch);
+      }
+      group.append(b);
+    });
+  });
+  document.querySelectorAll('button[data-choice],button[data-preset]').forEach(function (b) {
+    b.onclick = function () {
+      if (b.dataset.preset) choosePref('design', b.dataset.preset);
+      else choosePref('theme', b.dataset.choice);
+      applyTheme();
+    };
+  });
+}
+
 // Vorschau der Farbschemata mit festen Beispielwerten. "System" zeigt links
 // Hell und rechts Dunkel.
 function drawLooks() {
@@ -263,10 +299,13 @@ function drawLooks() {
         if (look !== theme && look !== 'system') return;
         var probe = b.appendChild(el('i'));
         probe.dataset.theme = theme;
+        probe.dataset.design = design;
         readColors(probe);
         probe.remove();
+        ctx.save();
         if (look === 'system' && theme === 'dark') { ctx.beginPath(); ctx.rect(w / 2, 0, w / 2, h); ctx.clip(); }
         preview(pen, w, h);
+        ctx.restore();
       });
       C = own[0];
       RAMP = own[1];
@@ -280,7 +319,7 @@ function preview(pen, w, h) {
   ctx.fillStyle = C.panel;
   [[edge, edge, half, tall], [w - edge - half, edge, half, tall], [edge, top, w - 2 * edge, h - top - edge]].forEach(function (r) {
     ctx.beginPath();
-    ctx.roundRect(r[0], r[1], r[2], r[3], 4 * s);
+    framePath(ctx, r[0], r[1], r[2], r[3], (design === 'classic' ? 4 : 12) * s);
     ctx.fill();
   });
   [['3%', 0.03, edge], ['42%', 0.42, w - edge - half]].forEach(function (g) {

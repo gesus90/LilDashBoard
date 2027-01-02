@@ -27,6 +27,12 @@ LilDashBoard is one Go program without a separate frontend build. Everything the
 
 At startup, `page.go` puts the page together from `web/`, `chat/` and `terminal/`. Names like `/*chip*/` in these files are placeholders for icons, logos, fonts and data. Comments and indentation are left out of the delivered page.
 
+### Themes
+
+The existing `theme` setting selects `light`, `dark` or `system`. The independent `design` setting selects `classic`, `gravity` or `synchro`. Older settings files open in Classic. The direct page includes the saved choices on the HTML element so the browser can apply them before the first paint. The static demo uses the same controls and keeps changes in memory.
+
+`web/themes.css` defines the palettes, patterns, masks and corners. `DESIGNS` in `web/base.js` ties the names to the canvas drawing functions in `web/draw.js`. Charts, previews and the terminal read their colors from CSS. When checking Classic against an earlier build, use the same demo time, language, viewport and device pixel ratio.
+
 ## Checks
 
 ```bash

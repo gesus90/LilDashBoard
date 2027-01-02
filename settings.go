@@ -39,7 +39,8 @@ type terminalPrefs struct {
 // nie gewählt. Sitzungsdauer und unbekannte Felder bleiben hier außen vor.
 type uiSettings struct {
 	Lang         *string        `json:"lang,omitempty"`
-	Theme        *string        `json:"theme,omitempty"`
+	Theme        *string        `json:"theme,omitempty"` // Hell, Dunkel oder System
+	Design       *string        `json:"design,omitempty"`
 	Processes    *processPrefs  `json:"processes,omitempty"`
 	Terminal     *terminalPrefs `json:"terminal,omitempty"`
 	StorageError bool           `json:"storageError,omitempty"`
@@ -53,6 +54,11 @@ func decodeLang(raw json.RawMessage) (string, bool) {
 func decodeTheme(raw json.RawMessage) (string, bool) {
 	v, ok := strictValue[string](raw)
 	return v, ok && slices.Contains([]string{"system", "light", "dark"}, v)
+}
+
+func decodeDesign(raw json.RawMessage) (string, bool) {
+	v, ok := strictValue[string](raw)
+	return v, ok && slices.Contains([]string{"classic", "gravity", "synchro"}, v)
 }
 
 func decodeProcessPrefs(raw json.RawMessage) (p processPrefs, ok bool) {
@@ -94,12 +100,13 @@ func field[T any](obj map[string]json.RawMessage, key string, decode func(json.R
 
 // decodeUI liest die geteilten Vorlieben und übergeht alles andere.
 func decodeUI(obj map[string]json.RawMessage) (ui uiSettings, ok bool) {
-	var ok1, ok2, ok3, ok4 bool
+	var ok1, ok2, ok3, ok4, ok5 bool
 	ui.Lang, ok1 = field(obj, "lang", decodeLang)
 	ui.Theme, ok2 = field(obj, "theme", decodeTheme)
 	ui.Processes, ok3 = field(obj, "processes", decodeProcessPrefs)
 	ui.Terminal, ok4 = field(obj, "terminal", decodeTerminalPrefs)
-	return ui, ok1 && ok2 && ok3 && ok4
+	ui.Design, ok5 = field(obj, "design", decodeDesign)
+	return ui, ok1 && ok2 && ok3 && ok4 && ok5
 }
 
 // decodeSettingsPatch sperrt zusätzlich sessionDays und unbekannte Felder.
@@ -109,7 +116,7 @@ func decodeSettingsPatch(body []byte) (uiSettings, bool) {
 		return uiSettings{}, false
 	}
 	for key := range obj {
-		if !slices.Contains([]string{"lang", "theme", "processes", "terminal"}, key) {
+		if !slices.Contains([]string{"lang", "theme", "design", "processes", "terminal"}, key) {
 			return uiSettings{}, false
 		}
 	}
@@ -288,6 +295,9 @@ func (s *settingsStore) applyPatch(patch uiSettings) (map[string]string, error) 
 		}
 		if old, ok := put(cur, "theme", &cur.ui.Theme, patch.Theme); ok {
 			changes["theme"] = formatTransition(text(old), *patch.Theme)
+		}
+		if old, ok := put(cur, "design", &cur.ui.Design, patch.Design); ok {
+			changes["design"] = formatTransition(text(old), *patch.Design)
 		}
 		if old, ok := put(cur, "processes", &cur.ui.Processes, patch.Processes); ok {
 			for name, show := range map[string]func(processPrefs) string{

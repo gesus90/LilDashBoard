@@ -1,0 +1,166 @@
+/* Farben auch an den kleinen Vorschauen setzen. Die Vollfarben bleiben für
+   Canvas, Terminal, Text und Dialoge unabhängig vom Verlauf im Hintergrund. */
+[data-design=gravity]{
+ --grid:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='22' height='22'><path d='M11 7v8M7 11h8' stroke='%237fa6ff' stroke-opacity='.28' stroke-width='1.4'/></svg>");
+ --mark:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><path d='M4 .65v6.7M.65 4h6.7' stroke='black' stroke-width='2.2'/></svg>");
+ --radius:20px;--button:12px;--corner:none;--cut:none;
+ --empty:radial-gradient(circle,#000 .8px,transparent 1.2px);
+ --send:linear-gradient(135deg,#4f8cff,#a779ff);--bubble:linear-gradient(120deg,#285fe8,#7546d7);
+ --sky:linear-gradient(165deg,#f6faff,#d6e6ff 45%,#bed3ff 75%,#d1c3ff);
+ --bg:#eff5ff;--panel:#fbfdff;--line:#b8cbed;--text:#0b1940;--muted:#354878;--free:#adc0e6;
+ --accent:#194cbe;--on-accent:#ffffff;--nav:#d6e5ff;--system:#5e34bd;--led:#1a57d9;
+ --s0:#1246b2;--s1:#7e38b0;--s2:#086c92;--s3:#6439c8;
+ --g0:#00649e;--g1:#1954ca;--g2:#6739cd;--g3:#994687;--g4:#af4900;--g5:#c00e3f;
+ --shadow:0 6px 20px #334c9a1a;--entry:#fbfdffed;--reply:#ffffffdc;--code:#e8efff
+}
+[data-design=gravity][data-theme=dark]{
+ --sky:linear-gradient(165deg,#050a1f,#0d2468 45%,#3153c9 75%,#8a6cf0);
+ --bg:#050a1f;--panel:#0a1438;--line:#374e86;--text:#f6f9ff;--muted:#b9cdf7;--free:#495f93;
+ --accent:#9cc0ff;--on-accent:#061238;--nav:#223d80;--system:#c7acff;--led:#85caff;
+ --s0:#76d5ff;--s1:#ccadff;--s2:#8ab0ff;--s3:#ecacff;
+ --g0:#68d6ff;--g1:#79aeff;--g2:#b59aff;--g3:#f0a2da;--g4:#ffab5e;--g5:#ff6e87;
+ --shadow:0 5px 16px #03061c38;--entry:#0a1236ed;--reply:#0a1236db;--code:#050a1f
+}
+[data-design=synchro]{
+ --grid:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='42' height='24'><path d='M0 12L7 0H21L28 12L21 24H7ZM28 12H42' fill='none' stroke='%239b6bff' stroke-opacity='.2'/></svg>");
+ --mark:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><path d='M0 4L2 .5H6L8 4 6 7.5H2Z'/></svg>");
+ --empty:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><path d='M.5 4L2.25 1H5.75L7.5 4 5.75 7H2.25Z' fill='none' stroke='black' stroke-width='.9'/></svg>");
+ --hex:polygon(25% 0,75% 0,100% 50%,75% 100%,25% 100%,0 50%);
+ --radius:0px;--button:0px;--corner:polygon(0 0,calc(100% - 8px) 0,100% 8px,100% 100%,8px 100%,0 calc(100% - 8px));
+ --cut:polygon(0 0,calc(100% - 18px) 0,100% 18px,100% 100%,18px 100%,0 calc(100% - 18px));
+ --stripe:repeating-linear-gradient(135deg,#ff7a1a 0 12px,#100819 12px 24px);
+ --sky:linear-gradient(180deg,#eee4ff,#dbceef);
+ --bg:#f4eeff;--panel:#fdfaff;--line:#bda4de;--text:#1e0a39;--muted:#50386d;--free:#b59bcf;
+ --accent:#346401;--on-accent:#ffffff;--nav:#dbf6bb;--system:#9d3e00;--led:#3d7700;
+ --s0:#336900;--s1:#7932b2;--s2:#a33e00;--s3:#44660d;
+ --g0:#276800;--g1:#3b7000;--g2:#636500;--g3:#9d4b00;--g4:#b13c00;--g5:#b80042;
+ --shadow:0 0 0 transparent;--entry:#fdfaffea;--reply:#efe3ff;--bubble:#e3f7cd;--code:#fafff6
+}
+[data-design=synchro][data-theme=dark]{
+ --sky:linear-gradient(180deg,#1a0b33,#0b0614);
+ --bg:#10091d;--panel:#21103e;--line:#623b91;--text:#f5efff;--muted:#d0b9f1;--free:#704d9e;
+ --accent:#9dff3c;--on-accent:#0c1501;--nav:#253911;--system:#ff7a1a;--led:#9dff3c;
+ --s0:#9dff3c;--s1:#c7a2ff;--s2:#ff8b38;--s3:#d4ff84;
+ --g0:#9dff3c;--g1:#b7fb47;--g2:#ddf24e;--g3:#ffb632;--g4:#ff7a1a;--g5:#ff5d83;
+ --shadow:0 0 0 transparent;--entry:#10091db8;--reply:#2a1352;--bubble:#14260a;--code:#030105
+}
+
+/* Die Auswahl zeigt auch vor dem Umschalten die Form und den Hintergrund. */
+.presets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;clear:both;padding-top:17px}
+.designs button{display:grid;gap:12px;padding:8px 8px 14px;cursor:pointer;font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.designs button:hover,.designs [aria-pressed=true]{border-color:var(--accent)}
+.designs [aria-pressed=true]{background:var(--nav);color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.designs i{display:grid;place-items:center;height:60px;background:var(--grid),var(--sky);border-radius:var(--button,8px);clip-path:var(--corner)}
+.designs [data-design=classic]{--corner:none;--button:8px;background:radial-gradient(circle,var(--free) 1px,transparent 1.5px) 0 0/14px 14px var(--bg)}
+.designs i::before{content:"";height:16px;width:60px;background:var(--accent);mask:var(--mark) center/14px 14px space}
+.designs [data-design=classic]::before{mask:radial-gradient(circle,#000 5px,transparent 5.5px) center/14px 14px space}
+#chat-sheet .presets,#chat-sheet #chat-schemes{grid-template-columns:repeat(3,minmax(0,1fr));padding-top:0}
+#chat-sheet :is(.presets,#chat-schemes) button{padding-inline:3px}
+@media(max-width:699px){
+ #settings .designs{margin-top:14px}
+ .designs .presets{padding-top:14px;gap:8px}
+ .designs button{padding:5px 5px 10px;gap:9px;font-size:min(4.5vw,18px)}
+ .designs i{height:46px}
+}
+
+/* Flächen und Bedienelemente. Classic benutzt weiterhin die Grundstile. */
+:root:is([data-design=gravity],[data-design=synchro]){
+ --thread:linear-gradient(color-mix(in srgb,var(--line) 55%,transparent) 0 0);background:var(--grid),var(--sky) var(--bg)
+}
+:root:not([data-design=classic]) body{background:none}
+:root:not([data-design=classic]) header{background:linear-gradient(100deg,var(--bg) 26%,transparent),var(--grid),var(--bg)}
+:root[data-design=synchro] header{box-shadow:inset 0 -3px var(--system)}
+:root[data-design=synchro] nav{background:var(--stripe) top/100% 6px no-repeat var(--panel)}
+:root[data-design=synchro] .card{box-shadow:inset 3px 0 var(--system),inset 0 0 0 1px var(--line)}
+:root[data-design=synchro] :is(.svc,.brief,#drive-alerts):hover{box-shadow:inset 0 0 0 2px var(--accent)}
+:root[data-design=gravity] :is(.settings-note:not(:empty),footer,#drive-hint,#types-hint),
+:root[data-design=gravity] #settings .hint{background:var(--panel);border-radius:10px;padding:4px 8px}
+@media(min-width:700px){
+ :root[data-design=gravity] #settings .hint{padding:0}
+}
+@media(max-width:699px){
+ :root[data-design=synchro] #settings .card:not(.audit){clip-path:none;box-shadow:none}
+ :root[data-design=gravity] #settings .audit{padding:10px;background:var(--panel)}
+ :root[data-design=gravity] #settings h2{background:var(--panel);padding:6px 12px;border-radius:12px;align-self:start}
+}
+:root:not([data-design=classic]) :is(.card,#chat-panel>aside,#chat dialog,#terminal dialog.term-dialog){
+ border-radius:var(--radius);clip-path:var(--cut)
+}
+:root:not([data-design=classic]) :is(.plot,.drive-group>summary,.looks canvas,.chat-markdown pre,.chat-table,.chat-box,.chat-file,.log-list,.term-row,.tools){
+ border-radius:var(--button)
+}
+:root:not([data-design=classic]) :is(nav a,.conn,.looks span,.looks button,.designs button,.langs button,.log-tools button,.log-row button,
+ #task-kernel,.find,#task-table:not(.full) .cols button,#chat :is(button,input:not([type=checkbox],[type=radio]),a:not(.chat-url)),#chat-host,
+ #chat #chat-session-card,#chat-list>div,#terminal :is(button,input),#term-warning){
+ border-radius:var(--button);clip-path:var(--corner)
+}
+:root[data-design=synchro] :is(button,input,a,summary,.plot):focus-visible{outline-offset:-3px}
+:root[data-design=synchro] #chat :is(button,input,a):focus-visible{box-shadow:inset 0 0 0 2px currentColor}
+:root[data-design=synchro] :is(.chat-free,.chat-login code,.log-scope,#term-font span,nav,#tip){border-radius:0}
+:root[data-design=synchro] :is(.chat-login,#term-login,#term-session){border-top:6px solid transparent;border-image:var(--stripe) 6}
+:root[data-design=synchro].term-full #term-session{clip-path:none}
+
+/* Dieselbe Silhouette für Status, Legende, Auslastungsbalken und Terminal. */
+:root:not([data-design=classic]) :is(.led,.log-dot,#tip i,#chat-thinking i),
+:root:not([data-design=classic]) :is(.chat-session,#chat-manage)::after,
+:root:not([data-design=classic]) :is(#term-state,#chat-machine)::before{
+ border-radius:0;mask:var(--mark) center/contain no-repeat
+}
+:root:not([data-design=classic]) :is(.led.wait,#chat-thinking i:nth-child(3)){background:var(--muted);border:0;box-shadow:none}
+:root:not([data-design=classic]) :is(.pips,.scale i){--mask:var(--mark) center/7px 6px round no-repeat}
+:root:not([data-design=classic]) .term-dots{background:var(--free);mask:var(--mark) center/7px 7px round}
+:root:not([data-design=classic]) #cursor{background:var(--text);mask:var(--mark) center/4px 6px repeat-y}
+:root:not([data-design=classic]) :is(#drive-note,.drive-age).loading i{
+ animation:none;margin:0;width:32px;border-radius:0;box-shadow:none;mask:var(--mark) center/8px 8px space
+}
+
+/* Ein durchgehender Hintergrund von der Kopfzeile bis zur Eingabe. */
+:root:not([data-design=classic]) #chat{
+ --paper:var(--panel);--theirs:var(--reply);--mine:var(--bubble);--green:var(--accent);--purple:var(--system);--ink:var(--accent);--lilac:var(--system)
+}
+:root:not([data-design=classic]) #chat #chat-center{background:var(--grid),var(--sky)}
+:root:not([data-design=classic]) #chat-feed{background:none}
+:root:not([data-design=classic]) :is(.chat-me,.chat-reply,#chat-thinking){border:1px solid var(--line);border-radius:var(--radius);box-shadow:none;clip-path:var(--cut)}
+:root:not([data-design=classic]) :is(.chat-me,.chat-reply,#chat-thinking)::after{content:none}
+:root:not([data-design=classic]) .chat-markdown :is(pre,code){background:var(--code)}
+/* Im Beispiel weiterhin genau eine Zeichenbreite pro Messwert. */
+:root:not([data-design=classic]) :is(.demo-on,.demo-off){
+ display:inline-block;vertical-align:bottom;color:transparent;background:var(--ink);mask:var(--mark) left center/1ch 1ch repeat-x
+}
+:root:not([data-design=classic]) .demo-off{mask-image:var(--empty)}
+:root:not([data-design=classic]) #chat-compose{border:0}
+:root:not([data-design=classic]) #chat #chat-text{background:transparent}
+:root:not([data-design=classic]) #chat #chat-sheet{border-style:solid;border-radius:var(--radius) var(--radius) 0 0;clip-path:none}
+:root:not([data-design=classic]) .chat-input{background:var(--entry);border-style:solid}
+:root:not([data-design=classic]) .chat-input:focus-within{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+:root[data-design=gravity] #chat-empty,:root[data-design=gravity] #chat-messages>.chat-hint,
+:root[data-design=gravity] #chat-compose :is(#chat-link,#chat-error,#chat-viewer):not(:empty){background:var(--panel);padding:12px;border-radius:14px}
+:root[data-design=gravity] #chat .chat-me{color:white;border-color:transparent;background-origin:border-box}
+:root[data-design=gravity] .chat-me .chat-markdown{--ink:white;--rim:white}
+:root[data-design=gravity] .chat-me :is(code,pre,table,.chat-file){--ink:var(--accent);color:var(--text)}
+:root[data-design=gravity] .chat-me :is(code,pre){color:var(--accent)}
+:root[data-design=gravity] .chat-input{border:1px solid var(--free);border-radius:18px}
+:root[data-design=gravity] #chat #chat-send{background:var(--bubble);border-color:transparent;color:white}
+:root[data-design=gravity] #chat :is(#chat-bar a,#chat-more,#chat-attach){background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)}
+:root[data-design=synchro] #chat-bar{border-bottom:3px solid var(--system)}
+:root[data-design=synchro] :is(.chat-reply,#chat-thinking){border:0;border-left:5px solid var(--accent)}
+:root[data-design=synchro] #chat .chat-me{border:0;border-right:5px solid var(--system)}
+:root[data-design=synchro] .chat-markdown :is(pre,code){border-radius:0}
+:root[data-design=synchro] #chat-compose::before{content:"";display:block;height:10px;background:var(--stripe);margin-bottom:12px}
+:root[data-design=synchro] .chat-input{
+ border-color:var(--accent);border-radius:0;
+ clip-path:polygon(14px 0,100% 0,100% calc(100% - 14px),calc(100% - 14px) 100%,0 100%,0 14px)
+}
+:root[data-design=synchro] #chat :is(#chat-bar a,#chat-more,#chat-attach){clip-path:var(--hex);border:0;color:var(--system);background:color-mix(in srgb,var(--system) 14%,transparent)}
+@media(min-width:700px){
+ :root:not([data-design=classic]) #chat #chat-center{border-radius:var(--radius);clip-path:var(--cut)}
+ :root:not([data-design=classic]) #chat-messages{gap:20px}
+}
+@media(max-width:699px){
+ :root:not([data-design=classic]) #chat-feed{padding-inline:14px}
+ :root:not([data-design=classic]) #chat-compose{padding:8px 14px max(14px,env(safe-area-inset-bottom))}
+ :root:not([data-design=classic]) :is(.chat-me,.chat-reply,#chat-thinking){padding:13px 14px}
+ :root[data-design=gravity] #chat #chat-send{background:var(--send);color:#050a1f}
+ :root[data-design=synchro] #chat #chat-entry :is(#chat-stop,#chat-send){clip-path:var(--hex)}
+ :root[data-design=synchro] #chat #chat-stop{background:var(--g5);color:var(--panel);border:0}
+}

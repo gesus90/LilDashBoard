@@ -11,7 +11,7 @@ The first view shows CPU, RAM, disks, temperature, network, disk I/O, storage, u
 - A warning at the top links to [Drives](#drives) when a disk or array needs attention.
 - Containers are counted if your user may access the Docker or Podman socket.
 
-If an update is slow or fails, a yellow dot marks the delay. After 15 seconds without a successful update, the dashboard dims the readings and shows their age. It checks again as soon as you return to the tab.
+If an update is slow or fails, the status indicator changes color. After 15 seconds without a successful update, the dashboard dims the readings and shows their age. It checks again as soon as you return to the tab.
 
 ## System
 
@@ -79,8 +79,18 @@ Protect the key files with `chmod 600`. Other locations are possible with [start
 
 ## Settings
 
-Choose the language and a light, dark or system theme. Available are English, German, Chinese (simplified), Japanese, Spanish, French, Portuguese and Italian. By default the page follows the browser and falls back to English.
+Choose **Light**, **Dark** or **System** under **Appearance**. System follows the color scheme of each device. Under **Theme**, choose the shapes and colors you want to use throughout the dashboard, LilChat, the terminal and their sign-in screens.
 
-Language, theme, process sorting, the kernel thread switch, the terminal font and the session duration are stored on the server and shared across your devices. This needs a [direct private connection](security.md#direct-private-connections). Otherwise, for example behind a proxy, language, theme and sorting stay in that browser.
+| Theme | What changes |
+|---|---|
+| Classic | The original dot pattern and rounded outlines. This is the default. |
+| Gravity | A blue to violet gradient, plus signs in the charts, soft corners and gradient chat bubbles |
+| Synchro | A violet honeycomb grid, green and orange accents, hexagonal markers, cut corners and warning stripes |
+
+Each theme works with any appearance setting. In LilChat on a phone, tap **⋯** to change either setting without leaving the conversation. The [offline demo](development.md#demo) lets you try all six combinations and resets them when you reload.
+
+Available languages are English, German, Chinese (simplified), Japanese, Spanish, French, Portuguese and Italian. By default the page follows the browser language and falls back to English.
+
+Language, appearance, theme, process sorting, the kernel thread switch, the terminal font and the session duration are stored on the server and shared across your devices. This needs a [direct private connection](security.md#direct-private-connections). Otherwise, for example behind a proxy, language, appearance, theme and sorting stay in that browser.
 
 The settings also show your [signed-in devices](security.md#logins-and-devices) and the [activity log](security.md#activity-log).

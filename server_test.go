@@ -15,7 +15,8 @@ func TestCompression(t *testing.T) {
 	d := newDashTest(t, t.TempDir(), true)
 	c := &collector{}
 	c.status.Store(newPacked("application/json", []byte(`{"host":"`+strings.Repeat("x", 500)+`"}`)))
-	h := newHandler(c, newSettingsStore(d.home, nil), nil, d.term, d.chat, "")
+	settings := newSettingsStore(d.home, nil)
+	h := newHandler(c, settings, nil, d.term, d.chat, "")
 	get := func(path, accept string) *httptest.ResponseRecorder {
 		r, w := terminalRequest(path), httptest.NewRecorder()
 		r.Header.Set("Accept-Encoding", accept)
@@ -43,6 +44,19 @@ func TestCompression(t *testing.T) {
 				t.Errorf("%s: unpacked answer differs, %v", path, err)
 			}
 		}
+	}
+	// Ein Wechsel darf keine alte komprimierte Seite zurücklassen.
+	design := "synchro"
+	if _, err := settings.applyPatch(uiSettings{Design: &design}); err != nil {
+		t.Fatal(err)
+	}
+	z, err := gzip.NewReader(get("/", "gzip").Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	if body, err := io.ReadAll(z); err != nil || !bytes.HasPrefix(body, []byte("<!doctype html>\n<html data-design=\"synchro\"")) {
+		t.Fatalf("compressed page missing updated design: %v", err)
 	}
 	for _, path := range []string{"/api/settings", "/api/session", "/api/devices", "/api/log", "/api/terminal/sessions"} {
 		if got := get(path, "gzip").Header().Get("Content-Encoding"); got != "" {

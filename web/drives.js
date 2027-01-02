@@ -288,7 +288,7 @@ function drawDrives() {
   note.classList.toggle('loading', !driveData && !driveError);
   setText(note.lastChild, driveError ? say('unavailable') : empty ? t('nodata') : t('drive.loading'));
   if (!driveData) return;
-  var key = [lang, LOCALE, root.dataset.theme].join();
+  var key = [lang, LOCALE, C.look].join();
   if (box.data !== driveData || box.arrays !== driveArrays || box.key !== key) {
     var previous = new Map(), focused = document.activeElement?.parentElement?.dataset.key;
     box.querySelectorAll('details').forEach(function (item) { previous.set(item.dataset.key, item); });

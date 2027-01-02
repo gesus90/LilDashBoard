@@ -115,6 +115,7 @@ func TestSettingsCorruptFileNotOverwritten(t *testing.T) {
 		{"bad_version", `{"version":99}`},
 		{"bad_lang", `{"lang":"xx"}`},
 		{"bad_theme", `{"theme":"blue"}`},
+		{"bad_design", `{"design":"light"}`},
 		{"bad_proc_col", `{"processes":{"by":"cmd","dir":1,"kernel":true}}`},
 		{"bad_proc_dir", `{"processes":{"by":"cpu","dir":2,"kernel":true}}`},
 		{"bad_term", `{"terminal":{"mono":"yes"}}`},
@@ -352,6 +353,10 @@ func TestSettingsHTTPGuardsAndValidation(t *testing.T) {
 		`{"Theme":"dark"}`,
 		`{"theme":"purple"}`,
 		`{"theme":null}`,
+		`{"design":"system"}`,
+		`{"design":null}`,
+		`{"design":"Gravity"}`,
+		`{"design":"classic","design":"gravity"}`,
 		`{"lang":"klingon"}`,
 		`{"sessionDays":10}`,
 		`{"schedule":{"mode":"off"}}`, // Schlüssel bis v1.8.5
@@ -405,11 +410,35 @@ func TestSettingsHTTPGuardsAndValidation(t *testing.T) {
 		t.Fatalf("duplicate audit entry recorded: before=%d after=%d", before, after)
 	}
 
+	// Der erste Seitenaufruf eines neuen Geräts braucht beide Werte bereits
+	// vor dem Abruf von /api/settings. Die CSP bleibt dabei gleich.
+	first := ask(h, terminalRequest("/"))
+	if !bytes.Contains(first.Body.Bytes(), []byte(`<html data-theme="dark" lang="en">`)) {
+		t.Fatal("legacy settings must leave design unset")
+	}
+	for _, design := range []string{"gravity", "synchro", "classic"} {
+		if w := put(`{"design":"` + design + `"}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"theme":"dark"`) {
+			t.Fatalf("design put lost color scheme: %d %s", w.Code, w.Body.String())
+		}
+		stored := newSettingsStore(home, nil).ui()
+		if stored.Design == nil || *stored.Design != design {
+			t.Fatalf("missing saved design %s", design)
+		}
+		direct := ask(h, terminalRequest("/"))
+		if !bytes.Contains(direct.Body.Bytes(), []byte(`<html data-theme="dark" data-design="`+design+`"`)) ||
+			direct.Header().Get("Content-Security-Policy") != first.Header().Get("Content-Security-Policy") {
+			t.Fatalf("wrong initial design or changed CSP for %s", design)
+		}
+	}
+	if got := audit.recent(1)[0].Changes["design"]; got != "synchro -> classic" {
+		t.Errorf("missing transition: %q", got)
+	}
+
 	// Page served via proxy omits /api/settings and /api/log endpoints.
 	proxyReq := terminalRequest("/")
 	proxyReq.Header.Set("Via", "1.1 proxy")
 	wProxy := ask(h, proxyReq)
-	if bytes.Contains(wProxy.Body.Bytes(), []byte(`api/settings`)) {
+	if bytes.Contains(wProxy.Body.Bytes(), []byte(`api/settings`)) || bytes.Contains(wProxy.Body.Bytes(), []byte(`<html data-`)) {
 		t.Fatal("proxied page must not include api/settings")
 	}
 	directReq := terminalRequest("/")

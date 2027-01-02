@@ -62,13 +62,26 @@ function applyLang() {
 
 // Farbschema vor dem ersten Zeichnen setzen, damit nichts aufblitzt.
 var prefersDark = matchMedia('(prefers-color-scheme: dark)');
-var choice = 'system';
+// Das gespeicherte "theme" bleibt das Farbschema. Das Design ist unabhängig davon.
+var DESIGNS = {
+  classic: { name: 'Classic', mark: circleMark },
+  gravity: { name: 'Gravity', mark: plusMark },
+  synchro: { name: 'Synchro', mark: hexMark }
+};
+var choice = 'system', design = 'classic';
 var C = {}, RAMP = [];
 function applyTheme() {
   root.dataset.theme = choice === 'system' ? (prefersDark.matches ? 'dark' : 'light') : choice;
-  document.querySelectorAll('.looks button').forEach(function (b) {
-    b.setAttribute('aria-pressed', String(b.dataset.choice === choice));
+  root.dataset.design = design;
+  document.querySelectorAll('button[data-choice],button[data-preset]').forEach(function (b) {
+    b.setAttribute('aria-pressed', String(b.dataset.preset ? b.dataset.preset === design : b.dataset.choice === choice));
   });
+  var scale = document.querySelector('.scale');
+  if (scale) {
+    scale.dataset.tLabel = design === 'classic' ? 'scale' : 'scale.range';
+    scale.setAttribute('aria-label', t(scale.dataset.tLabel));
+  }
+  document.querySelectorAll('.presets i').forEach(function (i) { i.dataset.theme = root.dataset.theme; });
   var icon = $('favicon');
   icon.dataset.light = icon.dataset.light || icon.href;
   icon.href = icon.dataset[root.dataset.theme];
@@ -77,9 +90,9 @@ function applyTheme() {
 }
 function readColors(node) {
   var css = getComputedStyle(node);
-  C = {};
+  C = { look: design + node.dataset.theme };
   RAMP = [];
-  ['bg', 'panel', 'accent', 'text', 'muted', 'free', 's0', 's1', 's2', 's3', 'g0', 'g1', 'g2', 'g3', 'g4', 'g5',
+  ['bg', 'panel', 'accent', 'on-accent', 'nav', 'text', 'muted', 'free', 's0', 's1', 's2', 's3', 'g0', 'g1', 'g2', 'g3', 'g4', 'g5',
     't0', 't1', 't2', 't3', 't4', 't5', 't6'].forEach(function (n) {
     C[n] = css.getPropertyValue('--' + n).trim();
   });

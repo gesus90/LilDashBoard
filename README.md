@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · **[Documentation](docs/README.md)**
 
-![Version: v1.9.5](https://img.shields.io/badge/Version-v1.9.5-178260?style=flat)
+![Version: v1.10.0](https://img.shields.io/badge/Version-v1.10.0-178260?style=flat)
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Go dependencies: 3](https://img.shields.io/badge/Go_dependencies-3-2ed573?style=flat)
@@ -27,7 +27,7 @@ LilDashBoard is a small dashboard for your Linux server. It is a single program 
 - **[Web terminal](docs/terminal.md)** (optional): local SSH login in the browser
 - **[LilChat](docs/lilchat.md)** (optional): chat and exchange files with OpenCode, Codex, Claude Code and Antigravity (agy), with tool approvals
 - Chats and terminal sessions shared live between all your [signed-in devices](docs/security.md#logins-and-devices)
-- Light and dark theme, eight languages
+- Three [themes](docs/dashboard.md#settings) with light, dark and system modes, eight languages
 
 ## Install and run
 

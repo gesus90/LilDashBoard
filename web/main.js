@@ -191,7 +191,10 @@ function switchView() {
 // Übernimmt, was sich der Browser gemerkt hat, mit key nur diesen Wert aus einem anderen Tab.
 function readPrefs(key) {
   Object.keys(PREFS).forEach(function (id) {
-    var own = (!key || PREFS[id].key === key) && localPref(id);
+    if (key && PREFS[id].key !== key) return;
+    // Beim Laden hat eine schon im HTML mitgelieferte Auswahl Vorrang vor dem Browser.
+    var initial = !key && root.dataset[id];
+    var own = initial && PREFS[id].valid(initial) ? initial : localPref(id);
     if (!own) return;
     takePref(id, own);
     if (key) PREFS[id].show();
@@ -211,6 +214,7 @@ document.addEventListener('DOMContentLoaded', function () {
   line = $('cursor');
   buildTasks();
   buildLog();
+  buildAppearance();
   $('device-add').onclick = addDevice;
   drawSettingsNote();
   if ($('chat-panel')) {
@@ -231,12 +235,6 @@ document.addEventListener('DOMContentLoaded', function () {
     b.addEventListener('click', function () {
       choosePref('lang', b.dataset.lang);
       applyLang();
-    });
-  });
-  document.querySelectorAll('.looks button').forEach(function (b) {
-    b.addEventListener('click', function () {
-      choosePref('theme', b.dataset.choice);
-      applyTheme();
     });
   });
   document.querySelectorAll('.value, #server dd').forEach(function (n) { dots(n, '—', mode() === 'm' ? 1.5 : 2, 100); });

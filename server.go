@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"html"
 	"net/http"
 	"strconv"
 	"strings"
@@ -51,6 +52,40 @@ func (p *packed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.Write(body)
+}
+
+// Die zwei geprüften Werte stehen schon vor dem ersten Zeichnen am HTML-Element.
+// Nur die direkte Seite bekommt sie. Skript, Styles und deren CSP bleiben unverändert.
+// Wir halten nur die zuletzt verwendete Variante komprimiert vor.
+func pageHandler(page []byte, settings *settingsStore) http.HandlerFunc {
+	const kind = "text/html; charset=utf-8"
+	if settings == nil {
+		return newPacked(kind, page).ServeHTTP
+	}
+	var mu sync.Mutex
+	var last string
+	var body *packed
+	return func(w http.ResponseWriter, r *http.Request) {
+		ui := settings.ui()
+		attrs := ""
+		if ui.Theme != nil {
+			attrs += ` data-theme="` + html.EscapeString(*ui.Theme) + `"`
+		}
+		if ui.Design != nil {
+			attrs += ` data-design="` + html.EscapeString(*ui.Design) + `"`
+		}
+		mu.Lock()
+		if body == nil || attrs != last {
+			raw := page
+			if attrs != "" {
+				raw = bytes.Replace(page, []byte("<html "), []byte("<html"+attrs+" "), 1)
+			}
+			body, last = newPacked(kind, raw), attrs
+		}
+		current := body
+		mu.Unlock()
+		current.ServeHTTP(w, r)
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -107,10 +142,14 @@ func newHandler(c *collector, settings *settingsStore, types *typeCounter, termi
 	}
 	show := func(o pageOptions) http.HandlerFunc {
 		page, csp := buildPage(o)
-		body := newPacked("text/html; charset=utf-8", page)
+		var shared *settingsStore
+		if o.settings {
+			shared = settings
+		}
+		serve := pageHandler(page, shared)
 		return func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Security-Policy", csp)
-			body.ServeHTTP(w, r)
+			serve(w, r)
 		}
 	}
 	directPage, publicPage := show(direct), show(public)

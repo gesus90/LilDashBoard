@@ -42,7 +42,7 @@ OpenCode is only found through `PATH`. For the other agents LilDashBoard also lo
 
 ## Chat
 
-Your messages appear in green bubbles on the right. Replies appear in purple on the left, with the model name at the top. For older conversations where the agent only reports a model for the whole session, LilChat uses that name for each reply. Three dots move while the agent works. They stay still if you prefer reduced motion on your device.
+Your messages appear on the right. Replies appear on the left with the model name at the top. In the default [Classic theme](dashboard.md#settings), your bubbles are green and replies are purple. For older conversations where the agent only reports a model for the whole session, LilChat uses that name for each reply. Three small symbols move while the agent works. They stay still if you prefer reduced motion on your device.
 
 The message box and both sides of the conversation use LilDots. Your device supplies emoji and any characters missing from the bundled fonts. LilChat formats Markdown headings, lists, quotes, tables, bold text, links and code. Code uses a fixed-width version of LilDots. Scroll sideways inside a wide table or code block to see the rest.
 
@@ -68,7 +68,7 @@ After you sign in, LilChat fills the screen. The top bar shows the provider, con
 
 The message box grows to four lines. Tap **+** to attach files and **↑** to send. While the agent works, the arrow becomes a stop button. Tool requests appear in the conversation. The latest message stays in view when the keyboard opens, unless you scrolled up to read older messages.
 
-Tap **⋯** to open the menu at the bottom of the screen. You can switch models, set the effort, choose **Ask first** or **YOLO**, and open **Sessions** to start a new chat or browse [all sessions on the system](#all-sessions-on-this-system). The menu also has AI usage, the terminal if enabled, your sign-in duration, the dashboard and logout. Tap outside the menu, press Escape or use the Back button to close it.
+Tap **⋯** to open the menu at the bottom of the screen. You can switch models, set the effort, choose **Ask first** or **YOLO**, and open **Sessions** to start a new chat or browse [all sessions on the system](#all-sessions-on-this-system). Use **Appearance** and **Theme** here to change the [page settings](dashboard.md#settings) while keeping your draft. The menu also has AI usage, the terminal if enabled, your sign-in duration, the dashboard and logout. Tap outside the menu, press Escape or use the Back button to close it.
 
 ## Files and media
 

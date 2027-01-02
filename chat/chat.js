@@ -425,6 +425,7 @@
       var node = part.node;
       if (p.type === 'text') {
         part.append = markdown(node, p.text || '');
+        if (demo && p.decorate) p.decorate(node);
         return;
       }
       var s = p.state, title = el('div'), arg = s.input || {};
@@ -685,7 +686,7 @@
         var share = w ? shareOf(w) : c && c.limit > 0 && has(c.left) && !isOver(c) ? Math.max(0, 1 - c.left / c.limit) : null;
         return [PROVIDERS[p.id][0], w ? windowName(w.label, true) : c && has(share) && c.period ? t(c.period === 'day' ? 'today' : c.period) : '', share, p.state === 'old'];
       });
-      var stamp = JSON.stringify([rows, root.dataset.theme, lang]);
+      var stamp = JSON.stringify([rows, root.dataset.theme, root.dataset.design, lang]);
       if (stamp === usageStamp) return;
       usageStamp = stamp;
       var box = $('chat-usage');
@@ -704,7 +705,7 @@
           for (var x = outer ? 1 : 0; x < n - (outer ? 1 : 0); x++) {
             pen.fillStyle = x < on ? color : C.free;
             pen.beginPath();
-            pen.arc(6 + x * 12, 6 + y * 10, outer ? 2.8 : 4.5, 0, Math.PI * 2);
+            DESIGNS[design].mark(pen, 6 + x * 12, 6 + y * 10, outer ? 2.8 : 4.5);
             pen.fill();
           }
         }
@@ -713,7 +714,8 @@
       });
     }
     function draw() {
-      if (!demo) checkSession(false);
+      if (demo) drawExample();
+      else checkSession(false);
       if (panel.hidden) {
         if (!demo) $('chat-code').placeholder = label('code');
         return;

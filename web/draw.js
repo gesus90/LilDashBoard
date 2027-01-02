@@ -122,6 +122,30 @@ function title() {
 
 // ---- Zeichenfläche
 
+// Jeder Pfad besteht aus vielen gleichfarbigen Zeichen. Auch die kleinen
+// Punkte auf den hinteren Ebenen brauchen noch genug Fläche für die Glättung.
+function circleMark(ctx, x, y, r) {
+  if (r < 0.8) { r *= 0.89; ctx.rect(x - r, y - r, 2 * r, 2 * r); return; }
+  ctx.moveTo(x + r, y);
+  ctx.arc(x, y, r, 0, 6.2832);
+}
+function plusMark(ctx, x, y, r) {
+  r *= 1.13;
+  var a = Math.min(r * .52, Math.max(.48, r * .34));
+  ctx.rect(x - a, y - r, 2 * a, 2 * r);
+  ctx.rect(x - r, y - a, 2 * r, 2 * a);
+}
+function hexMark(ctx, x, y, r) {
+  var a = r * .55, h = r * .95;
+  ctx.moveTo(x - a, y - h);
+  ctx.lineTo(x + a, y - h);
+  ctx.lineTo(x + 2 * a, y);
+  ctx.lineTo(x + a, y + h);
+  ctx.lineTo(x - a, y + h);
+  ctx.lineTo(x - 2 * a, y);
+  ctx.closePath();
+}
+
 // Pen sammelt Punkte gleicher Farbe und füllt sie gemeinsam. flush() beendet
 // eine Tiefenschicht: Was danach kommt, liegt davor.
 function Pen(ctx, dpr) { this.ctx = ctx; this.dpr = dpr; this.sets = new Map(); }
@@ -132,18 +156,13 @@ Pen.prototype.dot = function (x, y, r, color, alpha) {
   set.xyr.push(x, y, r);
 };
 Pen.prototype.flush = function () {
-  var ctx = this.ctx;
+  var ctx = this.ctx, mark = DESIGNS[design].mark;
   this.sets.forEach(function (set) {
-    var p = set.xyr, i, r;
+    var p = set.xyr;
     ctx.globalAlpha = set.alpha;
     ctx.fillStyle = set.color;
     ctx.beginPath();
-    for (i = 0; i < p.length; i += 3) {
-      r = p[i + 2];
-      if (r < 0.8) { r *= 0.89; ctx.rect(p[i] - r, p[i + 1] - r, 2 * r, 2 * r); continue; }
-      ctx.moveTo(p[i] + r, p[i + 1]);
-      ctx.arc(p[i], p[i + 1], r, 0, 6.2832);
-    }
+    for (var i = 0; i < p.length; i += 3) mark(ctx, p[i], p[i + 1], p[i + 2]);
     ctx.fill();
   });
   ctx.globalAlpha = 1;
@@ -168,13 +187,29 @@ Pen.prototype.text = function (x, y, s, align, color, halo) {
   ctx.fillStyle = color || C.muted;
   ctx.fillText(s, x, y);
 };
-// Werte wie "CPU 24 %" in einer umrandeten Kapsel, rechts am Punkt x ausgerichtet.
+// Rahmen der Messwerte und der Vorschaukarten.
+function framePath(ctx, x, y, w, h, corner) {
+  if (design !== 'synchro') {
+    ctx.roundRect(x, y, w, h, corner);
+    return;
+  }
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w - corner, y);
+  ctx.lineTo(x + w, y + corner);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x + corner, y + h);
+  ctx.lineTo(x, y + h - corner);
+  ctx.closePath();
+}
+// Werte wie "CPU 24 %" in einem Rahmen, rechts am Punkt x ausgerichtet.
 Pen.prototype.pill = function (x, y, s, color, r) {
   var ctx = this.ctx, left = x - this.width(s) - 20;
   ctx.beginPath();
-  ctx.arc(left + r, y, r, Math.PI / 2, Math.PI * 1.5);
-  ctx.arc(x - r, y, r, -Math.PI / 2, Math.PI / 2);
-  ctx.closePath();
+  if (design === 'classic') {
+    ctx.arc(left + r, y, r, Math.PI / 2, Math.PI * 1.5);
+    ctx.arc(x - r, y, r, -Math.PI / 2, Math.PI / 2);
+    ctx.closePath();
+  } else framePath(ctx, left, y - r, x - left, 2 * r, r * 0.55);
   ctx.fillStyle = C.panel;
   ctx.fill();
   ctx.strokeStyle = color;
@@ -201,7 +236,7 @@ function plot(cls) {
 function paint(cv, state, fn) {
   var box = cv.getBoundingClientRect(), w = box.width, h = box.height;
   var dpr = Math.min(4, devicePixelRatio || 1);
-  var key = [w, h, dpr, root.dataset.theme, lang, fontsReady, state].join('|'), look = root.dataset.theme + w;
+  var key = [w, h, dpr, C.look, lang, fontsReady, state].join('|'), look = C.look + w;
   if (!w || !h || cv.key === key || (cv.away && cv.look === look)) return;
   cv.key = key;
   cv.look = look;

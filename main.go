@@ -21,7 +21,7 @@ import (
 )
 
 // version ist beim Bauen mit -ldflags "-X main.version=…" überschreibbar.
-var version = "1.9.5"
+var version = "1.10.0"
 
 // logAddresses nennt die Adressen, unter denen das Dashboard erreichbar ist.
 func logAddresses(scheme string, addr net.Addr) {

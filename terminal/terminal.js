@@ -40,10 +40,11 @@
     }
     function theme() {
       var dark = root.dataset.theme === 'dark';
-      return {
-        background: dark ? '#0e0e0e' : '#ffffff', foreground: dark ? '#f2f5f4' : '#121738',
-        cursor: dark ? '#3fd6a0' : '#0f7a55', cursorAccent: dark ? '#04180f' : '#ffffff',
-        selectionBackground: dark ? '#235342' : '#bfead4',
+      var classic = design === 'classic';
+      var colors = {
+        background: C.panel, foreground: classic && dark ? '#f2f5f4' : C.text,
+        cursor: C.accent, cursorAccent: C['on-accent'],
+        selectionBackground: classic ? (dark ? '#235342' : '#bfead4') : C.nav,
         black: dark ? '#252525' : '#171933', red: dark ? '#ff687c' : '#b90c30',
         green: dark ? '#3fd6a0' : '#08754b', yellow: dark ? '#ffd65e' : '#936400',
         blue: dark ? '#7ba6ff' : '#264ac2', magenta: dark ? '#d291ff' : '#922798',
@@ -53,6 +54,16 @@
         brightBlue: dark ? '#a5bfff' : '#125dde', brightMagenta: dark ? '#f1b3ff' : '#a73897',
         brightCyan: dark ? '#96fff4' : '#027783', brightWhite: dark ? '#ffffff' : '#ffffff'
       };
+      // ANSI-Farben behalten ihre Bedeutung, auch wenn der Akzent blau ist.
+      if (design === 'gravity') {
+        colors.blue = C.accent;
+        colors.cyan = C.s0;
+      } else if (design === 'synchro') {
+        colors.green = C.accent;
+        colors.yellow = C.g3;
+      }
+      if (!classic) colors.red = C.g5;
+      return colors;
     }
     function resize() {
       if (!term || session.hidden || view !== 'terminal') return;
@@ -60,8 +71,8 @@
       var size = mono ? (mode() === 'm' ? 14 : 16) : Math.min(10 * P, mode() === 'm' ? 17 : 20);
       if (term.options.fontFamily !== family) term.options.fontFamily = family;
       if (!grid && term.options.fontSize !== size) term.options.fontSize = size;
-      if (palette !== root.dataset.theme) {
-        palette = root.dataset.theme;
+      if (palette !== C.look) {
+        palette = C.look;
         term.options.theme = theme();
       }
       if (!demo) screen.contentDocument.body.style.backgroundColor = term.options.theme.background;
@@ -116,7 +127,7 @@
       var id = ++revision;
       await win.document.fonts.load('20px LilTTY');
       if (id !== revision || view !== 'terminal' || session.hidden) return;
-      palette = root.dataset.theme;
+      palette = C.look;
       term = new win.Terminal({
         theme: theme(), cursorBlink: true, disableStdin: !demo, scrollback: 3000,
         fontFamily: 'LilTTY, monospace', fontSize: 10 * P, lineHeight: 1.12,

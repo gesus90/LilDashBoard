@@ -100,7 +100,7 @@ func buildPage(o pageOptions) (page []byte, csp string) {
 	}
 	insert := strings.NewReplacer(parts...)
 	js := slimJS(fill.Replace(insert.Replace(pageScript())))
-	css = slimCSS(fill.Replace(css))
+	css = slimCSS(fill.Replace(css + asset("web/themes.css")))
 	base := fill.Replace(insert.Replace(asset("web/page.html")))
 
 	media := ""

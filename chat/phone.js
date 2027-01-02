@@ -68,6 +68,7 @@
     var returning = false;
     function menuEntry() { return window.history.state && window.history.state.chatSheet; }
     more.onclick = function () {
+      loadSettings();
       more.focus({ preventScroll: true });
       if (!menuEntry()) window.history.pushState({ chatSheet: true }, '');
       sheet.showModal();

@@ -170,6 +170,22 @@
     var space = sample(t('storage'), first.model, 0);
     var bars = 'Media   ▮▮▮▮▮▮▮▱▱▱ 66%\nBackup  ▮▮▮▱▱▱▱▱▱▱ 31%\nSSD     ▮▮▮▮▱▱▱▱▱▱ 42%';
     space.history = [entry('user', label('space'), null, space.model), entry('assistant', label('spaceReply') + '\n\n```\n' + bars + '\n```')];
+    // Nur die Beispielbalken bekommen Masken. Kopieren liefert immer den Originaltext.
+    var exampleCode;
+    space.history[1].parts[0].decorate = function (node) {
+      exampleCode = node.querySelector('pre code');
+      drawExample();
+    };
+    function drawExample() {
+      if (!exampleCode || exampleCode.dataset.look === design) return;
+      exampleCode.dataset.look = design;
+      if (design === 'classic') { exampleCode.textContent = bars; return; }
+      exampleCode.replaceChildren.apply(exampleCode, bars.split(/(▮+|▱+)/).map(function (run) {
+        if (run[0] === '▮') return el('span', 'demo-on', run);
+        if (run[0] === '▱') return el('span', 'demo-off', run);
+        return run;
+      }));
+    }
     var waiting = { codex: ['bash', 'ps aux --sort=-%cpu'], claude: ['Read', '/etc/os-release'], agy: ['execute', 'uptime'] };
     ['drives', 'usage', 'processes', 'system', 'uptime'].forEach(function (key, i) {
       var p = samples[(i + 1) % samples.length];
