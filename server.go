@@ -1,101 +1,120 @@
 package main
 
 import (
-	"io"
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
+	"sync"
 )
 
-func newHandler(c *collector, settings *settingsStore, types *typeCounter, terminal *terminalServer, chat *chatServer) http.Handler {
-	return makeHandler(c, settings, types, terminal, chat, "")
+// packed ist eine Antwort, die viele Browser bekommen. Komprimiert wird sie höchstens einmal, für
+// den ersten, der das annimmt. Nur für Inhalte ohne Anmeldung: Neben fremden Eingaben ließe die
+// Länge einer komprimierten Antwort Rückschlüsse auf Geheimnisse zu.
+type packed struct {
+	kind string // Content-Type
+	raw  []byte
+	once sync.Once
+	zip  []byte
 }
 
-func makeHandler(c *collector, settings *settingsStore, types *typeCounter, terminal *terminalServer, chat *chatServer, settingsHost string) http.Handler {
-	mode := chatDisabled
-	if chat != nil {
-		mode = chatBlocked
+func newPacked(kind string, raw []byte) *packed { return &packed{kind: kind, raw: raw} }
+
+func (p *packed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h, body := w.Header(), p.raw
+	h.Set("Content-Type", p.kind)
+	h.Set("Vary", "Accept-Encoding")
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		p.once.Do(func() {
+			var out bytes.Buffer
+			z := gzip.NewWriter(&out)
+			z.Write(p.raw)
+			z.Close()
+			p.zip = out.Bytes()
+		})
+		h.Set("Content-Encoding", "gzip")
+		body = p.zip
 	}
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	w.Write(body)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+// newHandler verteilt die Routen. host ist der Wert von -terminal-host.
+func newHandler(c *collector, settings *settingsStore, types *typeCounter, terminal *terminalServer, chat *chatServer, host string) http.Handler {
 	mux := http.NewServeMux()
-	var gate *terminalServer
-	if chat != nil {
-		mode = chatLive
-		gate = &chat.gate
-		mux.HandleFunc("POST /api/chat/login", chat.handleLogin)
-		mux.HandleFunc("POST /api/chat/console", chat.handleConsole)
-		mux.HandleFunc("POST /api/devices/code", chat.handleCode)
-		mux.Handle("GET /api/chat", chat)
-	}
+	gate := &terminalServer{host: host} // prüft, ob eine Verbindung direkt aus dem privaten Netz kommt
+	var auth *authStore
+	// Über einen Proxy gibt es die Seite nur ohne alles, was eine direkte Verbindung braucht.
+	direct, public := pageOptions{settings: settings != nil, log: "disabled"}, pageOptions{log: "disabled"}
 	if terminal != nil {
-		gate = terminal
+		gate, auth, direct.terminal = terminal, terminal.auth, true
 		mux.HandleFunc("GET /api/terminal/sessions", terminal.handleList)
 		mux.HandleFunc("POST /api/terminal/sessions", terminal.handleStart)
 		mux.HandleFunc("DELETE /api/terminal/sessions/", terminal.handleDelete)
 		mux.Handle("GET /api/terminal", terminal)
 		mux.Handle("GET /terminal.html", terminal.renderer())
 	}
-	var auth *authStore
-	if chat != nil && chat.auth != nil {
-		auth = chat.auth
-	} else if terminal != nil && terminal.auth != nil {
-		auth = terminal.auth
+	if chat != nil {
+		if terminal == nil {
+			gate = &chat.gate
+		}
+		if chat.auth != nil {
+			auth = chat.auth
+		}
+		direct.chat, public.chat = chatLive, chatBlocked
+		mux.HandleFunc("POST /api/chat/login", chat.handleLogin)
+		mux.HandleFunc("POST /api/chat/console", chat.handleConsole)
+		mux.HandleFunc("POST /api/devices/code", chat.handleCode)
+		mux.Handle("GET /api/chat", chat)
 	}
-	if gate != nil && auth != nil {
+	if auth != nil {
 		mux.HandleFunc("GET /api/session", auth.handleStatus(gate))
 		mux.HandleFunc("PUT /api/session/duration", auth.handleDuration(gate))
 		mux.HandleFunc("POST /api/logout", auth.handleLogout(gate))
 		mux.HandleFunc("GET /api/devices", auth.handleDevices(gate))
 		mux.HandleFunc("DELETE /api/devices/", auth.handleDismiss(gate))
-	}
-	var audit *auditLog
-	if auth != nil && auth.audit != nil {
-		audit = auth.audit
-	}
-	if gate != nil && auth != nil && audit != nil {
-		mux.HandleFunc("GET /api/log", audit.handleGet(gate, auth))
-	}
-	settingsGate := gate
-	if settingsGate == nil {
-		settingsGate = &terminalServer{host: settingsHost}
+		if auth.audit != nil {
+			direct.log, public.log = "live", "blocked"
+			mux.HandleFunc("GET /api/log", auth.audit.handleGet(gate, auth))
+		}
 	}
 	if settings != nil {
-		mux.HandleFunc("GET /api/settings", settings.handleGet(settingsGate))
-		mux.HandleFunc("PUT /api/settings", settings.handlePut(settingsGate))
+		mux.HandleFunc("GET /api/settings", settings.handleGet(gate))
+		mux.HandleFunc("PUT /api/settings", settings.handlePut(gate))
 	}
-	defaultLogState := "disabled"
-	if gate != nil && auth != nil && audit != nil {
-		defaultLogState = "blocked"
-	}
-	defaultMode := chatDisabled
-	if chat != nil {
-		defaultMode = chatBlocked
-	}
-	defaultPage, defaultCSP := buildPageOpts(false, false, defaultMode, false, defaultLogState)
-	directLogState := "disabled"
-	if gate != nil && auth != nil && audit != nil {
-		directLogState = "live"
-	}
-	directPage, directCSP := buildPageOpts(false, terminal != nil, mode, settings != nil, directLogState)
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		page, csp := defaultPage, defaultCSP
-		if _, allowed := settingsGate.peer(r); allowed {
-			page, csp = directPage, directCSP
+	show := func(o pageOptions) http.HandlerFunc {
+		page, csp := buildPage(o)
+		body := newPacked("text/html; charset=utf-8", page)
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Security-Policy", csp)
+			body.ServeHTTP(w, r)
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", csp)
-		w.Write(page)
+	}
+	directPage, publicPage := show(direct), show(public)
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := gate.peer(r); ok {
+			directPage(w, r)
+		} else {
+			publicPage(w, r)
+		}
 	})
-	mux.HandleFunc("GET /"+licenseFile, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		io.WriteString(w, hanLicense)
-	})
+	mux.Handle("GET /"+licenseFile, newPacked("text/plain; charset=utf-8", []byte(asset("fonts/"+licenseFile))))
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
-		b := c.json.Load()
-		if b == nil {
+		status := c.status.Load()
+		if status == nil {
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, "first measurement is running", http.StatusServiceUnavailable)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Write(*b)
+		status.ServeHTTP(w, r)
 	})
 	mux.Handle("GET /api/processes", &processReader{})
 	drives := &driveReader{types: types, read: func() ([]drive, []raidArray) {

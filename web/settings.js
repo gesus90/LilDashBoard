@@ -1,22 +1,17 @@
 // ---- Angemeldete Geräte
 
 var devices = null, deviceNote = '', deviceCode = null, deviceTimer = 0;
-function deviceLabel(d) { return d.name || t('chat.unknown'); }
+function viewLink(id) {
+  var a = el('a', '', t(id));
+  a.href = '#' + id;
+  return a;
+}
 function drawDevices() {
-  var card = $('devices');
-  if (!card) return;
-  card.hidden = !demo && LOG_STATE !== 'live';
-  if (card.hidden) return;
-  var note = card.querySelector('.log-note'), list = $('device-list'), code = $('device-code');
-  note.replaceChildren();
+  var card = $('devices'), note = card.querySelector('.log-note'), list = $('device-list'), code = $('device-code');
+  card.hidden = !demo && !API.devices;
   note.classList.toggle('error', deviceNote === 'chat.error' || deviceNote === 'log.error');
-  if (deviceNote) note.append(t(deviceNote));
-  if (deviceNote === 'devices.locked') ['chat', 'terminal'].forEach(function (id) {
-    if (id === 'chat' ? !chat : !terminal) return;
-    var a = el('a', '', t(id));
-    a.href = '#' + id;
-    note.append(a);
-  });
+  note.replaceChildren(deviceNote && t(deviceNote));
+  if (deviceNote === 'devices.locked') note.append.apply(note, [chat && viewLink('chat'), terminal && viewLink('terminal')].filter(Boolean));
   setText($('device-count'), devices ? devices.used + ' / ' + devices.max : '');
   $('device-add').hidden = !devices || !devices.canAdd;
   code.hidden = !deviceCode;
@@ -26,33 +21,27 @@ function drawDevices() {
   }
   list.hidden = !devices;
   list.replaceChildren.apply(list, (devices ? devices.devices : []).map(function (d) {
-    var row = el('div', 'log-row'), out = el('button', '', t('term.logout'));
+    var row = el('div', 'log-row'), name = d.name || t('chat.unknown');
     var where = [d.chat && t('chat'), d.users.length && t('terminal') + ' (' + d.users.join(', ') + ')'].filter(Boolean).join(', ');
-    out.type = 'button';
-    out.onclick = function () {
-      if (d.current || confirm(t('devices.confirm', { device: deviceLabel(d) }))) dismiss(d);
-    };
-    row.append(el('i', 'log-dot'), el('span', 'log-ev', deviceLabel(d)));
+    row.append(el('i', 'log-dot'), el('span', 'log-ev', name));
     if (d.current) row.append(el('span', 'log-scope', t('devices.this')));
-    row.append(el('span', 'log-detail', [where, t('devices.used', { time: new Date(d.lastUsed).toLocaleString(LOCALE) })].join(' · ')), out);
+    row.append(el('span', 'log-detail', [where, t('devices.used', { time: dateTime(d.lastUsed) })].join(' · ')), button(t('term.logout'), function () {
+      if (d.current || confirm(t('devices.confirm', { device: name }))) dismiss(d);
+    }));
     return row;
   }));
 }
-function deviceCall(method, path) {
-  return fetch(DEVICES_ENDPOINT + path, { method: method, cache: 'no-store', credentials: 'same-origin',
-    headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' }, body: method === 'GET' ? undefined : '{}' });
-}
 async function loadDevices() {
-  if (demo || !DEVICES_ENDPOINT) {
+  if (!API.devices) {
     if (demo && !devices) devices = demo.devices();
     drawDevices();
     return;
   }
   var before = devices && devices.devices.length;
   try {
-    var state = await fetch(SESSION_ENDPOINT, { cache: 'no-store', credentials: 'same-origin' });
+    var state = await call(API.session);
     if (!state.ok) throw new Error();
-    var res = (await state.json()).authenticated ? await deviceCall('GET', '') : null;
+    var res = (await state.json()).authenticated ? await call(API.devices) : null;
     if (res && !res.ok && res.status !== 401) throw new Error();
     devices = res && res.ok ? await res.json() : null;
     deviceNote = devices ? '' : 'devices.locked';
@@ -62,9 +51,9 @@ async function loadDevices() {
     devices = null;
     deviceNote = 'log.error';
   }
-  drawDevices();
   clearTimeout(deviceTimer);
-  if (deviceCode && Date.now() >= deviceCode.expiresAt) { deviceCode = null; drawDevices(); }
+  if (deviceCode && Date.now() >= deviceCode.expiresAt) deviceCode = null;
+  drawDevices();
   if (deviceCode) deviceTimer = setTimeout(function () { if (view === 'settings') loadDevices(); }, 3000);
 }
 async function dismiss(d) {
@@ -75,7 +64,7 @@ async function dismiss(d) {
     return;
   }
   try {
-    var res = await deviceCall('DELETE', '/' + d.id);
+    var res = await call(API.devices + '/' + d.id, 'DELETE');
     if (!res.ok && res.status !== 404) throw new Error();
   } catch (_) {
     deviceNote = 'chat.error';
@@ -88,276 +77,175 @@ async function dismiss(d) {
 }
 async function addDevice() {
   try {
-    deviceCode = demo ? demo.code() : await deviceCall('POST', '/code').then(function (res) { return res.ok ? res.json() : Promise.reject(); });
+    if (demo) deviceCode = demo.code();
+    else {
+      var res = await call(API.devices + '/code', 'POST');
+      if (!res.ok) throw new Error();
+      deviceCode = await res.json();
+      loadDevices();
+      loadLog();
+    }
     deviceNote = '';
-    if (!demo) { loadDevices(); loadLog(); }
   } catch (_) { deviceNote = 'chat.error'; }
   drawDevices();
 }
 
-// ---- Geteilte Einstellungen & Protokoll
+// ---- Geteilte Einstellungen
 
-function captureLegacyPrefs() {
-  if (demo) return null;
-  var leg = {};
-  var lv = stored(LANG_KEY);
-  if (lv !== null && (lv === 'system' || LANGS.hasOwnProperty(lv))) leg.lang = lv;
-  var tv = stored(KEY);
-  if (tv === 'system' || tv === 'light' || tv === 'dark') leg.theme = tv;
-  var pv = stored(TASK_KEY);
-  if (pv !== null) {
-    var parts = pv.split(' ');
-    if (COLUMNS.hasOwnProperty(parts[0])) {
-      leg.processes = { by: parts[0], dir: parts[1] === '1' ? 1 : -1, kernel: parts[2] !== '0' };
-    }
+var mono = false; // Schrift des Terminals
+// Was alle Geräte teilen. key ist der Platz im Browser, er gilt ohne Zugriff auf die Datei des
+// Servers und war vor v1.8.3 der einzige. read und write übersetzen zwischen beiden, take
+// übernimmt einen Wert in die Seite und show zeigt ihn. now ist der geltende Wert, so
+// geschrieben wie im Browser.
+var PREFS = {
+  lang: {
+    key: 'lildashboard-lang', now: 'system', read: String, write: String, show: applyLang,
+    valid: function (v) { return v === 'system' || LANGS.hasOwnProperty(v); },
+    take: function (v) { langChoice = v; }
+  },
+  theme: {
+    key: 'lildashboard-theme', now: 'system', read: String, write: String, show: applyTheme,
+    valid: function (v) { return v === 'system' || v === 'light' || v === 'dark'; },
+    take: function (v) { choice = v; }
+  },
+  processes: {
+    key: 'lildashboard-processes', now: 'cpu -1 1',
+    read: function (s) { var v = s.split(' '); return { by: v[0], dir: v[1] === '1' ? 1 : -1, kernel: v[2] !== '0' }; },
+    write: function (v) { return [v.by, v.dir, +v.kernel].join(' '); },
+    valid: function (v) { return COLUMNS.hasOwnProperty(v.by) && (v.dir === 1 || v.dir === -1) && typeof v.kernel === 'boolean'; },
+    take: function (v) { sorting = v; },
+    show: function () { if (view === 'processes') drawTasks(data); }
+  },
+  terminal: {
+    key: 'lildashboard-terminal-mono', now: '0',
+    read: function (s) { return { mono: s === '1' }; },
+    write: function (v) { return v.mono ? '1' : '0'; },
+    valid: function (v) { return typeof v.mono === 'boolean'; },
+    take: function (v) { mono = v.mono; },
+    show: function () { if (terminal) terminal.draw(); }
   }
-  var mv = stored(MONO_KEY);
-  if (mv === '0' || mv === '1') leg.terminal = { mono: mv === '1' };
-  return leg;
+};
+function localPref(id) {
+  var raw = stored(PREFS[id].key), v = raw !== null && PREFS[id].read(raw);
+  return v && PREFS[id].valid(v) ? v : null;
+}
+function takePref(id, v) {
+  var pref = PREFS[id];
+  pref.take(v);
+  pref.now = pref.write(v);
+  store(pref.key, pref.now);
+}
+// Eine Wahl auf dieser Seite, sie gilt danach auf allen Geräten.
+function choosePref(id, v) {
+  takePref(id, v);
+  savePrefs({ [id]: v });
 }
 function drawSettingsNote() {
-  var note = $('settings-note');
-  if (!note) return;
-  note.classList.toggle('error', !demo && settingsStorageErr);
-  setText(note, demo ? t('settings.demo') : settingsStorageErr ? t('settings.storage') : SETTINGS_ENDPOINT ? t('settings.shared') : '');
+  $('settings-note').classList.toggle('error', settingsError);
+  setText($('settings-note'), demo ? t('settings.demo') : settingsError ? t('settings.storage') : API.settings ? t('settings.shared') : '');
 }
-function applyServerSettings(srv, allowMigrate) {
-  if (!srv || typeof srv !== 'object') return;
-  settingsStorageErr = !!srv.storageError;
-  var migrate = {}, changedLang = false, changedTheme = false, changedTasks = false, changedMono = false;
-  if (typeof srv.lang === 'string' && (srv.lang === 'system' || LANGS.hasOwnProperty(srv.lang))) {
-    if (langChoice !== srv.lang) { langChoice = srv.lang; changedLang = true; }
-    store(LANG_KEY, langChoice);
-  } else if (allowMigrate && settingsLegacy && settingsLegacy.lang) {
-    migrate.lang = settingsLegacy.lang;
-  }
-  if (typeof srv.theme === 'string' && (srv.theme === 'system' || srv.theme === 'light' || srv.theme === 'dark')) {
-    if (choice !== srv.theme) { choice = srv.theme; changedTheme = true; }
-    store(KEY, choice);
-  } else if (allowMigrate && settingsLegacy && settingsLegacy.theme) {
-    migrate.theme = settingsLegacy.theme;
-  }
-  if (srv.processes && COLUMNS.hasOwnProperty(srv.processes.by) && (srv.processes.dir === 1 || srv.processes.dir === -1) && typeof srv.processes.kernel === 'boolean') {
-    var p = srv.processes;
-    if (sorting.by !== p.by || sorting.dir !== p.dir || kernel !== p.kernel) {
-      sorting = { by: p.by, dir: p.dir };
-      kernel = p.kernel;
-      changedTasks = true;
-    }
-    store(TASK_KEY, [sorting.by, sorting.dir, +kernel].join(' '));
-  } else if (allowMigrate && settingsLegacy && settingsLegacy.processes) {
-    migrate.processes = settingsLegacy.processes;
-  }
-  if (srv.terminal && typeof srv.terminal.mono === 'boolean') {
-    if (monoChoice !== srv.terminal.mono) {
-      monoChoice = srv.terminal.mono;
-      changedMono = true;
-    }
-    store(MONO_KEY, monoChoice ? '1' : '0');
-  } else if (allowMigrate && settingsLegacy && settingsLegacy.terminal) {
-    migrate.terminal = settingsLegacy.terminal;
-  }
-  if (changedTheme) applyTheme();
-  if (changedLang) applyLang();
-  if (changedTasks && view === 'processes') drawTasks(data);
-  if (changedMono && terminal && terminal.setMono) terminal.setMono(monoChoice);
-  drawSettingsNote();
-  if (allowMigrate && !settingsStorageErr && Object.keys(migrate).length) savePrefs(migrate);
-}
+var settingsLoaded = false, settingsSeq = 0, settingsWriting = false, settingsQueued = null, settingsError = false;
 async function loadSettings() {
-  if (demo || !SETTINGS_ENDPOINT || settingsWriting) return;
+  if (!API.settings || settingsWriting) return;
   var seq = settingsSeq;
   try {
-    var res = await fetch(SETTINGS_ENDPOINT, { cache: 'no-store', credentials: 'same-origin' });
+    var res = await call(API.settings);
     if (!res.ok) return;
-    var srv = await res.json();
+    var srv = await res.json(), missing = {};
     if (seq !== settingsSeq || settingsWriting) return;
-    var first = !settingsLoaded;
+    settingsError = !!srv.storageError;
+    Object.keys(PREFS).forEach(function (id) {
+      var v = srv[id], pref = PREFS[id], own = localPref(id);
+      if (v && pref.valid(v)) {
+        var changed = pref.write(v) !== pref.now;
+        takePref(id, v);
+        if (changed) pref.show();
+      } else if (!settingsLoaded && own) missing[id] = own;
+    });
     settingsLoaded = true;
-    applyServerSettings(srv, first);
-    if (first) settingsLegacy = null;
+    drawSettingsNote();
+    if (!settingsError && Object.keys(missing).length) savePrefs(missing);
   } catch (_) {}
 }
 function savePrefs(patch) {
-  if (demo || !SETTINGS_ENDPOINT) return;
+  if (!API.settings) return;
   settingsSeq++;
   settingsQueued = Object.assign(settingsQueued || {}, patch);
-  if (settingsWriting) return;
-  drainPrefs();
+  if (!settingsWriting) drainPrefs();
 }
 async function drainPrefs() {
   settingsWriting = true;
   while (settingsQueued) {
-    var payload = settingsQueued;
+    var patch = settingsQueued;
     settingsQueued = null;
     try {
-      var res = await fetch(SETTINGS_ENDPOINT, {
-        method: 'PUT',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (!res.ok) {
-        settingsStorageErr = res.status >= 500;
-        drawSettingsNote();
-        continue;
-      }
-      var srv = await res.json();
-      settingsStorageErr = !!srv.storageError;
+      var res = await call(API.settings, 'PUT', patch);
+      settingsError = res.ok ? !!(await res.json()).storageError : res.status >= 500;
       drawSettingsNote();
-      if (view === 'settings') loadLog();
+      if (res.ok && view === 'settings') loadLog();
     } catch (_) {}
   }
   settingsWriting = false;
 }
 
-var logEntries = [], logFilter = 'all', logStateNote = '', logLockedLink = '', logUnlocked = false, logBusy = false;
-var LOG_SCOPES = ['all', 'chat', 'terminal', 'settings'];
+// ---- Protokoll
+
+// entries ist null, solange das Protokoll gesperrt ist. link führt dann zur nötigen Anmeldung.
+var activity = { entries: null, note: '', link: '' }, logFilter = 'all', logBusy = false;
+function setLog(entries, note, link) {
+  activity = { entries: entries, note: note, link: link };
+  drawLog();
+}
 function buildLog() {
-  var box = $('log-filters');
-  if (!box) return;
-  LOG_SCOPES.forEach(function (scope) {
-    var labelKey = scope === 'all' ? 'log.all' : scope;
-    var b = el('button', '', t(labelKey));
-    b.type = 'button';
-    b.dataset.scope = scope;
-    b.onclick = function () {
+  ['all', 'chat', 'terminal', 'settings'].forEach(function (scope) {
+    $('log-filters').appendChild(button('', function () {
       logFilter = scope;
       drawLog();
-    };
-    box.append(b);
+    })).dataset.scope = scope;
   });
   $('log-refresh').onclick = loadLog;
   drawLog();
 }
-function formatLogChange(key, val) {
-  var label = {
-    lang: t('lang'),
-    theme: t('look'),
-    sessionDays: t('chat.duration'),
-    'processes.by': t('processes'),
-    'processes.dir': t('processes'),
-    'processes.kernel': t('kernel'),
-    'terminal.mono': t('term.font')
-  }[key] || key;
-  return label + ': ' + val;
-}
-function scopeLabel(scope) {
-  if (scope === 'chat' || scope === 'terminal' || scope === 'settings') return t(scope);
-  return scope;
-}
 function drawLog() {
-  var card = $('activity-log');
-  if (!card) return;
-  var note = card.querySelector('.log-note'), list = $('log-list'), filters = $('log-filters'), refreshBtn = $('log-refresh');
+  var note = $('activity-log').querySelector('.log-note'), list = $('log-list'), filters = $('log-filters'), entries = activity.entries;
   filters.querySelectorAll('button').forEach(function (b) {
-    var sc = b.dataset.scope;
-    setText(b, t(sc === 'all' ? 'log.all' : sc));
-    b.setAttribute('aria-pressed', String(sc === logFilter));
+    setText(b, t(b.dataset.scope === 'all' ? 'log.all' : b.dataset.scope));
+    b.setAttribute('aria-pressed', String(b.dataset.scope === logFilter));
   });
-  var showData = demo || logUnlocked;
-  filters.hidden = refreshBtn.hidden = !showData;
-  list.hidden = !showData;
-  note.classList.toggle('error', logStateNote === 'log.error');
-  note.replaceChildren();
-  if (demo) {
-    note.textContent = t('log.demo');
-  } else if (logStateNote) {
-    note.append(t(logStateNote));
-    if (logLockedLink) {
-      var a = el('a', '', t(logLockedLink === '#chat' ? 'chat' : 'terminal'));
-      a.href = logLockedLink;
-      note.append(' ', a);
-    }
-  }
-  if (!showData) {
-    list.replaceChildren();
-    return;
-  }
-  var visible = logEntries.filter(function (ev) {
-    if (logFilter === 'all') return true;
-    return ev.scope === logFilter;
-  });
-  list.replaceChildren();
-  if (!visible.length) {
-    list.append(el('div', 'log-row', t('log.empty')));
-    return;
-  }
-  visible.forEach(function (ev) {
-    var cls = 'log-row' + (ev.outcome === 'failed' ? ' fail' : ev.outcome === 'expired' || ev.outcome === 'rate_limited' ? ' warn' : '');
-    var row = el('div', cls);
-    row.append(el('i', 'log-dot'));
-    row.append(el('span', 'log-time', new Date(ev.time).toLocaleString(LOCALE)));
-    row.append(el('span', 'log-scope', scopeLabel(ev.scope)));
-    var evKey = 'log.ev.' + ev.event;
-    row.append(el('span', 'log-ev', WORDS.hasOwnProperty(evKey) ? t(evKey) : ev.event));
-    var details = [];
-    if (ev.reason) {
-      var rKey = 'log.r.' + ev.reason;
-      details.push(WORDS.hasOwnProperty(rKey) ? t(rKey) : ev.reason);
-    }
-    if (ev.changes && typeof ev.changes === 'object') {
-      Object.keys(ev.changes).sort().forEach(function (k) {
-        details.push(formatLogChange(k, ev.changes[k]));
-      });
-    }
-    if (details.length) row.append(el('span', 'log-detail', details.join(' · ')));
-    if (ev.peer) row.append(el('span', 'log-peer', ev.peer));
-    list.append(row);
-  });
+  filters.hidden = $('log-refresh').hidden = list.hidden = !entries;
+  note.classList.toggle('error', activity.note === 'log.error');
+  note.replaceChildren(activity.note && t(activity.note));
+  if (activity.link) note.append(' ', viewLink(activity.link));
+  var rows = (entries || []).filter(function (ev) { return logFilter === 'all' || ev.scope === logFilter; }).map(logRow);
+  list.replaceChildren.apply(list, rows.length ? rows : [el('div', 'log-row', t('log.empty'))]);
+}
+function logRow(ev) {
+  var row = el('div', 'log-row' + ({ failed: ' fail', expired: ' warn', rate_limited: ' warn' }[ev.outcome] || ''));
+  function named(prefix, code) { return WORDS.hasOwnProperty(prefix + code) ? t(prefix + code) : code; }
+  var labels = { lang: 'lang', theme: 'look', sessionDays: 'chat.duration', 'processes.by': 'processes', 'processes.dir': 'processes',
+    'processes.kernel': 'kernel', 'terminal.mono': 'term.font' };
+  var details = (ev.reason ? [named('log.r.', ev.reason)] : []).concat(Object.keys(ev.changes || {}).sort().map(function (key) {
+    return t(labels[key] || key) + ': ' + ev.changes[key];
+  }));
+  row.append(el('i', 'log-dot'), el('span', 'log-time', dateTime(ev.time)), el('span', 'log-scope', t(ev.scope)), el('span', 'log-ev', named('log.ev.', ev.event)));
+  if (details.length) row.append(el('span', 'log-detail', details.join(' · ')));
+  if (ev.peer) row.append(el('span', 'log-peer', ev.peer));
+  return row;
 }
 async function loadLog() {
-  if (!$('activity-log')) return;
-  if (demo) {
-    logEntries = demo.log ? demo.log() : [];
-    drawLog();
-    return;
-  }
-  if (LOG_STATE !== 'live' || !LOG_ENDPOINT || !SESSION_ENDPOINT) {
-    logUnlocked = false;
-    logEntries = [];
-    logLockedLink = '';
-    logStateNote = LOG_STATE === 'blocked' ? 'log.blocked' : 'log.disabled';
-    drawLog();
-    return;
-  }
+  if (demo) { setLog(demo.log(), 'log.demo'); return; }
+  if (!API.log) { setLog(null, LOG_STATE === 'blocked' ? 'log.blocked' : 'log.disabled'); return; }
   if (logBusy) return;
   logBusy = true;
   try {
-    var sres = await fetch(SESSION_ENDPOINT, { cache: 'no-store', credentials: 'same-origin' });
-    if (!sres.ok) throw new Error();
-    var info = await sres.json();
-    if (!info.authenticated || (info.hasChat && !info.chat)) {
-      logUnlocked = false;
-      logEntries = [];
-      logLockedLink = info.hasChat ? '#chat' : '#terminal';
-      logStateNote = info.hasChat ? 'log.locked' : 'log.lockedTerm';
-      drawLog();
-      return;
-    }
-    var lres = await fetch(LOG_ENDPOINT, { cache: 'no-store', credentials: 'same-origin' });
-    if (lres.status === 401 || lres.status === 403) {
-      logUnlocked = false;
-      logEntries = [];
-      logLockedLink = info.hasChat ? '#chat' : '#terminal';
-      logStateNote = info.hasChat ? 'log.locked' : 'log.lockedTerm';
-      drawLog();
-      return;
-    }
-    if (!lres.ok) throw new Error();
-    var body = await lres.json();
-    logUnlocked = true;
-    logLockedLink = '';
-    logStateNote = '';
-    logEntries = body.entries || [];
-    drawLog();
+    var state = await call(API.session);
+    if (!state.ok) throw new Error();
+    var info = await state.json(), res = info.authenticated && (info.chat || !info.hasChat) ? await call(API.log) : null;
+    if (!res || res.status === 401 || res.status === 403) setLog(null, info.hasChat ? 'log.locked' : 'log.lockedTerm', info.hasChat ? 'chat' : 'terminal');
+    else if (!res.ok) throw new Error();
+    else setLog((await res.json()).entries || [], '');
   } catch (_) {
-    logUnlocked = false;
-    logEntries = [];
-    logLockedLink = '';
-    logStateNote = 'log.error';
-    drawLog();
+    setLog(null, 'log.error');
   } finally {
     logBusy = false;
   }

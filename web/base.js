@@ -2,16 +2,12 @@ var root = document.documentElement;
 
 // ---- Sprache
 
-var LANGS = /*LANGS*/;
-var SETTINGS_ENDPOINT = /*SETTINGS-API*/;
-var LOG_ENDPOINT = /*LOG-API*/;
-var SESSION_ENDPOINT = /*SESSION-API*/;
-var DEVICES_ENDPOINT = /*DEVICES-API*/;
+var TEXTS = /*TEXTS*/, LANGS = {};
+TEXTS.codes.forEach(function (code, i) {
+  LANGS[code] = Object.fromEntries(TEXTS.keys.map(function (key, k) { return [key, TEXTS.words[i][k]]; }));
+});
+var API = /*API*/; // Routen, die diese Seite nutzen darf
 var LOG_STATE = /*LOG-STATE*/;
-var LANG_KEY = 'lildashboard-lang';
-var MONO_KEY = 'lildashboard-terminal-mono';
-var monoChoice = false;
-var settingsLoaded = false, settingsSeq = 0, settingsWriting = false, settingsQueued = null, settingsStorageErr = false, settingsLegacy = null;
 var langChoice = 'system', lang = 'en', WORDS = LANGS.en, LOCALE = 'en-GB', FONT = '', fontsReady = 0;
 function stored(key) {
   if (demo) return null;
@@ -23,10 +19,9 @@ function store(key, v) {
 }
 // Die erste bekannte Sprache des Browsers in jeder Region (zh-TW ist zh), sonst Englisch.
 function chooseLang() {
-  var v = stored(LANG_KEY), tags = [].concat(navigator.languages || [], navigator.language || []);
+  var tags = [].concat(navigator.languages || [], navigator.language || []);
   var bases = tags.map(function (t) { return t.toLowerCase().split('-')[0]; });
   function known(code) { return LANGS.hasOwnProperty(code); }
-  if (v !== null) langChoice = known(v) ? v : 'system';
   lang = langChoice !== 'system' ? langChoice : bases.filter(known)[0] || 'en';
   WORDS = LANGS[lang];
   // Zahlen und Zeiten folgen der Region des Browsers, falls sie zur Sprache passt.
@@ -66,20 +61,16 @@ function applyLang() {
 // ---- Farben
 
 // Farbschema vor dem ersten Zeichnen setzen, damit nichts aufblitzt.
-var KEY = 'lildashboard-theme';
 var prefersDark = matchMedia('(prefers-color-scheme: dark)');
 var choice = 'system';
 var C = {}, RAMP = [];
-function readChoice() {
-  var v = stored(KEY);
-  if (v !== null) choice = v === 'light' || v === 'dark' ? v : 'system';
-}
 function applyTheme() {
   root.dataset.theme = choice === 'system' ? (prefersDark.matches ? 'dark' : 'light') : choice;
   document.querySelectorAll('.looks button').forEach(function (b) {
     b.setAttribute('aria-pressed', String(b.dataset.choice === choice));
   });
-  var icon = document.getElementById('favicon');
+  var icon = $('favicon');
+  icon.dataset.light = icon.dataset.light || icon.href;
   icon.href = icon.dataset[root.dataset.theme];
   readColors(root);
   draw();
@@ -118,6 +109,50 @@ function el(tag, cls, text) {
   if (cls) n.className = cls;
   if (text !== undefined) n.textContent = text;
   return n;
+}
+// Ein Punktzeichen wie Icons, Screenreader lesen es nicht vor.
+function icon(sign, cls) {
+  var i = el('i', cls === undefined ? 'ic' : cls, sign);
+  i.setAttribute('aria-hidden', 'true');
+  return i;
+}
+function button(text, fn, cls) {
+  var b = el('button', cls, text);
+  b.type = 'button';
+  b.onclick = fn;
+  return b;
+}
+// Ruft eine eigene Route auf. Mit method ändert sie etwas und bekommt body als JSON.
+function call(path, method, body) {
+  var o = { credentials: 'same-origin', cache: 'no-store' };
+  if (method) Object.assign(o, { method: method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  return fetch(path, o);
+}
+// Trennt einen WebSocket, ohne dass seine Ereignisse noch etwas auslösen.
+function hangUp(ws) {
+  if (!ws) return;
+  ws.onclose = ws.onmessage = ws.onopen = null;
+  ws.close();
+}
+// Ein Dialog schließt auch mit seinem × und einem Klick daneben.
+function closable(dialog) {
+  dialog.querySelector('.chat-x,.term-x').onclick = function () { dialog.close(); };
+  dialog.addEventListener('click', function (e) {
+    var r = dialog.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close();
+  });
+}
+// Merkt sich je Tab die Kennung der zuletzt gezeigten Sitzung, sie nützt ohne Anmeldung nichts.
+function lastShown(key) {
+  var last = { id: '', keep: function (id) {
+    last.id = id || '';
+    try {
+      if (id) sessionStorage.setItem(key, id);
+      else sessionStorage.removeItem(key);
+    } catch (_) {}
+  } };
+  try { last.id = sessionStorage.getItem(key) || ''; } catch (_) {}
+  return last;
 }
 function dec(v, digits) {
   return v.toLocaleString(LOCALE, { maximumFractionDigits: digits, useGrouping: false });
@@ -167,6 +202,7 @@ function clock(ms, seconds) {
   if (lang === 'zh' || lang === 'ja') o.hourCycle = 'h23'; // Zeichen für Vormittag und Nachmittag fehlen der Schrift
   return new Date(ms).toLocaleTimeString(LOCALE, o);
 }
+function dateTime(at) { return new Date(at).toLocaleString(LOCALE); }
 function dayMonth(ms) { return new Date(ms).toLocaleDateString(LOCALE, { day: '2-digit', month: '2-digit' }); }
 function mode() {
   return matchMedia('(max-width:699px)').matches ? 'm' : matchMedia('(max-width:1099px)').matches ? 't' : 'd';

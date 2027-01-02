@@ -481,7 +481,7 @@ type collector struct {
 	services []*service
 	usage    []*provider
 
-	json atomic.Pointer[[]byte]
+	status atomic.Pointer[packed]
 
 	mu         sync.Mutex // schützt die langsamen Werte
 	fs         []filesystem
@@ -642,5 +642,5 @@ func (c *collector) publish(out snapshot, samples []sample, now time.Time) {
 		log.Printf("JSON: %v", err)
 		return
 	}
-	c.json.Store(&b)
+	c.status.Store(newPacked("application/json", b))
 }

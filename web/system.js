@@ -81,10 +81,8 @@ function drawCores(d, groups, many) {
         var cell = el('div', 'core'), top = el('p', 'top'), pit = el('div', 'pit'), loads = el('p', 'loads');
         top.append(el('span'), el('span'));
         c.threads.forEach(function () { loads.append(el('span')); });
-        cell.cv = el('canvas', 'plot');
-        cell.cv.setAttribute('aria-hidden', 'true');
+        cell.cv = plot('plot');
         bindHover(cell.cv);
-        watcher.observe(cell.cv);
         pit.append(cell.cv);
         cell.append(top, pit, loads, el('p'));
         grid.append(cell);
@@ -147,12 +145,6 @@ function drawCore(cell, c, name, w, tall, short, first) {
       }
     };
   });
-}
-function around(n, cx, cy, rx, ry, fn) {
-  for (var i = 0; i < n; i++) {
-    var a = 2 * Math.PI * i / n;
-    fn(cx + rx * Math.cos(a), cy + ry * Math.sin(a), (1 + Math.sin(a)) / 2);
-  }
 }
 function plate(pen, cx, cy, rx, temp) {
   var color = warmth(temp), ry = Math.max(8, Math.min(14, rx * 0.2)), n = Math.round(rx * 0.62);
@@ -365,9 +357,7 @@ function drawModules(list, board) {
   if (box.children.length !== count) {
     box.replaceChildren.apply(box, Array.from({ length: count }, function () {
       var cell = el('div', 'mod'), pit = el('div', 'pit');
-      cell.cv = el('canvas', 'plot');
-      cell.cv.setAttribute('aria-hidden', 'true');
-      watcher.observe(cell.cv);
+      cell.cv = plot('plot');
       pit.append(cell.cv);
       pit.style.height = '56px';
       cell.append(pit, el('p'));

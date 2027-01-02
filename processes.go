@@ -1,7 +1,6 @@
 package main
 
 import (
-	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"log"
@@ -136,11 +135,11 @@ type processReader struct {
 	at    time.Time // letzte Messung
 	last  map[int]cpuUse
 	users map[uint32]string
-	json  []byte
+	json  *packed
 }
 
 // current liefert die Liste als JSON. Anfragen teilen sich eine Messung.
-func (r *processReader) current() []byte {
+func (r *processReader) current() *packed {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	pause := time.Since(r.at)
@@ -157,8 +156,8 @@ func (r *processReader) current() []byte {
 		log.Printf("JSON: %v", err)
 		return nil
 	}
-	r.json = b
-	return b
+	r.json = newPacked("application/json", b)
+	return r.json
 }
 
 func (r *processReader) measure() processList {
@@ -258,20 +257,10 @@ func readProc(path string, buf []byte) (string, error) {
 }
 
 func (r *processReader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	b := r.current()
-	if b == nil {
+	list := r.current()
+	if list == nil {
 		http.Error(w, "processes are not readable", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Vary", "Accept-Encoding")
-	if !strings.Contains(req.Header.Get("Accept-Encoding"), "gzip") {
-		w.Write(b)
-		return
-	}
-	// Aus rund 100 KB alle zwei Sekunden werden so etwa 15, das hilft unterwegs im VPN.
-	w.Header().Set("Content-Encoding", "gzip")
-	z, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
-	z.Write(b)
-	z.Close()
+	list.ServeHTTP(w, req)
 }

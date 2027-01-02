@@ -156,7 +156,7 @@ func run() error {
 		types = newTypeCounter(ctx, *count == "all")
 	}
 	server := &http.Server{
-		Handler:           makeHandler(c, settings, types, terminal, chat, *terminalHost),
+		Handler:           newHandler(c, settings, types, terminal, chat, *terminalHost),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,

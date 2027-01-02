@@ -287,7 +287,7 @@ func newDashTest(t *testing.T, home string, withChat bool) *dashTest {
 		return exec.Command(binary, "-test.run=^TestSSHProcess$", "--", "ssh", user)
 	}}
 	d.auth.addRevokeHook(d.term.recheck)
-	d.server = httptest.NewServer(newHandler(&collector{}, settings, nil, d.term, d.chat))
+	d.server = httptest.NewServer(newHandler(&collector{}, settings, nil, d.term, d.chat, ""))
 	t.Cleanup(d.close)
 	return d
 }

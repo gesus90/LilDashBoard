@@ -1,40 +1,24 @@
   function buildChat() {
     var panel = $('chat-panel'), feed = $('chat-feed'), messages = $('chat-messages'), asks = $('chat-asks');
-    var input = $('chat-text'), manager = $('chat-manager'), picker = $('chat-picker'), info = $('chat-right'), sessionDialog = $('chat-session-dialog');
+    var input = $('chat-text'), manager = $('chat-manager'), picker = $('chat-picker'), info = $('chat-right');
     var headers = panel.querySelectorAll('.chat-provider');
     var providers = [], provider, model, level = '', yolo = false, sessions = [], current = '', archive = false;
     // busy gilt für den gerade gezeigten Chat. In anderen kann gleichzeitig gearbeitet werden.
     var parts = new Map(), busy = false, sending = false, linked = true, retry = null, locale, usageStamp, host;
-    var sessionState = { days: 5, expiresAt: 0, hasTerminal: false };
+    var sessionState = { days: 5, expiresAt: 0, hasTerminal: false, canEditDuration: true };
     var names = { opencode: 'OpenCode Zen', 'zai-coding-plan': 'Z.AI', openrouter: 'OpenRouter', codex: 'OpenAI Codex', claude: 'Anthropic Claude', agy: 'Gemini · agy' };
-    var logos = { opencode: 'opencode', 'zai-coding-plan': 'zai', openrouter: 'openrouter', codex: 'codex', claude: 'claude', agy: 'agy' };
     function label(key) { return t('chat.' + key); }
     function offline(p) { return t('chat.' + p.reason, { cli: agent(p.id) }); }
-    function button(text, fn, cls) {
-      var b = el('button', cls, text);
-      b.type = 'button';
-      b.onclick = fn;
-      return b;
-    }
-    function icon() {
-      var i = el('i', 'ic', '/*bubble*/');
-      i.setAttribute('aria-hidden', 'true');
-      return i;
-    }
     function providerName(id) {
       return Object.hasOwn(names, id) ? names[id] : label('unknown');
     }
     // Das Programm hinter einem Anbieter. Eine Session bleibt immer bei ihrem.
     function agent(id) { return id === 'codex' ? 'Codex' : id === 'claude' ? 'Claude Code' : id === 'agy' ? 'agy' : 'OpenCode'; }
     function logo(id) {
-      if (!Object.hasOwn(logos, id)) {
-        var neutral = icon();
-        neutral.classList.add('chat-unknown');
-        return neutral;
-      }
+      if (!Object.hasOwn(names, id)) return icon('/*bubble*/', 'ic chat-unknown');
       var i = el('span');
       // Nur die eingebetteten, statischen SVGs einsetzen.
-      i.innerHTML = PROVIDERS[logos[id]][1];
+      i.innerHTML = PROVIDERS[id === 'zai-coding-plan' ? 'zai' : id][1];
       if (id === 'openrouter') i.firstChild.classList.add('chat-router');
       return i.firstChild;
     }
@@ -193,7 +177,7 @@
       var name = providerName(saved.providerID);
       b.title = [s.title, name, saved.id].filter(Boolean).join(' · ');
       var sub = el('small', '', [stateText(s), name, detail ? saved.id : host].filter(Boolean).join(' · '));
-      if (detail) sub.append(el('span', '', new Date(s.time.updated).toLocaleString(LOCALE)));
+      if (detail) sub.append(el('span', '', dateTime(s.time.updated)));
       line.append(el('b', '', s.title), sub);
       b.append(logo(saved.providerID), line);
       return b;
@@ -283,69 +267,22 @@
     $('chat-active').onclick = function () { archive = false; manage(); };
     $('chat-info').onclick = function () { info.classList.toggle('open'); };
     info.querySelector('button').onclick = function () { info.classList.remove('open'); };
-    function formatDuration(days) {
-      return days === 0 ? '∞' : t('chat.dayShort', { n: days });
-    }
     function renderSessionInfo() {
-      var days = typeof sessionState.days === 'number' ? sessionState.days : 5;
-      var text = formatDuration(days);
-      setText($('chat-session'), text);
-      $('chat-session').title = label('duration') + ' · ' + (days === 0 ? label('unlimited') : text);
-      var card = $('chat-session-card');
-      card.replaceChildren(el('b', '', days === 0 ? label('unlimited') : text));
-      if (days > 0 && sessionState.expiresAt) {
-        card.append(el('small', '', t('chat.expires', { time: new Date(sessionState.expiresAt).toLocaleString(LOCALE) })));
-      }
-      $('chat-restart-note').hidden = !sessionState.hasTerminal;
-      var exp = $('chat-session-expiry');
-      exp.textContent = days === 0 ? label('unlimited') : sessionState.expiresAt ? t('chat.expires', { time: new Date(sessionState.expiresAt).toLocaleString(LOCALE) }) : '';
-      $('chat-presets').querySelectorAll('button').forEach(function (b) {
-        var d = Number(b.dataset.days);
-        setText(b, d === 0 ? '0 (∞)' : t('chat.dayShort', { n: d }));
-        b.classList.toggle('chat-on', d === days);
-      });
+      var days = sessionState.days;
+      duration.draw(sessionState);
+      durationButton($('chat-session'), days);
+      $('chat-session-card').replaceChildren(el('b', '', durationText(days, true)));
+      if (days && sessionState.expiresAt) $('chat-session-card').append(el('small', '', expiryText(sessionState)));
     }
     function setSessionInfo(d) {
-      if (!d || typeof d.days !== 'number') {
-        if (d && typeof d.hasTerminal === 'boolean') sessionState.hasTerminal = d.hasTerminal;
-        return;
-      }
-      sessionState = { days: d.days, expiresAt: d.expiresAt || 0, hasTerminal: !!d.hasTerminal };
+      sessionState.hasTerminal = !!d.hasTerminal;
+      if (typeof d.days !== 'number') return; // nicht angemeldet
+      Object.assign(sessionState, { days: d.days, expiresAt: d.expiresAt, canEditDuration: !!d.canEditDuration });
       renderSessionInfo();
     }
-    function openSessionDialog() {
-      $('chat-days').value = String(typeof sessionState.days === 'number' ? sessionState.days : 5);
-      $('chat-session-note').textContent = '';
-      renderSessionInfo();
-      sessionDialog.showModal();
-      $('chat-days').focus();
-    }
-    [0, 1, 5, 30, 365].forEach(function (d) {
-      var b = button(d === 0 ? '0 (∞)' : t('chat.dayShort', { n: d }), function () {
-        $('chat-days').value = String(d);
-        $('chat-days-form').requestSubmit();
-      });
-      b.dataset.days = String(d);
-      $('chat-presets').append(b);
-    });
-    $('chat-session').onclick = $('chat-session-card').onclick = openSessionDialog;
-    $('chat-days-form').onsubmit = async function (e) {
-      e.preventDefault();
-      var raw = $('chat-days').value.trim(), out = $('chat-session-note');
-      if (!/^(0|[1-9][0-9]{0,2})$/.test(raw) || Number(raw) > 365) {
-        out.textContent = label('durationInvalid');
-        return;
-      }
-      var res = await saveDuration(Number(raw));
-      out.textContent = res.ok ? (res.demo ? t('settings.demo') : label('durationSaved')) : (res.expired ? '' : label('error'));
-    };
-    [manager, picker, sessionDialog].forEach(function (dialog) {
-      dialog.querySelector('.chat-x').onclick = function () { dialog.close(); };
-      dialog.addEventListener('click', function (e) {
-        var r = dialog.getBoundingClientRect();
-        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close();
-      });
-    });
+    var duration = durationDialog('chat', setSessionInfo, function () { signOut(label('expired')); });
+    $('chat-session').onclick = $('chat-session-card').onclick = duration.open;
+    [manager, picker].forEach(closable);
     function clearChat() {
       current = '';
       busy = sending = yolo = false;
@@ -376,7 +313,7 @@
     // Chattext, Werkzeugausgabe und Fragen sind nicht vertrauenswürdig.
     function reply() {
       var row = el('div', 'chat-reply'), body = el('div');
-      row.append(icon(), body);
+      row.append(icon('/*bubble*/'), body);
       messages.append(row);
       return body;
     }
@@ -669,7 +606,7 @@
     function leave() {
       picker.close();
       manager.close();
-      sessionDialog.close();
+      duration.close();
       info.classList.remove('open');
     }
     $('chat-terminal').hidden = !$('terminal');

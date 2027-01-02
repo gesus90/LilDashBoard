@@ -1,0 +1,16 @@
+<dialog id="/*ID*/-duration-dialog" class="/*ID*/-dialog" data-t-label="chat.duration">
+  <div class="/*ID*/-dialog-head"><b data-t="chat.duration"></b><button type="button" class="/*ID*/-x" data-t-label="chat.close">×</button></div>
+  <p data-t="chat.durationHint"></p>
+  <form id="/*ID*/-days-form" autocomplete="off">
+    <div class="/*ID*/-days-row">
+      <input id="/*ID*/-days" type="number" min="0" max="365" step="1" inputmode="numeric" required data-t-label="chat.duration">
+      <span data-t="chat.days"></span>
+      <button type="submit" id="/*ID*/-days-save" data-t="chat.save"></button>
+    </div>
+    <div class="/*ID*/-presets" id="/*ID*/-presets"></div>
+  </form>
+  <small id="/*ID*/-duration-expiry"></small>
+  <p id="/*ID*/-duration-note" role="status"></p>
+  <small id="/*ID*/-restart-note" data-t="term.restart"></small>
+  <a href="#settings" data-t="devices.title"></a>
+</dialog>

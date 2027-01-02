@@ -295,7 +295,7 @@ func TestSettingsHTTPGuardsAndValidation(t *testing.T) {
 	}
 	defer audit.close()
 	st := newSettingsStore(home, audit)
-	h := makeHandler(&collector{}, st, nil, nil, nil, "nas.internal")
+	h := newHandler(&collector{}, st, nil, nil, nil, "nas.internal")
 
 	// Seed internal/private fields that GET /api/settings must NEVER expose.
 	if _, _, err := st.setSessionDays(77); err != nil {
@@ -581,7 +581,7 @@ func TestSettingsSessionDaysMigration(t *testing.T) {
 }
 
 func TestDemoNoSettingsOrLogAPI(t *testing.T) {
-	demo, csp := buildPage(true, false, chatLive)
+	demo, csp := demoPage()
 	if !strings.Contains(csp, "connect-src 'none'") {
 		t.Fatal("demo CSP must deny network")
 	}

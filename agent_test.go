@@ -230,7 +230,7 @@ func newAgentTest(t *testing.T) *agentTest {
 		t.Fatal(err)
 	}
 	a.chat.linger = [2]time.Duration{}
-	a.server = httptest.NewServer(newHandler(&collector{}, nil, nil, nil, a.chat))
+	a.server = httptest.NewServer(newHandler(&collector{}, nil, nil, nil, a.chat, ""))
 	t.Cleanup(a.chat.close)
 	t.Cleanup(a.server.Close)
 	return a

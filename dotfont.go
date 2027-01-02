@@ -10,27 +10,6 @@ import (
 	"strings"
 )
 
-// Die Punktschrift besteht aus Tabellen in fonts/, eine Zeile je Zeichen.
-var (
-	// Schrift für allen Fließtext: hinter dem Zeichen stehen die Punktreihen von oben nach
-	// unten. Reihe sieben steht auf der Grundlinie, zwei weitere sind Unterlängen, "-" ist
-	// eine leere Reihe.
-	//go:embed fonts/chars.txt
-	dotChars string
-	// Je Akzent die Form für gerade und für ungerade Buchstabenbreite, danach Paare aus
-	// fertigem Zeichen und Grundbuchstabe.
-	//go:embed fonts/accents.txt
-	dotAccents string
-	// Hängen unter dem Buchstaben, sonst wie dotAccents.
-	//go:embed fonts/tails.txt
-	dotTails string
-	// Zeichen derselben Schrift ab U+E000. Alle sind elf Punkte breit und elf Reihen hoch, also
-	// so hoch wie eine Textzeile und überall gleich groß. In Seite, CSS und JavaScript steht
-	// dafür der Name als Platzhalter, etwa /*chip*/.
-	//go:embed fonts/icons.txt
-	dotIcons string
-)
-
 type dotGlyph struct {
 	width int
 	dots  [][2]int // Spalte und Reihe, Reihe 0 ist die Oberkante der Großbuchstaben
@@ -53,9 +32,17 @@ func newDotGlyph(rows []string, y int) *dotGlyph {
 	return g
 }
 
-// dotTable geht die Zeilen einer Tabelle durch: vorn der Name, dahinter die Felder.
+// dotTable geht eine Tabelle in fonts/ durch, in jeder Zeile steht vorn der Name:
+//   - chars ist die Schrift für allen Fließtext: hinter dem Zeichen stehen die Punktreihen von
+//     oben nach unten. Reihe sieben steht auf der Grundlinie, zwei weitere sind Unterlängen,
+//     "-" ist eine leere Reihe.
+//   - accents enthält je Akzent die Form für gerade und für ungerade Buchstabenbreite, danach
+//     Paare aus fertigem Zeichen und Grundbuchstabe. tails ist dasselbe unter dem Buchstaben.
+//   - icons sind Zeichen derselben Schrift ab U+E000, alle elf mal elf Punkte groß, also so hoch
+//     wie eine Textzeile. In Seite und JavaScript steht dafür der Name als Platzhalter, etwa /*chip*/.
+//   - logos und die Zeichen für zh und ja, siehe logoSVGs und hanGlyphs.
 func dotTable(table string, fn func(name string, fields []string)) {
-	for line := range strings.Lines(table) {
+	for line := range strings.Lines(asset("fonts/" + table + ".txt")) {
 		f := strings.Fields(line)
 		fn(f[0], f[1:])
 	}
@@ -65,7 +52,7 @@ func dotTable(table string, fn func(name string, fields []string)) {
 func dotGlyphs() (glyphs map[rune]*dotGlyph, icons []string) {
 	glyphs = map[rune]*dotGlyph{' ': {width: 3}, '\u00a0': {width: 3}, '\u202f': {width: 2}}
 	add := func(name string, rows []string) { glyphs[[]rune(name)[0]] = newDotGlyph(rows, 0) }
-	dotTable(dotChars, add)
+	dotTable("chars", add)
 	compose := func(below bool) func(string, []string) {
 		return func(name string, f []string) {
 			add(name, strings.Split(f[0], "/"))
@@ -88,9 +75,9 @@ func dotGlyphs() (glyphs map[rune]*dotGlyph, icons []string) {
 			}
 		}
 	}
-	dotTable(dotAccents, compose(false))
-	dotTable(dotTails, compose(true))
-	dotTable(dotIcons, func(name string, rows []string) {
+	dotTable("accents", compose(false))
+	dotTable("tails", compose(true))
+	dotTable("icons", func(name string, rows []string) {
 		c := rune(0xe000 + len(icons)/2)
 		glyphs[c] = newDotGlyph(rows, -2)
 		icons = append(icons, "/*"+name+"*/", string(c))

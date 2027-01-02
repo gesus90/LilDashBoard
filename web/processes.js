@@ -3,22 +3,12 @@
 // Eigene Abfrage, nur solange die Ansicht offen ist. Im Dokument stehen immer nur die
 // Zeilen in der Nähe des Bildschirms, so bleibt die Liste auch mit tausenden flüssig.
 var tasks = null; // Antwort von /api/processes
-var TASK_KEY = 'lildashboard-processes';
 var STATES = { R: 'running', D: 'blocked', Z: 'zombie', T: 'stopped', t: 'stopped', S: 'sleeping', I: 'idle', P: 'idle' };
 var RANKS = ['running', 'blocked', 'zombie', 'stopped', 'sleeping', 'idle'];
 // Spalten mit der Richtung beim ersten Klick: 1 = aufsteigend, -1 = absteigend.
 var COLUMNS = { pid: 1, name: 1, user: 1, cpu: -1, ram: -1, state: 1, threads: -1, age: -1 };
-var sorting = { by: 'cpu', dir: -1 }, kernel = true, query = '';
+var sorting = { by: 'cpu', dir: -1, kernel: true }, query = '';
 var shown = [], firstLine = -1, lineHeight = 0, barDots = 1, tableKey = '';
-function readSorting() {
-  var v = (stored(TASK_KEY) || '').split(' ');
-  if (COLUMNS.hasOwnProperty(v[0])) sorting = { by: v[0], dir: v[1] === '1' ? 1 : -1 };
-  kernel = v[2] !== '0';
-}
-function keepSorting() {
-  store(TASK_KEY, [sorting.by, sorting.dir, +kernel].join(' '));
-  savePrefs({ processes: { by: sorting.by, dir: sorting.dir, kernel: kernel } });
-}
 function columnName(id) { return id === 'pid' ? 'PID' : t(id === 'cpu' || id === 'ram' ? id : 'task.' + id); }
 function stateName(p) { return STATES[p.state] ? t('state.' + STATES[p.state]) : '—'; }
 // Unter 0,05 % steht "<0,1 %", nur ohne jede Last eine glatte Null.
@@ -33,17 +23,11 @@ function age(s) {
 }
 
 function buildTasks() {
-  readSorting();
   $('task-table').firstChild.append.apply($('task-table').firstChild, Object.keys(COLUMNS).map(function (id) {
-    var head = el('div', /pid|cpu|ram|threads|age/.test(id) ? 'r' : ''), button = head.appendChild(el('button'));
+    var head = el('div', /pid|cpu|ram|threads|age/.test(id) ? 'r' : '');
     head.setAttribute('role', 'columnheader');
     head.dataset.by = id;
-    button.type = 'button';
-    button.addEventListener('click', function () {
-      sorting = { by: id, dir: sorting.by === id ? -sorting.dir : COLUMNS[id] };
-      keepSorting();
-      restart();
-    });
+    head.append(button('', function () { sort({ by: id, dir: sorting.by === id ? -sorting.dir : COLUMNS[id], kernel: sorting.kernel }); }));
     return head;
   }));
   // Neue Reihenfolge oder Auswahl: von vorn zeigen, aber nur, wenn der Anfang der Liste
@@ -53,12 +37,13 @@ function buildTasks() {
     var tools = document.querySelector('.tools'), edge = parseFloat(getComputedStyle(tools).top), past = edge - tools.parentNode.getBoundingClientRect().top;
     if (past > 0) scrollBy(0, -past);
   }
+  function sort(v) { choosePref('processes', v); restart(); }
   var find = $('task-find');
   find.addEventListener('input', function () { query = find.value; restart(); });
   find.addEventListener('keydown', function (e) { if (e.key === 'Escape') clear(); });
   $('task-clear').addEventListener('click', function () { clear(); find.focus(); });
   function clear() { find.value = query = ''; restart(); }
-  $('task-kernel').addEventListener('click', function () { kernel = !kernel; keepSorting(); restart(); });
+  $('task-kernel').addEventListener('click', function () { sort({ by: sorting.by, dir: sorting.dir, kernel: !sorting.kernel }); });
   var waiting = 0;
   addEventListener('scroll', function () {
     if (view === 'processes' && !waiting) waiting = requestAnimationFrame(function () { waiting = 0; placeTasks(false); });
@@ -92,14 +77,14 @@ function drawTasks(d) {
   find.placeholder = need(names) > find.clientWidth ? t('search') : names;
   $('task-clear').hidden = !query;
   setText($('task-kernel').lastChild, t('kernel') + (tasks ? ' ' + inside : ''));
-  $('task-kernel').firstChild.className = kernel ? 'led' : 'led wait';
-  $('task-kernel').setAttribute('aria-pressed', String(kernel));
+  $('task-kernel').firstChild.className = sorting.kernel ? 'led' : 'led wait';
+  $('task-kernel').setAttribute('aria-pressed', String(sorting.kernel));
   setText(document.querySelector('.tools .hint'), t('task.scale', { all: pct(100), n: tasks ? tasks.threads : '—' }) + ' · ' + t('task.rss'));
 
   var words = query.toLowerCase().split(/\s+/).filter(Boolean), total = d && d.mem.total;
   shown = list.filter(function (p) {
     var text = (p.name + '\n' + p.user).toLowerCase(), pid = String(p.pid);
-    return (kernel || !p.kernel) && words.every(function (w) { return text.indexOf(w) >= 0 || pid.indexOf(w) === 0; });
+    return (sorting.kernel || !p.kernel) && words.every(function (w) { return text.indexOf(w) >= 0 || pid.indexOf(w) === 0; });
   });
   var by = sorting.by, dir = sorting.dir, collator = new Intl.Collator(LOCALE, { numeric: true });
   function value(p) {

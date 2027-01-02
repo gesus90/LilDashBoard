@@ -241,7 +241,7 @@ func TestOpenCodeFolders(t *testing.T) {
 // Die Texte stammen von OpenRouter, OpenCode Zen und OpenCode selbst.
 func TestProviderReason(t *testing.T) {
 	var words map[string]string
-	if err := json.Unmarshal(langFile("en"), &words); err != nil {
+	if err := json.Unmarshal([]byte(asset("lang/en.json")), &words); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ raw, want string }{

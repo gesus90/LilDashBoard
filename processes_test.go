@@ -236,7 +236,7 @@ func TestSharedMeasurement(t *testing.T) {
 	r := &processReader{root: fakeRoot(t, map[string]string{"proc/stat": "cpu0 1 1 1 1 1 1 1", "proc/uptime": "9 9"})}
 	first := r.current()
 	at := r.at
-	if second := r.current(); &first[0] != &second[0] || r.at != at {
+	if second := r.current(); first != second || r.at != at {
 		t.Error("zweite Anfrage hat neu gemessen")
 	}
 }

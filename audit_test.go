@@ -194,7 +194,7 @@ func TestAuditLogHTTPSecurity(t *testing.T) {
 	}
 	defer chat.close()
 	term := &terminalServer{auth: auth, command: func(string) *exec.Cmd { return exec.Command("true") }}
-	h := newHandler(&collector{}, st, nil, term, chat)
+	h := newHandler(&collector{}, st, nil, term, chat, "")
 
 	// Unauthenticated -> 401.
 	wUnauth := httptest.NewRecorder()
@@ -272,7 +272,7 @@ func TestAuditLogHTTPSecurity(t *testing.T) {
 	auth2, _ := openAuthWithStores(home2, false, true, st2, audit2)
 	defer auth2.close()
 	term2 := &terminalServer{auth: auth2, command: func(string) *exec.Cmd { return exec.Command("true") }}
-	h2 := newHandler(&collector{}, st2, nil, term2, nil)
+	h2 := newHandler(&collector{}, st2, nil, term2, nil, "")
 	wT2 := httptest.NewRecorder()
 	rec2, err := auth2.startTerminal(wT2, terminalRequest("/api/terminal/sessions"), "demo")
 	if err != nil {
@@ -316,7 +316,7 @@ func TestAuditLogIntegrationLifecycle(t *testing.T) {
 		return exec.Command("sh", "-c", "exec sleep 10")
 	}}
 	auth.addRevokeHook(term.recheck)
-	h := newHandler(&collector{}, st, nil, term, chat)
+	h := newHandler(&collector{}, st, nil, term, chat, "")
 
 	do := func(method, path, body string, ck *http.Cookie) *httptest.ResponseRecorder {
 		r := terminalRequest(path)

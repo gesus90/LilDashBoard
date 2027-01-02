@@ -31,9 +31,8 @@ function lamp(node, text, color) {
   setText(node.lastChild, text);
 }
 function resetLine(cls) {
-  var line = el('div', cls), left = el('p', 'reset'), icon = el('i', 'ic', '/*clock*/');
-  icon.setAttribute('aria-hidden', 'true');
-  left.append(icon, el('span'));
+  var line = el('div', cls), left = el('p', 'reset');
+  left.append(icon('/*clock*/'), el('span'));
   line.append(left, el('p', 'when'));
   return line;
 }
@@ -82,9 +81,7 @@ function buildUsage(list) {
       var win = el('div', 'win'), cap = el('div', 'cap'), mid = el('div', 'mid'), text = el('div');
       cap.append(el('h3'), el('p', 'lamp'));
       text.append(el('p', '', t('used')), el('p', 'big'), el('p'));
-      win.cv = el('canvas');
-      win.cv.setAttribute('aria-hidden', 'true');
-      watcher.observe(win.cv);
+      win.cv = plot();
       mid.append(text, win.cv);
       win.append(cap, mid, resetLine('cap'));
       card.lastChild.append(win);
@@ -115,7 +112,7 @@ function drawUsage(d) {
     rows.forEach(function (row) { row.style.minHeight = ''; tall = Math.max(tall, row.offsetHeight); });
     if (m !== 'm') rows.forEach(function (row) { row.style.minHeight = tall + 'px'; });
   });
-  list.forEach(function (p, i) { (p.windows ? drawWindows : drawCredit)(cards[i], p, m); });
+  list.forEach(function (p, i) { p.windows ? drawWindows(cards[i], p) : drawCredit(cards[i], p, m); });
 }
 // Zeile unter dem Namen: Zahl der Resets mit Ablauf, rechts Guthaben oder Grund.
 function drawResets(facts, p) {
@@ -126,7 +123,7 @@ function drawResets(facts, p) {
   right.className = p.extra ? 'extra' : '';
   setText(right, say(p.extra || r.note));
 }
-function drawWindows(card, p, m) {
+function drawWindows(card, p) {
   p.windows.forEach(function (w, i) {
     var win = card.lastChild.children[i], mid = win.children[1], text = mid.firstChild;
     var share = shareOf(w), color = has(share) ? heat(share) : C.free;

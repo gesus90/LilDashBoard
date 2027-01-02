@@ -28,7 +28,7 @@ func TestChatPage(t *testing.T) {
 		if enabled {
 			chat = &chatServer{}
 		}
-		h := newHandler(&collector{}, nil, nil, nil, chat)
+		h := newHandler(&collector{}, nil, nil, nil, chat, "")
 		for _, proxy := range []bool{false, true} {
 			r := terminalRequest("/")
 			if proxy {
@@ -58,7 +58,7 @@ func TestChatPage(t *testing.T) {
 			}
 		}
 	}
-	demo, csp := buildPage(true, false, chatLive)
+	demo, csp := demoPage()
 	if !strings.Contains(csp, "connect-src 'none'") || !bytes.Contains(demo, []byte(`id="chat-panel"`)) {
 		t.Fatal("missing offline demo")
 	}
@@ -219,7 +219,7 @@ func TestChatSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.linger = [2]time.Duration{}
-	server := httptest.NewServer(newHandler(&collector{}, nil, nil, nil, s))
+	server := httptest.NewServer(newHandler(&collector{}, nil, nil, nil, s, ""))
 	defer server.Close()
 	defer s.close()
 	var logs bytes.Buffer
@@ -521,6 +521,7 @@ func TestChatClient(t *testing.T) {
 		t.Skip("node not installed")
 	}
 	_, script := chatPage(chatLive, false)
+	script = pageSection(t, "// Ein Punktzeichen", "function dec(") + pageSection(t, "// ---- Sitzungsdauer", "// ---- Angemeldete") + script
 	file := filepath.Join(t.TempDir(), "chat.js")
 	if err := os.WriteFile(file, []byte(script), 0600); err != nil {
 		t.Fatal(err)

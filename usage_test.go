@@ -6,20 +6,23 @@ import (
 	"testing"
 )
 
+// pageSection liefert den Teil des Seitenskripts von from bis vor to.
+func pageSection(t *testing.T, from, to string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(pageScript(), from)
+	text, _, found := strings.Cut(rest, to)
+	if !ok || !found {
+		t.Fatalf("%q missing in the page", from)
+	}
+	return from + text
+}
+
 // Das Dashboard zeigt je Anbieter den Wochenverbrauch. Ohne Wochenwert rechnet es nichts um,
 // sondern nennt den vorhandenen Wert beim Namen. Braucht Node, das Dashboard selbst nicht.
 func TestUsageBrief(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("Node.js not installed")
-	}
-	section := func(from, to string) string {
-		_, rest, ok := strings.Cut(scriptJS(), from)
-		text, _, found := strings.Cut(rest, to)
-		if !ok || !found {
-			t.Fatalf("%q missing in the page", from)
-		}
-		return from + text
 	}
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(`
@@ -31,8 +34,8 @@ function say(code) { return code; }
 function has(v) { return typeof v === 'number'; }
 function dec2(v) { return v.toFixed(2); }
 const data = { history: { now: 1000 } };
-` + section("// Name eines Zeitfensters", "function usageTime()") + section("// Anteil eines Fensters.", "function setReset(") +
-		section("// Kurzform im Dashboard", "function drawBrief(") + `
+` + pageSection(t, "// Name eines Zeitfensters", "function usageTime()") + pageSection(t, "// Anteil eines Fensters.", "function setReset(") +
+		pageSection(t, "// Kurzform im Dashboard", "function drawBrief(") + `
 function w(label, used, reset, note) { return { label: label, used: used === undefined ? null : used, reset: reset || 2000, note: note || '' }; }
 for (const [what, p, name, text, share] of [
   ['week, whatever the short window says', { windows: [w('5h', 12), w('1w', 64)] }, 'Week', '64%', .64],

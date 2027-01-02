@@ -1,28 +1,17 @@
     var socket, login = $('chat-auth'), code = $('chat-code'), note = $('chat-notice'), reconnectBtn = $('chat-reconnect'), consoleBtn = $('chat-console');
     var checked = false, checking = false, authed = false, closing = false, halted = false, retryTimer = null, retryDelay = 1000;
-    // Nur die Kennung des zuletzt gezeigten Chats, keine Anmeldung und kein Inhalt.
-    var lastKey = 'lildashboard-chat-session', restoreId = '', restore = false;
+    var lastChat = lastShown('lildashboard-chat-session'), remember = lastChat.keep, restore = false;
     $('chat-warning').hidden = location.protocol === 'https:';
-    try { restoreId = sessionStorage.getItem(lastKey) || ''; } catch (_) {}
-    function remember(id) {
-      restoreId = id || '';
-      try {
-        if (restoreId) sessionStorage.setItem(lastKey, restoreId);
-        else sessionStorage.removeItem(lastKey);
-      } catch (_) {}
-    }
     function stopRetry() {
-      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      clearTimeout(retryTimer);
+      retryTimer = null;
     }
     function send(cmd) {
       if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(cmd));
     }
     function drop() {
-      if (!socket) return;
-      var old = socket;
+      hangUp(socket);
       socket = null;
-      old.onclose = old.onmessage = old.onopen = null;
-      old.close();
     }
     // Zurück zur Anmeldung. Danach ist nichts vom Chat mehr auf der Seite.
     function signOut(text) {
@@ -93,7 +82,7 @@
         if (msg.type === 'ready') { restore = true; retryDelay = 1000; }
         if (msg.type === 'sessions' && restore) {
           restore = false;
-          var last = current || restoreId;
+          var last = current || lastChat.id;
           receive(msg.type, msg.data);
           if (byID(last)) send({ action: 'open', id: last });
           return;
@@ -124,7 +113,7 @@
       checking = true;
       halted = false;
       try {
-        var res = await fetch('/api/session', { credentials: 'same-origin', cache: 'no-store' });
+        var res = await call('/api/session');
         if (!res.ok) throw new Error('status');
         var info = await res.json(), was = authed;
         checked = true;
@@ -140,35 +129,10 @@
         checking = false;
       }
     }
-    function saveDuration(days) {
-      return fetch('/api/session/duration', {
-        method: 'PUT',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ days: days })
-      }).then(async function (res) {
-        var info = res.ok ? await res.json() : null;
-        if (res.status === 401 || info && !info.authenticated) {
-          signOut(label('expired'));
-          return { ok: false, expired: true };
-        }
-        if (!info) return { ok: false };
-        setSessionInfo(info);
-        dispatchEvent(new Event('lilsession'));
-        return { ok: true, info: info };
-      }).catch(function () { return { ok: false }; });
-    }
     async function logout() {
       stopRetry();
       try {
-        await fetch('/api/logout', {
-          method: 'POST',
-          credentials: 'same-origin',
-          cache: 'no-store',
-          headers: { 'Content-Type': 'application/json' },
-          body: '{}'
-        });
+        await call('/api/logout', 'POST');
       } catch (_) {}
       signOut('');
       dispatchEvent(new Event('lilsession'));
@@ -176,7 +140,7 @@
     // Terminal und Einstellungen derselben Seite können die Anmeldung geändert haben.
     addEventListener('lilsession', function () {
       if (closing) return;
-      fetch('/api/session', { credentials: 'same-origin', cache: 'no-store' })
+      call('/api/session')
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (info) {
           if (!info) return;
@@ -211,13 +175,7 @@
       login.querySelector('button').disabled = code.disabled = consoleBtn.disabled = true;
       note.textContent = t('connecting');
       try {
-        var res = await fetch(path, {
-          method: 'POST',
-          credentials: 'same-origin',
-          cache: 'no-store',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
-        });
+        var res = await call(path, 'POST', body);
         if (!res.ok) {
           form(true, t(res.status === 429 ? 'term.limit' : res.status === 409 ? 'devices.full' : 'chat.invalid'));
           return;

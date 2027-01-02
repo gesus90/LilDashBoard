@@ -76,11 +76,7 @@ function drawDriveAlerts() {
     box.replaceChildren.apply(box, lines.map(function (line) { return el('span', '', line); }));
   }
 }
-function driveMark(warn, known) {
-  var icon = el('i', warn ? 'ic danger' : known ? 'led' : 'led unknown', warn ? '/*warning*/' : '');
-  icon.setAttribute('aria-hidden', 'true');
-  return icon;
-}
+function driveMark(warn, known) { return warn ? icon('/*warning*/', 'ic danger') : icon('', known ? 'led' : 'led unknown'); }
 function diskRow(row, key, previous) {
   var d = row.disk, m = row.member, item = el('details', 'disk-row'), summary = el('summary');
   var line = el('span', 'disk-line'), id = el('span', 'disk-id'), values = el('span', 'disk-values');
@@ -160,9 +156,7 @@ function driveGroups(previous) {
       head.append(driveMark(!!a.alert, a.expected && a.active === a.expected));
     } else {
       info.appendChild(el('span', 'group-title')).append(el('b', '', t('raid.single')));
-      var icon = el('i', 'ic', '/*drives*/');
-      icon.setAttribute('aria-hidden', 'true');
-      head.append(icon);
+      head.append(icon('/*drives*/'));
     }
     if (danger.length) {
       var d = danger[0].disk;
@@ -192,11 +186,10 @@ function driveGroups(previous) {
 }
 function driveCard(d, member) {
   var card = el('section', 'drive'), label = el('div', 'drive-label'), body = el('div', 'drive-body'), smart = el('div');
-  var icon = el('i', 'ic', d.kind === 'SSD' ? '/*disk*/' : '/*drives*/'), info = el('div');
-  icon.setAttribute('aria-hidden', 'true');
+  var info = el('div');
   var name = member && member.device !== d.name ? d.name + ' (' + member.device + ')' : d.name;
   info.append(el('h2', 'own', d.model || '—'), el('p', '', items(name, d.kind || '—', d.size ? driveSize(d.size) : '—')));
-  label.append(icon, info);
+  label.append(icon(d.kind === 'SSD' ? '/*disk*/' : '/*drives*/'), info);
 
   var status = el('p', 'drive-state ' + d.health);
   status.append(el('span', '', 'SMART'), el('i', 'led'), el('b', '', d.health ? t('drive.' + d.health) : '—'));
@@ -231,9 +224,8 @@ function driveCard(d, member) {
 }
 // Zeile für das Alter, mit wait stattdessen die Ladepunkte und dieser Text.
 function driveAge(wait, at, key) {
-  var line = el('span', wait ? 'drive-age loading' : 'drive-age'), icon = el('i', wait ? '' : 'ic', wait ? '' : '/*clock*/');
-  icon.setAttribute('aria-hidden', 'true');
-  line.append(icon, el('span', '', wait || ''));
+  var line = el('span', wait ? 'drive-age loading' : 'drive-age');
+  line.append(wait ? icon('', '') : icon('/*clock*/'), el('span', '', wait || ''));
   line.at = at;
   line.ageKey = key;
   return line;

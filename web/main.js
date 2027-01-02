@@ -168,7 +168,7 @@ function switchView() {
     endHover();
     $('main').dataset.view = view;
     VIEWS.forEach(function (id) { $(id).hidden = id !== view; });
-    document.querySelector('.scale').hidden = view === 'settings' || view === 'drives' || view === 'terminal' || view === 'chat';
+    document.querySelector('.scale').hidden = ['settings', 'drives', 'terminal', 'chat'].includes(view);
     document.querySelectorAll('nav a').forEach(function (a) {
       if (a.hash === '#' + view) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
@@ -176,7 +176,7 @@ function switchView() {
   }
   setText(document.querySelector('h1'), t(view));
   // Der Name des Servers steht in einem eigenen Feld, er folgt nicht der Sprache.
-  var live = view === 'system' || view === 'processes', own = !demo && (view === 'dashboard' || view === 'drives' || view === 'terminal' || view === 'chat' || live), rest = '';
+  var live = view === 'system' || view === 'processes', own = !demo && view !== 'usage' && view !== 'settings', rest = '';
   if (demo) rest = t('demo');
   else if (live && data) rest = '\u00a0· ' + t('asof', { time: moment(data.history.now) });
   else if (view === 'usage') rest = t('asof', { time: usageTime() });
@@ -187,60 +187,54 @@ function switchView() {
   $('version').hidden = !own && !rest;
 }
 
+// Übernimmt, was sich der Browser gemerkt hat, mit key nur diesen Wert aus einem anderen Tab.
+function readPrefs(key) {
+  Object.keys(PREFS).forEach(function (id) {
+    var own = (!key || PREFS[id].key === key) && localPref(id);
+    if (!own) return;
+    takePref(id, own);
+    if (key) PREFS[id].show();
+  });
+}
+readPrefs();
 chooseLang();
-readChoice();
 applyTheme(); // ruft über draw() auch pitch() auf
 prefersDark.addEventListener('change', applyTheme);
 addEventListener('languagechange', applyLang);
-addEventListener('storage', function (e) {
-  if (demo) return;
-  if (e.key === LANG_KEY) applyLang();
-  if (e.key === KEY) { readChoice(); applyTheme(); }
-  if (e.key === TASK_KEY) { readSorting(); if (view === 'processes') drawTasks(data); }
-  if (e.key === MONO_KEY) { monoChoice = stored(MONO_KEY) === '1'; if (terminal && terminal.setMono) terminal.setMono(monoChoice); }
-});
+addEventListener('storage', function (e) { if (e.key) readPrefs(e.key); });
 addEventListener('lilsession', function () {
   if (view === 'settings') { loadDevices(); loadLog(); }
 });
 
 document.addEventListener('DOMContentLoaded', function () {
   line = $('cursor');
-  settingsLegacy = captureLegacyPrefs();
-  monoChoice = stored(MONO_KEY) === '1';
   buildTasks();
   buildLog();
   $('device-add').onclick = addDevice;
   drawSettingsNote();
   if ($('chat-panel')) {
     chat = buildChat();
-    addEventListener('pagehide', chat.hide || chat.leave);
+    addEventListener('pagehide', chat.hide);
   }
   if ($('terminal')) {
     VIEWS.push('terminal');
     terminal = buildTerminal();
-    addEventListener('pagehide', terminal.hide || terminal.leave);
+    addEventListener('pagehide', terminal.hide);
   }
   applyTheme();
-  Object.keys(LANGS).forEach(function (code) {
-    var b = el('button', '', LANGS[code].name);
-    b.type = 'button';
-    b.lang = code;
-    b.dataset.lang = code;
-    document.querySelector('.langs div').appendChild(b);
+  TEXTS.codes.forEach(function (code) {
+    var b = document.querySelector('.langs div').appendChild(button(LANGS[code].name));
+    b.lang = b.dataset.lang = code;
   });
   document.querySelectorAll('.langs button').forEach(function (b) {
     b.addEventListener('click', function () {
-      langChoice = b.dataset.lang;
-      store(LANG_KEY, langChoice);
-      savePrefs({ lang: langChoice });
+      choosePref('lang', b.dataset.lang);
       applyLang();
     });
   });
   document.querySelectorAll('.looks button').forEach(function (b) {
     b.addEventListener('click', function () {
-      choice = b.dataset.choice;
-      store(KEY, choice);
-      savePrefs({ theme: choice });
+      choosePref('theme', b.dataset.choice);
       applyTheme();
     });
   });

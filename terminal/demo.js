@@ -1,19 +1,8 @@
     // Nur im statischen Export. Feste Antworten und Werte aus der erfundenen
     // Aufnahme. Kein Interpreter, keine Anmeldung, keine Verbindung zum Server.
     function hide() {}
-    function saveDuration(days) {
-      var info = { authenticated: true, hasChat: true, hasTerminal: true, days: days,
-        expiresAt: days ? Date.now() + days * 86400000 : 0, canEditDuration: true };
-      setSessionInfo(info);
-      return Promise.resolve({ ok: true, demo: true, info: info });
-    }
-    durationDialog.querySelector('.term-x').onclick = function () { durationDialog.close(); };
-    durationDialog.addEventListener('click', function (e) {
-      var r = durationDialog.getBoundingClientRect();
-      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) durationDialog.close();
-    });
-    setSessionInfo({ authenticated: true, hasChat: true, hasTerminal: true, days: 5,
-      expiresAt: Date.now() + 5 * 86400000, canEditDuration: true });
+    function signedOut() {}
+    sessionState = demo.session(5);
     function show() {
       if (!session.hidden) return;
       session.hidden = false;
@@ -105,4 +94,7 @@
         redraw();
       };
     }
-    function leave() { if (durationDialog.open) durationDialog.close(); dispose(); }
+    function leave() {
+      duration.close();
+      dispose();
+    }

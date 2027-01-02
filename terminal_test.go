@@ -135,7 +135,7 @@ func TestTerminalOptionalAndDemo(t *testing.T) {
 		if enabled {
 			s = &terminalServer{}
 		}
-		h := newHandler(&collector{}, nil, nil, s, nil)
+		h := newHandler(&collector{}, nil, nil, s, nil, "")
 		for _, path := range []string{"/", "/terminal.html", "/api/terminal"} {
 			for _, proxy := range []bool{false, true} {
 				r := terminalRequest(path)
@@ -154,13 +154,13 @@ func TestTerminalOptionalAndDemo(t *testing.T) {
 					t.Errorf("disabled %s: %d", path, w.Code)
 				} else if enabled && proxy && w.Code != http.StatusForbidden {
 					t.Errorf("proxied %s: %d", path, w.Code)
-				} else if enabled && !proxy && path == "/terminal.html" && (w.Code != 200 || !strings.Contains(w.Body.String(), xtermJS)) {
+				} else if enabled && !proxy && path == "/terminal.html" && (w.Code != 200 || !strings.Contains(w.Body.String(), asset("terminal/xterm-6.0.0.js"))) {
 					t.Error("renderer missing")
 				}
 			}
 		}
 	}
-	demo, _ := buildPage(true, false, chatDisabled)
+	demo, _ := demoPage()
 	for _, want := range []string{`href="#terminal"`, "connect-src 'none'", "guest@demo", "disableStdin: !demo", "case 'whoami':", "case 'clear':"} {
 		if !bytes.Contains(demo, []byte(want)) {
 			t.Errorf("missing from demo: %q", want)
@@ -394,7 +394,7 @@ func TestTerminalProtocol(t *testing.T) {
 		t.Error("unexpected process launch")
 		return exec.Command("false")
 	}}
-	srv := httptest.NewServer(newHandler(&collector{}, nil, nil, s, nil))
+	srv := httptest.NewServer(newHandler(&collector{}, nil, nil, s, nil, ""))
 	defer srv.Close()
 	defer s.close()
 	for _, body := range []string{
@@ -439,7 +439,7 @@ func TestTerminalPTY(t *testing.T) {
 				child = exec.Command("sh", "-c", "stty raw -echo && stty size && read line && stty size && exec cat")
 				return child
 			}}
-			srv := httptest.NewServer(newHandler(&collector{}, nil, nil, s, nil))
+			srv := httptest.NewServer(newHandler(&collector{}, nil, nil, s, nil, ""))
 			defer srv.Close()
 			defer s.close()
 			info, cookie := startTerminalTest(t, srv.URL, "user-1", 80, 24)
@@ -893,10 +893,10 @@ func TestTerminalDemoCommands(t *testing.T) {
 	cmd.Stdin = strings.NewReader(`
 const assert = require('assert');
 const paste = {}, t = key => key;
-const durationDialog = { open: false, close() {}, querySelector: () => ({}), addEventListener() {} };
-function setSessionInfo() {}
+const demo = { session() {} };
+let sessionState;
 const data = { mem: { used: 50 * 1024 ** 3 }, uptime: 86400, load: [1, 2, 3] };
-` + terminalDemo + `
+` + asset("terminal/demo.js") + `
 let output = '';
 const type = start({cols: 80, write: s => output += s, onResize() {}, focus() {}});
 function run(keys, expected) {

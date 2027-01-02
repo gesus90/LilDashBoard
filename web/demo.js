@@ -1,3 +1,8 @@
+// Ersetzt die API durch eine erfundene Aufnahme von drei Minuten im selben Format wie snapshot
+// und processList: ruhig, ein Download, ein Rechenjob mit voller CPU und viel RAM, Ergebnis
+// schreiben und hochladen, wieder ruhig. Alle Kurven sind über die Länge der Schleife
+// periodisch, deshalb gibt es an ihrem Ende keinen Sprung. Welches Bild gerade läuft, hängt nur
+// von der Uhrzeit ab, darum passen Verlauf und aktuelle Werte auch nach dem Neuladen zusammen.
 'use strict';
 (function () {
   var MIB = 1024 * 1024, GIB = 1024 * MIB, TIB = 1024 * GIB, MINUTE = 60000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
@@ -226,20 +231,23 @@
     var list = [device(1, 'Firefox · Linux', true, ['demo'], 0), device(2, 'Chrome · Android', true, [], 9 * MINUTE), device(3, 'Safari · iPad', false, ['demo'], 26 * HOUR)];
     return { devices: list, used: list.length, max: 10, canAdd: true };
   }
+  // Die Anmeldung mit dieser Sitzungsdauer, auch sie gilt nur auf dieser Seite.
+  function session(days) {
+    return { authenticated: true, chat: true, hasChat: true, hasTerminal: true, days: days,
+      expiresAt: days ? Date.now() + days * DAY : 0, canEditDuration: true };
+  }
   function inviteCode() { return { code: 'DEMO-CODE', expiresAt: Date.now() + 10 * MINUTE }; }
   function logEntries() {
-    var now = Date.now(), min = MINUTE;
+    function entry(minutes, event, rest) {
+      return Object.assign({ time: new Date(Date.now() - minutes * MINUTE).toISOString(), event: event, scope: event.split('.')[0], outcome: 'ok', peer: '127.0.0.1' }, rest);
+    }
     return [
-      { time: new Date(now - 2 * min).toISOString(), event: 'settings.changed', scope: 'settings', outcome: 'ok', peer: '127.0.0.1', changes: { theme: 'light -> dark' } },
-      { time: new Date(now - 9 * min).toISOString(), event: 'chat.login', scope: 'chat', outcome: 'ok', peer: '127.0.0.1' },
-      { time: new Date(now - 10 * min).toISOString(), event: 'chat.code', scope: 'chat', outcome: 'ok', peer: '127.0.0.1' },
-      { time: new Date(now - 12 * min).toISOString(), event: 'terminal.start', scope: 'terminal', outcome: 'ok', peer: '127.0.0.1' },
-      { time: new Date(now - 18 * min).toISOString(), event: 'settings.changed', scope: 'settings', outcome: 'ok', peer: '127.0.0.1', changes: { sessionDays: '5 -> 30' } },
-      { time: new Date(now - 25 * min).toISOString(), event: 'chat.login', scope: 'chat', outcome: 'ok', peer: '127.0.0.1' },
-      { time: new Date(now - 26 * min).toISOString(), event: 'chat.login_failed', scope: 'chat', outcome: 'failed', peer: '127.0.0.1', reason: 'invalid_code' }
+      entry(2, 'settings.changed', { changes: { theme: 'light -> dark' } }), entry(9, 'chat.login'), entry(10, 'chat.code'), entry(12, 'terminal.start'),
+      entry(18, 'settings.changed', { changes: { sessionDays: '5 -> 30' } }), entry(25, 'chat.login'),
+      entry(26, 'chat.login_failed', { outcome: 'failed', reason: 'invalid_code' })
     ];
   }
-  window.lilDemo = { status: status, drives: drives, log: logEntries, devices: signedIn, code: inviteCode, processes: function () {
+  window.lilDemo = { status: status, drives: drives, log: logEntries, devices: signedIn, session: session, code: inviteCode, processes: function () {
     var now = Date.now(), i = loop(Math.floor(now / 1000 / STEP));
     return processes(now, i, memory(tape.ram[i] / 100));
   } };

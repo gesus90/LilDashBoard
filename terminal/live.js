@@ -1,19 +1,15 @@
     var login = $('term-login'), user = $('term-user'), message = $('term-message');
     var sessionsBtn = $('term-sessions-btn'), sessionsDialog = $('term-sessions-dialog');
     var socket, notice, activeId = '', pendingStart = null, list = [], choosing = false, autoAttachNext = true, retryTimer = null, retryDelay = 1000, closing = false;
-    // Nur die Kennung der zuletzt gezeigten Sitzung, sie nützt ohne Anmeldung nichts.
-    var lastKey = 'lildashboard-term-session', restoreId = '';
-    try { restoreId = sessionStorage.getItem(lastKey) || ''; } catch (_) {}
+    var lastTerm = lastShown('lildashboard-term-session'), remember = lastTerm.keep;
     $('term-warning').hidden = location.protocol === 'https:';
-    function remember(id) {
-      restoreId = id || '';
-      try {
-        if (restoreId) sessionStorage.setItem(lastKey, restoreId);
-        else sessionStorage.removeItem(lastKey);
-      } catch (_) {}
-    }
     function stopRetry() {
-      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    function drop() {
+      hangUp(socket);
+      socket = null;
     }
     function show() {
       setText(message, notice ? t(notice) : '');
@@ -28,14 +24,12 @@
       }
     }
     function renderMeta() {
-      var meta = $('term-meta'), showMeta = !!sessionState.authenticated, names = sessionState.users || [];
+      var meta = $('term-meta'), showMeta = sessionState.authenticated, names = sessionState.users || [];
       meta.hidden = !showMeta;
       setText($('term-who'), showMeta && names.length ? t('term.signedIn', { user: names.join(', ') }) : '');
       if (showMeta) {
         if (!user.value && names.length && document.activeElement !== user) user.value = names[names.length - 1];
-        var text = formatDuration(sessionState.days);
-        setText($('term-login-duration'), text);
-        $('term-login-duration').title = t('chat.duration') + ' · ' + (sessionState.days === 0 ? t('chat.unlimited') : text);
+        durationButton($('term-login-duration'), sessionState.days);
       }
       // Auch Sitzungen, die auf einem anderen Gerät laufen.
       if (!sessionsBtn.firstChild) sessionsBtn.append(el('span'), el('b'));
@@ -55,18 +49,13 @@
         var row = el('div', 'term-row'), info = el('div', 'term-row-info');
         var from = s.own ? t('devices.this') : t('term.from', { device: s.device || t('chat.unknown') });
         var what = s.waiting ? t('term.waiting') : s.clients > 1 ? t('term.shared', { n: s.clients }) : t(s.attached ? 'term.attached' : 'term.detached');
-        info.append(el('b', '', s.user), el('small', '', [from, what, s.cols + ' × ' + s.rows, new Date(s.lastUsed).toLocaleString(LOCALE)].join(' · ')));
-        var join = el('button', 'term-join', t(s.id === activeId ? 'term.active' : 'term.open'));
-        join.type = 'button';
-        join.disabled = s.id === activeId && !!socket;
-        join.onclick = function () {
+        info.append(el('b', '', s.user), el('small', '', [from, what, s.cols + ' × ' + s.rows, dateTime(s.lastUsed)].join(' · ')));
+        var join = button(t(s.id === activeId ? 'term.active' : 'term.open'), function () {
           sessionsDialog.close();
           attach(s.id);
-        };
-        var kill = el('button', 'term-danger', t('term.end'));
-        kill.type = 'button';
-        kill.onclick = function () { end(s.id); };
-        row.append(info, join, kill);
+        });
+        join.disabled = s.id === activeId && !!socket;
+        row.append(info, join, button(t('term.end'), function () { end(s.id); }, 'term-danger'));
         box.append(row);
       });
     }
@@ -86,12 +75,7 @@
     function detach(key) {
       stopRetry();
       notice = key;
-      if (socket) {
-        var old = socket;
-        socket = null;
-        old.onclose = old.onmessage = old.onopen = null;
-        old.close();
-      }
+      drop();
       dispose();
       login.hidden = false;
       setText(message, notice ? t(notice) : '');
@@ -99,8 +83,8 @@
       renderLists();
     }
     function leave() {
-      if (sessionsDialog.open) sessionsDialog.close();
-      if (durationDialog.open) durationDialog.close();
+      sessionsDialog.close();
+      duration.close();
       // Ansichtswechsel löst nur die Browserverbindung; SSH läuft serverseitig weiter.
       detach('');
       pendingStart = null;
@@ -110,12 +94,7 @@
     function hide() {
       closing = true;
       stopRetry();
-      if (socket) {
-        var old = socket;
-        socket = null;
-        old.onclose = old.onmessage = old.onopen = null;
-        old.close();
-      }
+      drop();
     }
     var refreshing = false, refreshed = 0;
     async function refresh(autoAttach) {
@@ -123,7 +102,7 @@
       refreshing = true;
       refreshed = Date.now();
       try {
-        var res = await fetch('/api/session', { credentials: 'same-origin', cache: 'no-store' });
+        var res = await call('/api/session');
         if (!res.ok) return;
         var info = await res.json();
         setSessionInfo(info);
@@ -134,7 +113,7 @@
           renderLists();
           return;
         }
-        var sres = await fetch('/api/terminal/sessions', { credentials: 'same-origin', cache: 'no-store' });
+        var sres = await call('/api/terminal/sessions');
         if (!sres.ok) { list = []; renderMeta(); renderLists(); return; }
         var body = await sres.json();
         list = body.sessions || [];
@@ -143,7 +122,7 @@
         if (autoAttach && !choosing && session.hidden && !pendingStart && view === 'terminal') {
           // Von selbst nur zur eigenen Sitzung. Die der anderen Geräte stehen zur Auswahl.
           var own = list.filter(function (s) { return s.own; });
-          var target = there(body, restoreId) ? restoreId : own.length === 1 ? own[0].id : '';
+          var target = there(body, lastTerm.id) ? lastTerm.id : own.length === 1 ? own[0].id : '';
           if (target) attach(target);
         }
       } catch (_) {} finally { refreshing = false; }
@@ -155,13 +134,7 @@
     }
     async function endRemote(id) {
       try {
-        var res = await fetch('/api/terminal/sessions/' + encodeURIComponent(id), {
-          method: 'DELETE',
-          credentials: 'same-origin',
-          cache: 'no-store',
-          headers: { 'Content-Type': 'application/json' },
-          body: '{}'
-        });
+        var res = await call('/api/terminal/sessions/' + encodeURIComponent(id), 'DELETE');
         if (!res.ok && res.status !== 404) { notice = 'term.error'; show(); return; }
       } catch (_) { return; }
       if (id === activeId) {
@@ -172,71 +145,30 @@
       }
       await refresh(false);
     }
+    // Die Anmeldung dieses Geräts ist zu Ende. SSH-Sitzungen laufen auf anderen vielleicht weiter.
+    function signedOut(key) {
+      activeId = '';
+      remember('');
+      list = [];
+      setSessionInfo({ hasChat: sessionState.hasChat });
+      detach(key);
+    }
     async function logoutAll() {
       stopRetry();
       remember('');
       activeId = '';
       pendingStart = null;
       list = [];
-      try {
-        await fetch('/api/logout', {
-          method: 'POST',
-          credentials: 'same-origin',
-          cache: 'no-store',
-          headers: { 'Content-Type': 'application/json' },
-          body: '{}'
-        });
-      } catch (_) {}
-      setSessionInfo({ authenticated: false, days: sessionState.days, hasChat: sessionState.hasChat, hasTerminal: sessionState.hasTerminal });
-      if (sessionsDialog.open) sessionsDialog.close();
-      if (durationDialog.open) durationDialog.close();
-      detach('devices.revoked'); // die SSH-Sitzungen laufen auf anderen Geräten vielleicht weiter
+      try { await call('/api/logout', 'POST'); } catch (_) {}
+      sessionsDialog.close();
+      duration.close();
+      signedOut('devices.revoked');
       user.value = '';
-      choosing = false;
-      autoAttachNext = false;
+      choosing = autoAttachNext = false;
       dispatchEvent(new Event('lilsession'));
     }
-    function saveDuration(days) {
-      return fetch('/api/session/duration', {
-        method: 'PUT',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ days: days })
-      }).then(async function (res) {
-        if (res.status === 401) {
-          activeId = ''; remember(''); list = [];
-          setSessionInfo({ authenticated: false, days: sessionState.days, hasChat: sessionState.hasChat, hasTerminal: sessionState.hasTerminal });
-          detach('chat.expired');
-          return { ok: false, expired: true };
-        }
-        if (res.status === 403) return { ok: false, forbidden: true };
-        if (!res.ok) return { ok: false };
-        var info = await res.json();
-        if (!info.authenticated) {
-          activeId = ''; remember(''); list = [];
-          setSessionInfo(info);
-          detach('chat.expired');
-          return { ok: false, expired: true };
-        }
-        setSessionInfo(info);
-        renderMeta();
-        dispatchEvent(new Event('lilsession'));
-        return { ok: true, info: info };
-      }).catch(function () { return { ok: false }; });
-    }
-    function attach(id) {
-      if (socket) {
-        var old = socket;
-        socket = null;
-        old.onclose = old.onmessage = old.onopen = null;
-        old.close();
-      }
-      dispose();
-      choosing = false;
-      pendingStart = null;
-      activeId = id;
-      remember(id);
+    // Zeigt die Konsole. Ihr Fenster lädt xterm.js beim ersten Mal nach.
+    function enter() {
       login.hidden = true;
       session.hidden = false;
       notice = '';
@@ -244,13 +176,22 @@
       if (screen.contentWindow.Terminal) open();
       else screen.contentWindow.location.replace('/terminal.html');
     }
+    function attach(id) {
+      drop();
+      dispose();
+      choosing = false;
+      pendingStart = null;
+      activeId = id;
+      remember(id);
+      enter();
+    }
     $('term-end').addEventListener('click', function () {
       if (activeId) end(activeId);
       else detach('term.ended');
     });
     $('term-logout').addEventListener('click', logoutAll);
     $('term-login-logout').addEventListener('click', logoutAll);
-    $('term-login-duration').addEventListener('click', openDurationDialog);
+    $('term-login-duration').addEventListener('click', duration.open);
     sessionsBtn.addEventListener('click', function () {
       refresh(false);
       sessionsDialog.showModal();
@@ -263,13 +204,7 @@
       detach('');
       user.focus();
     });
-    [sessionsDialog, durationDialog].forEach(function (d) {
-      d.querySelector('.term-x').onclick = function () { d.close(); };
-      d.addEventListener('click', function (e) {
-        var r = d.getBoundingClientRect();
-        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) d.close();
-      });
-    });
+    closable(sessionsDialog);
     $('term-form').addEventListener('submit', function (e) {
       e.preventDefault();
       if (!session.hidden) return;
@@ -282,12 +217,7 @@
       choosing = false;
       activeId = '';
       pendingStart = user.value;
-      login.hidden = true;
-      session.hidden = false;
-      notice = '';
-      status('connecting');
-      if (screen.contentWindow.Terminal) open();
-      else screen.contentWindow.location.replace('/terminal.html');
+      enter();
     });
     function open() {
       if (session.hidden || term) return;
@@ -394,7 +324,7 @@
           retryTimer = null;
           if (closing || session.hidden || view !== 'terminal' || !activeId || term !== tty) return;
           try {
-            var res = await fetch('/api/terminal/sessions', { credentials: 'same-origin', cache: 'no-store' });
+            var res = await call('/api/terminal/sessions');
             if (term !== tty || socket || !activeId) return;
             if (!res.ok || !there(await res.json(), activeId)) {
               activeId = '';
@@ -419,13 +349,7 @@
       if (pendingStart) {
         var who = pendingStart;
         pendingStart = null;
-        fetch('/api/terminal/sessions', {
-          method: 'POST',
-          credentials: 'same-origin',
-          cache: 'no-store',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ user: who, cols: tty.cols, rows: tty.rows })
-        }).then(async function (res) {
+        call('/api/terminal/sessions', 'POST', { user: who, cols: tty.cols, rows: tty.rows }).then(async function (res) {
           if (closing || term !== tty) return;
           if (!res.ok) { detach({ 400: 'term.invalid', 409: 'devices.full', 429: 'term.limit' }[res.status] || 'term.error'); return; }
           activeId = (await res.json()).id;

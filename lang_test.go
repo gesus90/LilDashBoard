@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"maps"
 	"regexp"
 	"slices"
@@ -12,28 +11,22 @@ import (
 // Jede Sprache braucht dieselben Schlüssel und Platzhalter, und jedes Zeichen
 // muss es als Punktzeichen geben.
 func TestLanguages(t *testing.T) {
-	read := func(code string) (words map[string]string) {
-		if err := json.Unmarshal(langFile(code), &words); err != nil {
-			t.Fatal(code, err)
-		}
-		return words
-	}
 	slots := func(text string) []string {
 		forms := strings.Split(text, "|")
 		found := regexp.MustCompile(`\{\w+\}`).FindAllString(forms[len(forms)-1], -1)
 		slices.Sort(found)
 		return found
 	}
-	english := read("en")
+	english := langWords("en")
 	for _, code := range languages {
-		words, used := read(code), map[rune]bool{}
+		words, used := langWords(code), map[rune]bool{}
 		glyphs, _ := dotGlyphs()
 		han := map[rune]*dotGlyph{}
 		switch code {
 		case "zh":
-			han = hanGlyphs(hanZH)
+			han = hanGlyphs("zh")
 		case "ja":
-			han = hanGlyphs(hanJA)
+			han = hanGlyphs("ja")
 		}
 		maps.Copy(glyphs, han)
 		if len(words) != len(english) {
@@ -59,7 +52,7 @@ func TestLanguages(t *testing.T) {
 		}
 		// Die Laufzeit erscheint in doppelten Punktreihen aus GLYPHS.
 		for _, c := range regexp.MustCompile(`\{\w+\}`).ReplaceAllString(words["uptime.value"], "") {
-			if c < 0x2e80 && !strings.Contains(scriptJS(), "'"+string(c)+"': '") {
+			if c < 0x2e80 && !strings.Contains(pageScript(), "'"+string(c)+"': '") {
 				t.Errorf("%s: %q fehlt in GLYPHS", code, c)
 			}
 		}

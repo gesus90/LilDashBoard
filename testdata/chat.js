@@ -1,5 +1,5 @@
 // Prüft die Abläufe aus chat/chat.js und chat/live.js mit Node statt im Browser:
-// node testdata/chat.js <Skript mit buildChat>. Aufgerufen von TestChatClient.
+// node testdata/chat.js <Skript mit buildChat und den Hilfen der Seite>. Aufgerufen von TestChatClient.
 'use strict';
 const assert = require('node:assert');
 
@@ -16,6 +16,7 @@ class Element {
   get firstChild() { return this.nodes[0]; }
   get lastChild() { return this.nodes[this.nodes.length - 1]; }
   append(...nodes) { nodes.forEach((n) => { if (n instanceof Element) n.parent = this; this.nodes.push(n); }); }
+  appendChild(n) { this.append(n); return n; }
   replaceChildren(...nodes) { this.nodes = []; this.append(...nodes); }
   remove() { this.parent.nodes.splice(this.parent.nodes.indexOf(this), 1); }
   querySelector(name) { return (this.found = this.found || {})[name] = this.found[name] || new Element(name); }
@@ -31,6 +32,7 @@ Object.assign(globalThis, {
   el: function (tag, cls, text) { const n = new Element(tag); n.className = cls || ''; if (text !== undefined) n.textContent = text; return n; },
   t: function (key, v) { return (words[key] || key).replace(/\{(\w+)\}/g, function (_, k) { return v[k]; }); },
   setText: function (n, text) { n.textContent = text; },
+  dateTime: function (at) { return new Date(at).toISOString(); },
   clock: function (ms) { return new Date(ms).toISOString().slice(11, 19); },
   dayMonth: function (ms) { return new Date(ms).toISOString().slice(5, 10); },
   weekOf: function () { return null; },

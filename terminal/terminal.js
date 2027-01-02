@@ -1,75 +1,30 @@
   function buildTerminal() {
     var box = $('terminal'), screen = $('term-screen'), session = $('term-session');
-    var font = $('term-font'), expand = $('term-expand'), pref = MONO_KEY;
-    var mono = monoChoice, term, fit, palette, revision = 0, state;
+    var font = $('term-font'), expand = $('term-expand');
+    var term, fit, palette, revision = 0, state;
     // grid ist die Größe, die gerade ein anderes Gerät vorgibt. fitted erfährt, was hier Platz hat.
     var grid = null, gridKey = '', fitted = null, windows = 1;
     var paste = $('term-paste'), copy = $('term-copy'), ctrl = $('term-ctrl');
-    var durationBtn = $('term-duration-btn'), durationDialog = $('term-duration-dialog');
     var sessionState = { authenticated: false, days: 5, expiresAt: 0, canEditDuration: true, hasChat: false, hasTerminal: true };
     var control = false;
-    function formatDuration(days) {
-      return days === 0 ? '∞' : t('chat.dayShort', { n: days });
-    }
+    var duration = durationDialog('term', setSessionInfo, function () { signedOut('chat.expired'); });
+    $('term-duration-btn').onclick = duration.open;
     function renderDuration() {
-      var days = typeof sessionState.days === 'number' ? sessionState.days : 5;
-      var text = formatDuration(days);
-      setText(durationBtn, text);
-      durationBtn.title = t('chat.duration') + ' · ' + (days === 0 ? t('chat.unlimited') : text);
-      var canEdit = demo || !!sessionState.canEditDuration;
-      $('term-days').disabled = $('term-days-save').disabled = !canEdit;
-      $('term-presets').querySelectorAll('button').forEach(function (b) {
-        var d = Number(b.dataset.days);
-        setText(b, d === 0 ? '0 (∞)' : t('chat.dayShort', { n: d }));
-        b.disabled = !canEdit;
-        b.classList.toggle('term-on', d === days);
-      });
-      var exp = $('term-duration-expiry');
-      exp.textContent = days === 0 ? t('chat.unlimited') : sessionState.expiresAt ? t('chat.expires', { time: new Date(sessionState.expiresAt).toLocaleString(LOCALE) }) : '';
-      if (!canEdit && sessionState.hasChat) $('term-duration-note').textContent = t('term.durationChat');
+      durationButton($('term-duration-btn'), sessionState.days);
+      duration.draw(sessionState);
     }
     function setSessionInfo(d) {
-      if (!d) return;
       sessionState = {
         authenticated: !!d.authenticated,
         days: typeof d.days === 'number' ? d.days : sessionState.days,
-        expiresAt: d.expiresAt || 0,
+        expiresAt: d.expiresAt,
         canEditDuration: !!d.canEditDuration,
         hasChat: !!d.hasChat,
-        hasTerminal: d.hasTerminal !== false,
+        hasTerminal: true,
         users: d.users || []
       };
       renderDuration();
     }
-    function openDurationDialog() {
-      $('term-days').value = String(typeof sessionState.days === 'number' ? sessionState.days : 5);
-      $('term-duration-note').textContent = '';
-      renderDuration();
-      durationDialog.showModal();
-      if (!$('term-days').disabled) $('term-days').focus();
-    }
-    [0, 1, 5, 30, 365].forEach(function (d) {
-      var b = el('button', '', d === 0 ? '0 (∞)' : t('chat.dayShort', { n: d }));
-      b.type = 'button';
-      b.dataset.days = String(d);
-      b.onclick = function () {
-        $('term-days').value = String(d);
-        $('term-days-form').requestSubmit();
-      };
-      $('term-presets').append(b);
-    });
-    durationBtn.addEventListener('click', openDurationDialog);
-    $('term-days-form').addEventListener('submit', async function (e) {
-      e.preventDefault();
-      var raw = $('term-days').value.trim(), out = $('term-duration-note');
-      if (!/^(0|[1-9][0-9]{0,2})$/.test(raw) || Number(raw) > 365) {
-        out.textContent = t('chat.durationInvalid');
-        return;
-      }
-      var res = await saveDuration(Number(raw));
-      out.textContent = res.ok ? (res.demo ? t('settings.demo') : t('chat.durationSaved')) :
-        res.forbidden ? t('term.durationChat') : (res.expired ? '' : t('chat.error'));
-    });
     function modifier(on) {
       control = on;
       ctrl.setAttribute('aria-pressed', String(on));
@@ -147,10 +102,7 @@
     new ResizeObserver(resize).observe(screen);
     if (window.visualViewport) visualViewport.addEventListener('resize', viewport);
     font.addEventListener('click', function () {
-      mono = !mono;
-      monoChoice = mono;
-      store(pref, mono ? '1' : '0');
-      savePrefs({ terminal: { mono: mono } });
+      choosePref('terminal', { mono: !mono });
       draw();
       if (term) term.focus();
     });
@@ -252,5 +204,5 @@
     });
 
     /*SESSION*/
-    return { draw: draw, leave: leave, hide: hide, setMono: function (v) { mono = !!v; draw(); } };
+    return { draw: draw, leave: leave, hide: hide };
   }

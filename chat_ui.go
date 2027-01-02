@@ -1,9 +1,6 @@
 package main
 
-import (
-	_ "embed"
-	"strings"
-)
+import "strings"
 
 type chatMode int
 
@@ -13,25 +10,10 @@ const (
 	chatLive
 )
 
-var (
-	//go:embed chat/chat.css
-	chatCSS string
-	//go:embed chat/panel.html
-	chatPanel string
-	//go:embed chat/login.html
-	chatLogin string
-	//go:embed chat/chat.js
-	chatScript string
-	//go:embed chat/live.js
-	chatConnect string
-	//go:embed chat/demo.js
-	chatDemo string
-)
-
-func chatPage(mode chatMode, demo bool) (string, string) {
-	login, adapter := chatLogin, chatConnect
+func chatPage(mode chatMode, demo bool) (html, js string) {
+	login, adapter := asset("chat/login.html"), "chat/live.js"
 	if demo {
-		login, adapter = "", chatDemo
+		login, adapter = "", "chat/demo.js"
 	} else if mode != chatLive {
 		reason, example := "chat.disabled", `<code>./lildashboard -chat</code>`
 		if mode == chatBlocked {
@@ -39,5 +21,11 @@ func chatPage(mode chatMode, demo bool) (string, string) {
 		}
 		return `<div id="chat" hidden><div class="card chat-login"><div class="chat-brand"><i class="ic" aria-hidden="true">/*bubble*/</i>LilChat</div><p data-t="` + reason + `"></p>` + example + `</div></div>`, ""
 	}
-	return `<div id="chat" hidden>` + login + chatPanel + "</div>\n", strings.Replace(chatScript, "/*ADAPTER*/", adapter, 1)
+	panel := strings.Replace(asset("chat/panel.html"), "<!--DURATION-->", durationHTML("chat"), 1)
+	return `<div id="chat" hidden>` + login + panel + "</div>\n", strings.Replace(asset("chat/chat.js"), "/*ADAPTER*/", asset(adapter), 1)
+}
+
+// durationHTML ist der Dialog für die Sitzungsdauer, den LilChat und Terminal je einmal haben.
+func durationHTML(id string) string {
+	return strings.ReplaceAll(asset("web/duration.html"), "/*ID*/", id)
 }

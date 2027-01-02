@@ -7,34 +7,45 @@ import (
 	"fmt"
 	"html"
 	"math"
+	"regexp"
 	"strings"
 )
 
-// Texte stehen in den Sprachdateien: data-t nennt den Schlüssel für den Inhalt,
-// data-t-label den für aria-label und data-t-tip den für den Hinweis.
+//go:embed web chat terminal lang fonts/*.txt brand/opencode.svg licenses/xterm.txt licenses/xterm-addon-fit.txt
+var assets embed.FS
+
+// asset liest eine eingebettete Datei.
+func asset(name string) string {
+	raw, err := assets.ReadFile(name)
+	if err != nil {
+		panic(err) // fest eingebettet
+	}
+	return string(raw)
+}
+
+// pageScript ist das JavaScript der Seite. Alle Teile stehen in derselben Funktion, main.js
+// startet sie zuletzt.
+func pageScript() string {
+	js := "'use strict';\n(function () {\n"
+	for _, name := range []string{"base", "draw", "overview", "system", "processes", "drives", "usage", "duration", "settings", "main"} {
+		js += asset("web/" + name + ".js")
+	}
+	return js + "})();\n"
+}
+
 var (
-	//go:embed web/page.html
-	pageHTML string
-	//go:embed web/style.css
-	styleCSS string
-	//go:embed web/*.js
-	scripts embed.FS
+	styleComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	codeComment  = regexp.MustCompile(`(?m)^[ \t]*//.*\n`)
+	indentation  = regexp.MustCompile(`(?m)^\s+`)
 )
 
-// scriptJS ist das JavaScript der Seite. Alle Teile stehen in derselben Funktion, main.js
-// startet sie zuletzt.
-func scriptJS() string {
-	var out strings.Builder
-	out.WriteString("'use strict';\n(function () {\n")
-	for _, name := range []string{"base", "draw", "overview", "system", "processes", "drives", "usage", "settings", "main"} {
-		raw, err := scripts.ReadFile("web/" + name + ".js")
-		if err != nil {
-			panic(err) // fest eingebettet
-		}
-		out.Write(raw)
-	}
-	out.WriteString("})();\n")
-	return out.String()
+// Kommentare und Einrückungen braucht nur, wer die Dateien liest. Kein eigenes CSS oder
+// JavaScript hat Zeichenketten über mehrere Zeilen.
+func slimCSS(css string) string {
+	return indentation.ReplaceAllString(styleComment.ReplaceAllString(css, ""), "")
+}
+func slimJS(js string) string {
+	return indentation.ReplaceAllString(codeComment.ReplaceAllString(js, ""), "")
 }
 
 func cspHash(s string) string {
@@ -42,78 +53,72 @@ func cspHash(s string) string {
 	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 }
 
-// buildPage setzt die Seite zusammen, dazu die Richtlinie, was sie laden darf: nur
-// genau dieses CSS und JavaScript, nichts von außen. In der Demo steht beides in
-// der Datei, und statt des Servers liefert demoJS die Werte.
-func buildPage(demo, withTerminal bool, mode chatMode) (page []byte, csp string) {
-	return buildPageOpts(demo, withTerminal, mode, false, "disabled")
+// pageOptions sagt, was die Seite anbietet.
+type pageOptions struct {
+	demo     bool // statischer Export, in dem demo.js statt des Servers die Werte liefert
+	terminal bool
+	chat     chatMode
+	settings bool   // geteilte Einstellungen
+	log      string // Protokoll und Geräte: "live", "blocked" (nicht über diese Adresse) oder "disabled"
 }
 
-func buildPageOpts(demo, withTerminal bool, mode chatMode, settingsLive bool, logState string) (page []byte, csp string) {
-	dataURI := func(mime string, data []byte) string {
-		return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
+// buildPage setzt die Seite zusammen, dazu die Richtlinie, was sie laden darf: nur
+// genau dieses CSS und JavaScript, nichts von außen.
+func buildPage(o pageOptions) (page []byte, csp string) {
+	font := func(family, note string, glyphs map[rune]*dotGlyph) string {
+		return "data:font/woff;base64," + base64.StdEncoding.EncodeToString(dotFont(family, note, glyphs))
 	}
-	svg := func(s string) string { return dataURI("image/svg+xml", []byte(s)) }
-	font := func(name, note string, glyphs map[rune]*dotGlyph) string {
-		return dataURI("font/woff", dotFont(name, note, glyphs))
+	api := map[string]string{}
+	if o.settings {
+		api["settings"] = "api/settings"
+	}
+	if o.log == "live" {
+		api["log"], api["session"], api["devices"] = "api/log", "api/session", "api/devices"
 	}
 	glyphs, icons := dotGlyphs()
-	settingsAPI, logAPI, sessionAPI, devicesAPI := `''`, `''`, `''`, `''`
-	if !demo && settingsLive {
-		settingsAPI = `'api/settings'`
+	fill := strings.NewReplacer(append(append(icons, logoSVGs()...), "/*VERSION*/", html.EscapeString(version), "/*NOSCRIPT*/", noscriptHTML(),
+		"/*FONT*/", font("LilDots", "", glyphs), "/*FONT-ZH*/", font("LilDotsZH", hanNote, hanGlyphs("zh")), "/*FONT-JA*/", font("LilDotsJA", hanNote, hanGlyphs("ja")),
+		"/*TEXTS*/", scriptJSON(pageTexts()), "/*API*/", scriptJSON(api), "/*LOG-STATE*/", scriptJSON(o.log),
+		"/*LOGO-LIGHT*/", logoURI(logoLight, 1), "/*LOGO-DARK*/", logoURI(logoDark, 1),
+		"/*ICON-LIGHT*/", logoURI(logoLight, faviconGrow), "/*ICON-DARK*/", logoURI(logoDark, faviconGrow))...)
+
+	chatHTML, chatJS := chatPage(o.chat, o.demo)
+	parts := []string{"<!--CHAT-->", chatHTML, "/*CHAT-CODE*/", chatJS}
+	css, frame := asset("web/style.css")+asset("chat/chat.css"), ""
+	if o.terminal {
+		terminalHTML, terminalJS := terminalPage(o.demo)
+		parts = append(parts, "<!--TERMINAL-NAV-->", terminalNav, "<!--TERMINAL-->", terminalHTML, "/*TERMINAL-CODE*/", terminalJS)
+		css, frame = css+asset("terminal/terminal.css"), "; frame-src 'self'"
 	}
-	if !demo && logState == "live" {
-		logAPI = `'api/log'`
-		sessionAPI = `'api/session'`
-		devicesAPI = `'api/devices'`
+	insert := strings.NewReplacer(parts...)
+	js := slimJS(fill.Replace(insert.Replace(pageScript())))
+	css = slimCSS(fill.Replace(css))
+	base := fill.Replace(insert.Replace(asset("web/page.html")))
+
+	policy := func(connect, style, script string) string {
+		return "default-src 'none'; connect-src " + connect + "; img-src data:; font-src data:; style-src " + style +
+			"; script-src " + script + "; base-uri 'none'; form-action 'none'"
 	}
-	if demo {
-		logState = "demo"
-	}
-	fill := strings.NewReplacer(append(append(icons, logoSVGs()...), "/*VERSION*/", html.EscapeString(version),
-		"/*FONT*/", font("LilDots", "", glyphs), "/*FONT-ZH*/", font("LilDotsZH", hanNote, hanGlyphs(hanZH)), "/*FONT-JA*/", font("LilDotsJA", hanNote, hanGlyphs(hanJA)),
-		"/*LANGS*/", langJS(), "/*NOSCRIPT*/", noscriptHTML(),
-		"/*SETTINGS-API*/", settingsAPI, "/*LOG-API*/", logAPI, "/*SESSION-API*/", sessionAPI, "/*DEVICES-API*/", devicesAPI, "/*LOG-STATE*/", `'`+logState+`'`,
-		"/*LOGO-LIGHT*/", svg(logoSVG(logoLight, 1)), "/*LOGO-DARK*/", svg(logoSVG(logoDark, 1)),
-		"/*ICON-LIGHT*/", svg(logoSVG(logoLight, faviconGrow)), "/*ICON-DARK*/", svg(logoSVG(logoDark, faviconGrow)))...)
-	base, css, js := pageHTML, styleCSS, scriptJS()
-	chatHTML, chatJS := chatPage(mode, demo)
-	base = strings.Replace(base, "<!--CHAT-->", chatHTML, 1)
-	js = strings.Replace(js, "/*CHAT-CODE*/", chatJS, 1)
-	css += chatCSS
-	frame := ""
-	if withTerminal || demo {
-		base = strings.Replace(base, "<!--TERMINAL-NAV-->", terminalNav, 1)
-		base = strings.Replace(base, "<!--TERMINAL-->", terminalHTML(demo), 1)
-		css += terminalCSS
-		js = strings.Replace(js, "/*TERMINAL-CODE*/", terminalScript(demo), 1)
-		if !demo {
-			frame = "; frame-src 'self'"
-		}
-	}
-	css, js = fill.Replace(css), fill.Replace(js)
-	head, connect, code, styles := "", "'self'", cspHash(js), cspHash(css)
-	if demo {
+	head := ""
+	if o.demo {
 		// Die netzlose Demo bleibt auch direkt vom Dateisystem aus benutzbar.
 		// xterm.js erzeugt beim Zeichnen dynamische Styles für Farbe und Größe.
 		ttyCSS, ttyJS := terminalAssets()
-		css += ttyCSS
-		styles = "'unsafe-inline'"
-		js = ttyJS + "\n" + js
-		connect, code = "'none'", cspHash(demoJS)+" "+cspHash(js)
-	}
-	csp = "default-src 'none'; connect-src " + connect + "; img-src data:; font-src data:; style-src " + styles +
-		"; script-src " + code + "; base-uri 'none'; form-action 'none'" + frame
-	if demo {
-		head = `<meta http-equiv="Content-Security-Policy" content="` + csp + "\">\n<script>" + demoJS + "</script>\n"
+		css, js = css+ttyCSS, ttyJS+"\n"+js
+		values := slimJS(asset("web/demo.js"))
+		csp = policy("'none'", "'unsafe-inline'", cspHash(values)+" "+cspHash(js))
+		head = `<meta http-equiv="Content-Security-Policy" content="` + csp + "\">\n<script>" + values + "</script>\n"
 	} else {
-		csp += "; frame-ancestors 'none'" // gilt nur als HTTP-Header
+		csp = policy("'self'", cspHash(css), cspHash(js)) + frame + "; frame-ancestors 'none'" // gilt nur als HTTP-Header
 	}
-	page = []byte(strings.NewReplacer("/*HEAD*/", head, "/*CSS*/", css, "/*JS*/", js).Replace(fill.Replace(base)))
-	return page, csp
+	return []byte(strings.NewReplacer("/*HEAD*/", head, "/*CSS*/", css, "/*JS*/", js).Replace(base)), csp
 }
 
-// logoColors sind die Logofarben eines Farbschemas, abgestimmt auf styleCSS.
+func demoPage() (page []byte, csp string) {
+	return buildPage(pageOptions{demo: true, terminal: true, chat: chatLive, log: "disabled"})
+}
+
+// logoColors sind die Logofarben eines Farbschemas, abgestimmt auf web/style.css.
 type logoColors struct {
 	load [5]string // --g1 bis --g5
 	rest string    // Ringteil ohne Last
@@ -142,15 +147,15 @@ func logoMix(load [5]string, t float64) string {
 	return fmt.Sprintf("#%02x%02x%02x", a[0], a[1], a[2])
 }
 
-// logoSVG ist der Punkt-Tacho, außen herum transparent. Winkel laufen im
+// logoURI ist der Punkt-Tacho als SVG, außen herum transparent. Winkel laufen im
 // Uhrzeigersinn ab rechts, die Last von 135° über 210° bis zum Zeiger.
 // grow vergrößert nur die Punkte, nicht die Form.
-func logoSVG(c logoColors, grow float64) string {
+func logoURI(c logoColors, grow float64) string {
 	var s strings.Builder
-	s.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">`)
+	s.WriteString(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'>`)
 	dot := func(r, deg, size float64, color string) {
 		sin, cos := math.Sincos(deg * math.Pi / 180)
-		fmt.Fprintf(&s, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="%s"/>`, 256+r*cos, 256+r*sin, size*grow, color)
+		fmt.Fprintf(&s, `<circle cx='%.1f' cy='%.1f' r='%.1f' fill='%s'/>`, 256+r*cos, 256+r*sin, size*grow, color)
 	}
 	const size = 11.5
 	for _, ring := range []struct {
@@ -172,21 +177,13 @@ func logoSVG(c logoColors, grow float64) string {
 	dot(0, 0, 2.1*size, c.hand)
 	dot(0, 0, size, c.core)
 	s.WriteString(`</svg>`)
-	return s.String()
+	return "data:image/svg+xml," + strings.NewReplacer("<", "%3C", ">", "%3E", "#", "%23", ".0'", "'").Replace(s.String())
 }
 
-// dotLogos sind die Anbieterlogos als Raster aus 24 x 24 Punkten, in Seite und
-// JavaScript als /*logo-codex*/ und so weiter.
-//
-//go:embed fonts/logos.txt
-var dotLogos string
-
-//go:embed brand/opencode.svg
-var openCodeLogo string
-
-// logoSVGs liefert Paare aus Platzhalter und SVG. Jeder Punkt ist ein Strich der
-// Länge null mit runden Enden. Codex und Z.AI nutzen die Textfarbe, die Verläufe von
-// Gemini stammen aus dem Originallogo mit demselben 24er-Raster.
+// logoSVGs liefert Paare aus Platzhalter und SVG, in Seite und JavaScript /*logo-codex*/ und
+// so weiter. fonts/logos.txt enthält die Anbieterlogos als Raster aus 24 x 24 Punkten. Jeder
+// Punkt ist ein Strich der Länge null mit runden Enden. Codex und Z.AI nutzen die Textfarbe,
+// die Verläufe von Gemini stammen aus dem Originallogo mit demselben Raster.
 func logoSVGs() (pairs []string) {
 	paints := map[string][]string{
 		"agy":        {"#3186ff", "url(#gem-g)", "url(#gem-r)", "url(#gem-y)"},
@@ -199,7 +196,7 @@ func logoSVGs() (pairs []string) {
 		return `<linearGradient id="` + id + `" gradientUnits="userSpaceOnUse" ` + at + `><stop stop-color="` + color +
 			`"/><stop offset="` + end + `" stop-color="` + color + `" stop-opacity="0"/></linearGradient>`
 	}
-	dotTable(dotLogos, func(name string, rows []string) {
+	dotTable("logos", func(name string, rows []string) {
 		var path, s strings.Builder
 		for y, row := range rows {
 			for x := range row {
@@ -220,5 +217,5 @@ func logoSVGs() (pairs []string) {
 		s.WriteString("</svg>")
 		pairs = append(pairs, "/*logo-"+name+"*/", s.String())
 	})
-	return append(pairs, "/*logo-opencode*/", strings.Join(strings.Fields(openCodeLogo), " "))
+	return append(pairs, "/*logo-opencode*/", strings.Join(strings.Fields(asset("brand/opencode.svg")), " "))
 }

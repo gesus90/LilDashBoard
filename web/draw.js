@@ -188,6 +188,13 @@ var watcher = new IntersectionObserver(function (list) {
   if (fresh) queueDraw();
 }, { rootMargin: '120px' });
 
+// Eine neue Zeichenfläche für paint.
+function plot(cls) {
+  var cv = el('canvas', cls);
+  cv.setAttribute('aria-hidden', 'true');
+  watcher.observe(cv);
+  return cv;
+}
 // Zeichnet nur, wenn sich etwas Sichtbares geändert hat. Flächen außerhalb
 // des Bildschirms behalten ihr letztes Bild, bis sie wieder in Sicht kommen.
 function paint(cv, state, fn) {
@@ -302,6 +309,13 @@ function gauge(id, share, value, sub, more, last) {
     var at = ringPlace(w, hero);
     ring(pen, at.cx, middle + drop - 5.5 * at.s, at.s, n, on, color, 1);
   });
+}
+// Ruft fn für n Punkte auf einer Ellipse auf, das dritte Argument ist 0 hinten und 1 vorn.
+function around(n, cx, cy, rx, ry, fn) {
+  for (var i = 0; i < n; i++) {
+    var a = 2 * Math.PI * i / n;
+    fn(cx + rx * Math.cos(a), cy + ry * Math.sin(a), (1 + Math.sin(a)) / 2);
+  }
 }
 // Zahl der farbigen von n Punkten: mindestens einer, voll erst bei 100 %.
 function lit(share, n) {

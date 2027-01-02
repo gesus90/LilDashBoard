@@ -301,10 +301,8 @@ function drawStorage(d) {
       var label = el('div', 'label');
       label.append(el('p'), el('p', 'size'));
       cell.append(el('p'), el('div', 'tank'), label);
-      cell.cv = cell.children[1].appendChild(el('canvas', 'plot'));
-      cell.cv.setAttribute('aria-hidden', 'true');
+      cell.cv = cell.children[1].appendChild(plot('plot'));
       list.appendChild(cell);
-      watcher.observe(cell.cv);
     }
     max = Math.max(max, share);
     var name = cell.children[2].firstChild;
@@ -323,17 +321,11 @@ function cylinder(pen, w, h, share, used) {
   // In schmalen Zellen wird der Zylinder schlanker, aber nicht entsprechend flacher.
   var s = Math.min(w / 166, h / 176, 1.5), tall = Math.min(126 * 1.7 * s, h - 50 * s), cx = w / 2;
   var bottom = h - (h - tall - 50 * s) / 2 - 28 * s;
-  var n = 28, rows = 14, step = tall / rows, color = heat(share), level = bottom - share * rows * step, i, j;
-  function around(count, rx, ry, y, fn) {
-    for (var i = 0; i < count; i++) {
-      var a = 2 * Math.PI * i / count, d = (1 + Math.sin(a)) / 2;
-      fn(cx + rx * s * Math.cos(a), y + ry * s * Math.sin(a), d);
-    }
-  }
+  var n = 28, rows = 14, step = tall / rows, color = heat(share), level = bottom - share * rows * step, j;
   function wall(front) {
     for (j = 0; j <= rows; j++) {
       var full = used && j <= share * rows + 0.001;
-      around(n, 50, 13, bottom - j * step, function (x, y, d) {
+      around(n, cx, bottom - j * step, 50 * s, 13 * s, function (x, y, d) {
         if ((d >= 0.499) !== front) return;
         if (full) pen.dot(x, y, (0.7 + 2.4 * d) * s, color, front ? 0.55 + 0.5 * d : 0.4);
         else pen.dot(x, y, (0.6 + 1.5 * d) * s, C.free, front ? 0.45 + 0.55 * d : 0.6);
@@ -341,13 +333,13 @@ function cylinder(pen, w, h, share, used) {
     }
     pen.flush();
   }
-  around(30, 78, 21, bottom, function (x, y) { pen.dot(x, y, 1.5 * s, color, 0.15); });
-  around(44, 64, 17, bottom, function (x, y) { pen.dot(x, y, 0.6 * s, color, 0.4); });
+  around(30, cx, bottom, 78 * s, 21 * s, function (x, y) { pen.dot(x, y, 1.5 * s, color, 0.15); });
+  around(44, cx, bottom, 64 * s, 17 * s, function (x, y) { pen.dot(x, y, 0.6 * s, color, 0.4); });
   pen.flush();
   wall(false);
   if (used) {
     [[34, 43], [28, 36], [22, 24], [16, 13]].forEach(function (r, i) {
-      around(r[0], r[1], r[1] * 0.26, level, function (x, y) { pen.dot(x, y, (i ? 1.35 : 0.9) * s, color); });
+      around(r[0], cx, level, r[1] * s, r[1] * 0.26 * s, function (x, y) { pen.dot(x, y, (i ? 1.35 : 0.9) * s, color); });
     });
     pen.dot(cx, level, 1.3 * s, color);
     pen.flush();
@@ -394,9 +386,8 @@ function buildServices(list) {
   $('bottom').classList.toggle('none', !list.length);
   $('bottom').classList.toggle('many', list.length > 4);
   box.replaceChildren.apply(box, list.map(function (s, i) {
-    var a = el('a', 'card svc'), bar = el('div', 'bar'), title = el('h2'), state = el('p', 'state'), icon = el('i', 'ic', '/*globe*/');
-    icon.setAttribute('aria-hidden', 'true');
-    title.append(icon, el('span', 'own', s.name.normalize()));
+    var a = el('a', 'card svc'), bar = el('div', 'bar'), title = el('h2'), state = el('p', 'state');
+    title.append(icon('/*globe*/'), el('span', 'own', s.name.normalize()));
     bar.append(title, state);
     // Der Server lässt nur http(s) zu, hier zur Sicherheit noch einmal geprüft.
     if (/^https?:\/\//i.test(s.url)) a.href = s.url;
@@ -406,11 +397,9 @@ function buildServices(list) {
     a.led = state.appendChild(el('i', 'led'));
     a.state = state.appendChild(el('span'));
     a.foot = el('p', 'foot');
-    a.cv = el('canvas', 'plot');
-    a.cv.setAttribute('aria-hidden', 'true');
+    a.cv = plot('plot');
     a.append(a.cv, bar, a.foot);
     bindHover(a.cv);
-    watcher.observe(a.cv);
     return a;
   }));
 }
