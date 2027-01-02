@@ -63,6 +63,9 @@ func TestFixedTransport(t *testing.T) {
 	if got := arguments("nvme0n1", "/sys/devices/pci0000:00/nvme/nvme0/nvme0n1", ""); strings.Join(got, " ") != "-j -q noserial -H -A -d nvme /dev/nvme0n1" {
 		t.Errorf("NVMe: %v", got)
 	}
+	if collect("no-such-disk") {
+		t.Error("collected values of a disk that does not exist")
+	}
 }
 
 func TestSATReports(t *testing.T) {
