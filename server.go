@@ -22,11 +22,23 @@ type packed struct {
 
 func newPacked(kind string, raw []byte) *packed { return &packed{kind: kind, raw: raw} }
 
+// acceptsGzip: "gzip;q=0" lehnt es ausdrücklich ab.
+func acceptsGzip(r *http.Request) bool {
+	for part := range strings.SplitSeq(r.Header.Get("Accept-Encoding"), ",") {
+		name, quality, weighted := strings.Cut(strings.ReplaceAll(part, " ", ""), ";q=")
+		if strings.EqualFold(name, "gzip") {
+			q, err := strconv.ParseFloat(quality, 64)
+			return !weighted || err == nil && q > 0
+		}
+	}
+	return false
+}
+
 func (p *packed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h, body := w.Header(), p.raw
 	h.Set("Content-Type", p.kind)
 	h.Set("Vary", "Accept-Encoding")
-	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+	if acceptsGzip(r) {
 		p.once.Do(func() {
 			var out bytes.Buffer
 			z, _ := gzip.NewWriterLevel(&out, gzip.BestCompression)

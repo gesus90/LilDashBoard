@@ -145,7 +145,8 @@ func (a *auditLog) openActiveLocked() (err error) {
 func (a *auditLog) rotateLocked() error {
 	a.file.Close()
 	a.file = nil
-	for i := a.maxBackups - 1; i >= 0; i-- { // die älteste wird überschrieben
+	os.Remove(a.backupPath(a.maxBackups))
+	for i := a.maxBackups - 1; i >= 0; i-- {
 		src := a.path
 		if i > 0 {
 			src = a.backupPath(i)

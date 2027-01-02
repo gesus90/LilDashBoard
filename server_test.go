@@ -27,8 +27,11 @@ func TestCompression(t *testing.T) {
 		if plain.Code != 200 || plain.Header().Get("Content-Encoding") != "" || plain.Header().Get("Vary") != "Accept-Encoding" {
 			t.Fatalf("%s: %d %v", path, plain.Code, plain.Header())
 		}
+		if got := get(path, "gzip;q=0, identity"); got.Header().Get("Content-Encoding") != "" {
+			t.Errorf("%s: gzip was refused", path)
+		}
 		for range 2 { // beim zweiten Mal aus dem Speicher
-			zipped := get(path, "gzip, deflate, br")
+			zipped := get(path, "deflate, GZIP;q=0.8, br")
 			if zipped.Header().Get("Content-Encoding") != "gzip" || zipped.Body.Len() >= plain.Body.Len()/2 {
 				t.Errorf("%s: %d of %d bytes, %v", path, zipped.Body.Len(), plain.Body.Len(), zipped.Header())
 			}

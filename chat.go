@@ -150,15 +150,22 @@ func (s *chatServer) issue() error {
 	return nil
 }
 
-func (s *chatServer) clearCodeLocked() error {
+func (s *chatServer) clearCodeLocked() {
+	os.Remove(s.codeFile())
 	s.code = ""
-	return os.Remove(s.codeFile())
 }
 
 func (s *chatServer) login(code string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.code != "" && subtle.ConstantTimeCompare([]byte(s.code), []byte(code)) == 1 && s.clearCodeLocked() == nil
+	if s.code == "" || subtle.ConstantTimeCompare([]byte(s.code), []byte(code)) != 1 {
+		return false
+	}
+	if os.Remove(s.codeFile()) != nil {
+		return false // er stünde sonst verbraucht auf der Festplatte
+	}
+	s.code = ""
+	return true
 }
 
 // invite erzeugt den Code für ein weiteres Gerät. Ein früherer gilt dann nicht mehr.

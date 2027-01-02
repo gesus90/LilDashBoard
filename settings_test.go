@@ -137,8 +137,13 @@ func TestSettingsCorruptFileNotOverwritten(t *testing.T) {
 				t.Fatal("expected setSessionDays to refuse corrupt file")
 			}
 			after, err := os.ReadFile(path)
-			if err != nil || string(after) != tc.body {
+			if err != nil || string(after) != tc.body || !st.hasStorageError() {
 				t.Fatalf("corrupt file was modified! before=%q after=%q err=%v", tc.body, string(after), err)
+			}
+			// Nach einer Reparatur von Hand gilt die Datei wieder, auch ohne Neustart.
+			putFile(t, path, `{"theme":"dark"}`)
+			if _, err := st.applyPatch(uiSettings{Lang: &lang}); err != nil || st.hasStorageError() {
+				t.Fatal("repaired file still counts as broken: ", err)
 			}
 		})
 	}

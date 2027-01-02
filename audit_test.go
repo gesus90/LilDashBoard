@@ -53,6 +53,9 @@ func TestAuditRotationAndBoundedSize(t *testing.T) {
 	a.maxBytes = 400
 	a.maxBackups = 3
 	base := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	if err := os.Mkdir(a.backupPath(3), 0700); err != nil { // steht der Rotation nicht im Weg
+		t.Fatal(err)
+	}
 	for i := range 35 {
 		a.now = func() time.Time { return base.Add(time.Duration(i) * time.Second) }
 		a.record(auditEvent{

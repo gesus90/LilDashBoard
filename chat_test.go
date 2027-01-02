@@ -98,6 +98,13 @@ func TestChatLogin(t *testing.T) {
 		t.Fatal("login file must be private")
 	}
 	code := readString(file)
+	// Lässt sich die Datei nicht löschen, bleibt der Code gültig, er steht dort ja noch.
+	if err := os.Rename(file, file+".away"); err != nil || s.login(code) {
+		t.Fatal("accepted a code that is still on the disk ", err)
+	}
+	if err := os.Rename(file+".away", file); err != nil {
+		t.Fatal(err)
+	}
 	if len(code) < 26 || s.login("wrong") || !s.login(code) || s.login(code) || readString(file) != "" {
 		t.Fatal("invalid one-time code lifecycle")
 	}

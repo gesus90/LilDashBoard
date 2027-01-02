@@ -213,6 +213,7 @@ func (s *settingsStore) update(modify func(cur *parsedSettings) bool) error {
 		s.storageError = s.storageError || exists
 		return err
 	}
+	s.storageError = false
 	if modify(&cur) {
 		cur.raw["version"] = json.RawMessage(strconv.Itoa(settingsFileVersion))
 		data, err := json.MarshalIndent(cur.raw, "", "  ")
@@ -223,7 +224,7 @@ func (s *settingsStore) update(modify func(cur *parsedSettings) bool) error {
 			return err
 		}
 	}
-	s.state, s.storageError = cur, false
+	s.state = cur
 	return nil
 }
 
