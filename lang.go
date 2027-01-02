@@ -73,11 +73,6 @@ const (
 // der eigenen Schrift und füllen genau deren Zeilenhöhe.
 func hanGlyphs(table string) map[rune]*dotGlyph {
 	glyphs := map[rune]*dotGlyph{}
-	for _, line := range strings.Split(strings.TrimSpace(table), "\n") {
-		f := strings.Fields(line)
-		g := &dotGlyph{}
-		g.draw(f[1:], 0, -2)
-		glyphs[[]rune(f[0])[0]] = g
-	}
+	dotTable(table, func(name string, rows []string) { glyphs[[]rune(name)[0]] = newDotGlyph(rows, -2) })
 	return glyphs
 }

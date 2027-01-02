@@ -14,7 +14,7 @@ func TestUsageBrief(t *testing.T) {
 		t.Skip("Node.js not installed")
 	}
 	section := func(from, to string) string {
-		_, rest, ok := strings.Cut(scriptJS, from)
+		_, rest, ok := strings.Cut(scriptJS(), from)
 		text, _, found := strings.Cut(rest, to)
 		if !ok || !found {
 			t.Fatalf("%q missing in the page", from)
@@ -31,8 +31,8 @@ function say(code) { return code; }
 function has(v) { return typeof v === 'number'; }
 function dec2(v) { return v.toFixed(2); }
 const data = { history: { now: 1000 } };
-` + section("  // Name eines Zeitfensters", "  function usageTime()") + section("  // Anteil eines Fensters.", "  function setReset(") +
-		section("  // Kurzform im Dashboard", "  function drawBrief(") + `
+` + section("// Name eines Zeitfensters", "function usageTime()") + section("// Anteil eines Fensters.", "function setReset(") +
+		section("// Kurzform im Dashboard", "function drawBrief(") + `
 function w(label, used, reset, note) { return { label: label, used: used === undefined ? null : used, reset: reset || 2000, note: note || '' }; }
 for (const [what, p, name, text, share] of [
   ['week, whatever the short window says', { windows: [w('5h', 12), w('1w', 64)] }, 'Week', '64%', .64],

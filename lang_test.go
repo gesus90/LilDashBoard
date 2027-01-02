@@ -59,7 +59,7 @@ func TestLanguages(t *testing.T) {
 		}
 		// Die Laufzeit erscheint in doppelten Punktreihen aus GLYPHS.
 		for _, c := range regexp.MustCompile(`\{\w+\}`).ReplaceAllString(words["uptime.value"], "") {
-			if c < 0x2e80 && !strings.Contains(scriptJS, "'"+string(c)+"': '") {
+			if c < 0x2e80 && !strings.Contains(scriptJS(), "'"+string(c)+"': '") {
 				t.Errorf("%s: %q fehlt in GLYPHS", code, c)
 			}
 		}

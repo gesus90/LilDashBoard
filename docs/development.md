@@ -8,15 +8,18 @@ LilDashBoard is one Go program without a separate frontend build. Everything the
 
 | Path | Content |
 |---|---|
-| `main.go` | Measurements, services, AI usage, HTTP server, start options and the page itself |
+| `main.go` | Start options |
+| `collect.go`, `services.go`, `usage.go` | Measurements, your own services, AI usage |
+| `server.go` | Routes of the HTTP server |
+| `page.go`, `dotfont.go`, `web/` | The page with its HTML, CSS and JavaScript, logos and dot font |
 | `hardware.go`, `processes.go` | System and process views |
 | `drives.go`, `raid.go`, `filetypes.go` | Drives, Linux RAID and file types |
 | `settings.go`, `auth.go`, `devices.go`, `audit.go` | Shared settings, logins, signed-in devices, activity log |
 | `terminal.go`, `terminal_session.go`, `terminal_ui.go`, `terminal/` | Web terminal with xterm.js, sessions shared between browsers |
 | `chat.go`, `chat_hub.go`, `chat_session.go`, `chat_ui.go`, `chat/` | LilChat: logins, connected browsers, chats and interface |
 | `agent.go`, `opencode.go`, `codex.go`, `claude.go`, `agy.go`, `agy_acp.go` | LilChat agents |
-| `demo.go` | Static demo |
-| `lang.go`, `lang/`, `fonts/` | Translations and the dot font for Chinese and Japanese |
+| `demo.go`, `web/demo.js` | Static demo |
+| `lang.go`, `lang/`, `fonts/` | Translations, dot characters, icons and provider logos |
 | `contrib/smart/`, `contrib/spd/`, `internal/` | Optional root helpers and the code they share with the server |
 | `DONE.md` | Work log |
 

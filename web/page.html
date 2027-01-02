@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+/*HEAD*/<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LilDashBoard</title>
+<link rel="icon" id="favicon" href="/*ICON-LIGHT*/" data-light="/*ICON-LIGHT*/" data-dark="/*ICON-DARK*/">
+<style>/*CSS*/</style>
+<script>/*JS*/</script>
+</head>
+<body>
+<header>
+<img class="logo light" src="/*LOGO-LIGHT*/" alt="">
+<img class="logo dark" src="/*LOGO-DARK*/" alt="">
+<strong class="brand">LilDashBoard</strong>
+<span class="conn" id="conn"><span role="status"><i class="led wait"></i><span></span></span> <span id="age"></span></span>
+</header>
+<nav data-t-label="views">
+<a href="#dashboard" data-t-tip="dashboard"><i class="ic" aria-hidden="true">/*gauge*/</i><span data-t="dashboard"></span></a>
+<a href="#system" data-t-tip="system"><i class="ic" aria-hidden="true">/*cores*/</i><span data-t="system"></span></a>
+<a href="#processes" data-t-tip="processes"><i class="ic" aria-hidden="true">/*list*/</i><span data-t="processes"></span></a>
+<a href="#drives" data-t-tip="drives"><i class="ic" aria-hidden="true">/*drives*/</i><span data-t="drives"></span></a>
+<a href="#usage" data-t-tip="usage"><i class="ic" aria-hidden="true">/*usage*/</i><span data-t="usage"></span></a>
+<a href="#chat" data-t-tip="chat"><i class="ic" aria-hidden="true">/*bubble*/</i><span data-t="chat"></span></a>
+<!--TERMINAL-NAV--><a href="#settings" data-t-tip="settings"><i class="ic" aria-hidden="true">/*gear*/</i><span data-t="settings"></span></a>
+</nav>
+<main id="main">
+<div class="head"><h1></h1><span id="host"><span></span><span></span><span id="version">&nbsp;· v/*VERSION*/</span></span><div class="scale" role="img" data-t-label="scale"><span></span><i></i><span></span></div></div>
+<noscript>/*NOSCRIPT*/</noscript>
+<div class="row machine" id="system" hidden>
+<div class="col">
+<section class="card duo"><div class="gauge hero" id="sys-cpu"><canvas class="plot" aria-hidden="true"></canvas><h2><i class="ic" aria-hidden="true">/*chip*/</i><span data-t="cpu"></span></h2><p class="value">—</p><p class="sub"></p><p class="more"></p><p class="more last"></p></div><div class="spec" id="sys-spec"><p class="model own"></p><dl></dl></div></section>
+<section class="card" id="sys-cores"><div class="bar"><h2><i class="ic" aria-hidden="true">/*cores*/</i><span data-t="cores.title"></span></h2><p class="meta"></p></div><div class="groups"></div></section>
+<section class="card trend" id="sys-cputrend"><div class="bar"><h2><i class="ic" aria-hidden="true">/*chart*/</i><span data-t="trend.cpu"></span></h2><p class="meta"></p></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
+</div>
+<div class="col">
+<section class="card gauge hero" id="sys-ram"><canvas class="plot" aria-hidden="true"></canvas><h2><i class="ic" aria-hidden="true">/*ram*/</i><span data-t="ram"></span></h2><p class="value">—</p><p class="sub"></p><p class="more"></p><p class="more last"></p></section>
+<section class="card" id="sys-split"><div class="bar"><h2><i class="ic" aria-hidden="true">/*stack*/</i><span data-t="split"></span></h2><p class="meta"></p></div><div class="tube"><canvas class="plot" aria-hidden="true"></canvas></div><dl></dl><p class="swap"><span data-t="swap"></span><i class="pips"></i><span></span></p></section>
+<section class="card" id="sys-modules"><div class="bar"><h2><i class="ic" aria-hidden="true">/*ram*/</i><span data-t="modules"></span></h2></div><p class="kit"></p><p class="more"></p><p class="more"></p><div class="mods"></div><dl></dl></section>
+<section class="card trend" id="sys-ramtrend"><div class="bar"><h2><i class="ic" aria-hidden="true">/*chart*/</i><span data-t="trend.ram"></span></h2></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
+</div>
+</div>
+<div class="row tasks" id="processes" hidden>
+<section class="card sums" id="task-sums"><div class="sum"><h3 data-t="processes"></h3><p class="big"></p><p></p></div><div class="sum"><h3 data-t="task.threads"></h3><p class="big"></p><p></p></div><div class="sum"><h3 data-t="cpu"></h3><p class="big"></p><p></p></div><div class="sum"><h3 data-t="ram"></h3><p class="big"></p><p></p></div></section>
+<section class="card">
+<div class="tools"><div class="find"><i class="ic" aria-hidden="true">/*search*/</i><input id="task-find" type="search" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" data-t-label="search"><span id="task-hits" role="status"></span><button type="button" id="task-clear" data-t-label="search.clear" hidden>×</button></div>
+<button type="button" id="task-kernel" data-t-tip="task.kernel"><i class="led"></i><span></span></button><p class="hint"></p></div>
+<div id="task-table" role="table" data-t-label="processes"><div class="cols" role="row"></div><div class="pool" role="rowgroup"></div></div>
+<p id="task-note" hidden></p>
+</section>
+</div>
+<div class="row" id="drives" hidden>
+<p id="drive-note" class="card" role="status"><i aria-hidden="true"></i><span></span></p>
+<div id="drive-list"></div>
+<p id="drive-hint" data-t="drive.hint" hidden></p>
+<p id="types-hint" hidden><span data-t="types.hint"></span> <span data-t="types.option"></span></p>
+</div>
+<div class="row usage" id="usage" hidden></div>
+<!--CHAT--><!--TERMINAL--><div id="settings" hidden>
+<section class="card looks"><h2 data-t="look"></h2><p class="hint" data-t="look.hint"></p>
+<div role="group" data-t-label="look">
+<button type="button" data-choice="light"><canvas aria-hidden="true"></canvas><span><i class="ic" aria-hidden="true">/*sun*/</i><b data-t="light"></b></span></button>
+<button type="button" data-choice="dark"><canvas aria-hidden="true"></canvas><span><i class="ic" aria-hidden="true">/*moon*/</i><b data-t="dark"></b></span></button>
+<button type="button" data-choice="system"><canvas aria-hidden="true"></canvas><span><i class="ic" aria-hidden="true">/*screen*/</i><b data-t="auto"></b></span></button>
+</div></section>
+<section class="card langs"><h2 data-t="lang"></h2><p class="hint" data-t="lang.hint"></p>
+<div class="pair" role="group" data-t-label="lang"><button type="button" data-lang="system" data-t="auto"></button></div></section>
+<p id="settings-note" class="settings-note" role="status"></p>
+<section id="devices" class="card audit" hidden>
+<div class="log-head"><h2 data-t="devices.title"></h2><span id="device-count"></span><div class="log-tools"><button type="button" id="device-add" data-t="devices.add" hidden></button></div></div>
+<p class="log-hint" data-t="devices.hint"></p>
+<p class="log-note" role="status"></p>
+<div id="device-code" role="status" hidden><b></b><span></span></div>
+<div id="device-list" class="log-list" hidden></div>
+</section>
+<section id="activity-log" class="card audit">
+<div class="log-head"><h2 data-t="log.title"></h2><div class="log-tools"><div id="log-filters" role="group" data-t-label="log.title" hidden></div><button type="button" id="log-refresh" data-t="log.refresh" hidden></button></div></div>
+<p class="log-hint" data-t="log.hint"></p>
+<p class="log-note" role="status"></p>
+<div id="log-list" class="log-list" hidden></div>
+</section>
+<footer><span>LilDashBoard</span><a href="OFL.txt" data-t="font"></a><span>v/*VERSION*/</span></footer>
+</div>
+<div id="dashboard">
+<a class="card" id="drive-alerts" href="#drives" hidden><i class="ic" aria-hidden="true">/*warning*/</i><div><b data-t="drives"></b><span></span></div><i class="ic" aria-hidden="true">→</i></a>
+<div class="row gauges">
+<section class="card gauge" id="cpu"><canvas class="plot" aria-hidden="true"></canvas><h2><i class="ic" aria-hidden="true">/*chip*/</i><span data-t="cpu"></span></h2><p class="value">—</p><p class="sub"></p><p class="more"></p></section>
+<section class="card gauge" id="ram"><canvas class="plot" aria-hidden="true"></canvas><h2><i class="ic" aria-hidden="true">/*ram*/</i><span data-t="ram"></span></h2><p class="value">—</p><p class="sub"></p><p class="more"></p></section>
+<section class="card gauge" id="disk"><canvas class="plot" aria-hidden="true"></canvas><h2><i class="ic" aria-hidden="true">/*disk*/</i><span data-t="disk"></span></h2><p class="value">—</p><p class="sub"></p><p class="more"></p></section>
+<section class="card gauge" id="temp"><canvas class="plot" aria-hidden="true"></canvas><h2><i class="ic" aria-hidden="true">/*temp*/</i><span data-t="temp"></span></h2><p class="value">—</p><p class="sub"></p><p class="more"></p></section>
+</div>
+<div class="row charts">
+<section class="card" id="history"><div class="bar"><h2><i class="ic" aria-hidden="true">/*chart*/</i><span data-t="cpuram"></span></h2><p class="meta" data-t="layers"></p></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
+<section class="card rate" id="network"><div class="bar"><h2><i class="ic" aria-hidden="true">/*net*/</i><span></span></h2><p class="meta"></p></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
+<section class="card rate" id="diskio"><div class="bar"><h2><i class="ic" aria-hidden="true">/*diskio*/</i><span></span></h2><p class="meta"></p></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
+</div>
+<div class="row bottom" id="bottom">
+<section class="card" id="storage"><h2><i class="ic" aria-hidden="true">/*storage*/</i><span data-t="storage"></span></h2><div class="fslist"></div></section>
+<section class="card" id="server"><h2><i class="ic" aria-hidden="true">/*server*/</i><span data-t="server"></span></h2>
+<dl><div><dt data-t="uptime"></dt><dd id="uptime">—</dd></div><div><dt data-t="load"></dt><dd id="load">—</dd></div><div><dt data-t="processes"></dt><dd id="procs">—</dd></div><div><dt data-t="containers"></dt><dd id="containers">—</dd></div></dl></section>
+<div class="services" id="services"></div>
+</div>
+<a class="card brief" id="brief" href="#usage" hidden><div class="bar"><h2><i class="ic" aria-hidden="true">/*usage*/</i><span data-t="usage"></span></h2><p class="meta"><span><span data-t="details"></span> <i class="ic" aria-hidden="true">→</i></span></p></div><div class="cells"></div></a>
+</div>
+</main>
+<div id="cursor" hidden></div>
+<div id="tip" hidden></div>
+</body>
+</html>
