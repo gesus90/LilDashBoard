@@ -22,6 +22,7 @@ class Element {
   querySelector(name) { return (this.found = this.found || {})[name] = this.found[name] || new Element(name); }
   querySelectorAll() { return []; }
   getContext() { return { beginPath() {}, arc() {}, fill() {} }; }
+  cloneNode() { return new Element(this.tag); }
 }
 for (const name of ['setAttribute', 'addEventListener', 'focus', 'select', 'showModal', 'close', 'scrollIntoView']) Element.prototype[name] = function () {};
 
@@ -198,6 +199,54 @@ const chat = (0, eval)('(function () {\n' + require('node:fs').readFileSync(proc
   $('chat-q').value = 'free';
   $('chat-q').oninput();
   assert.equal($('chat-models').scrollTop, 0, 'matches must not stay out of sight');
+
+  // Lesbare Modellnamen, FREE-Schildchen, Alle/Free-Filter und Suche nach Name und ID.
+  receive('ready', { folder: '~', providers: [
+    { id: 'openrouter', models: [
+      { id: 'google/gemma-4-31b-it:free', name: 'Gemma 4 31B', maker: 'Google', free: true, variants: [] },
+      { id: 'google/gemma-4-31b-it', name: 'Gemma 4 31B', maker: 'Google', variants: [] }
+    ] },
+    { id: 'agy', models: [
+      { id: 'gemini-4-neon', name: 'Neon 4', variants: ['low', 'high'] }
+    ] }
+  ] });
+  assert.equal($('chat-model').textContent, 'Gemma 4 31Bchat.free', 'readable name and FREE tag on model button');
+  assert.equal($('chat-model').title, 'OpenRouter · google/gemma-4-31b-it:free', 'real ID remains in title');
+  $('chat-q').value = '';
+  $('chat-free').onclick();
+  assert.equal($('chat-models').children.length, 1, 'Free filter hides providers without free models');
+  assert.equal($('chat-models').children[0].children.length, 2, 'group header + 1 free model');
+  assert.equal($('chat-models').children[0].children[1].title, 'google/gemma-4-31b-it:free', 'real ID in row title');
+  $('chat-all').onclick();
+  assert.equal($('chat-models').children.length, 2, 'All filter restores every provider');
+  $('chat-q').value = 'gemini-4-neon';
+  $('chat-q').oninput();
+  assert.equal($('chat-models').children.length, 1, 'search finds model by raw ID');
+  $('chat-q').value = 'Neon 4';
+  $('chat-q').oninput();
+  assert.equal($('chat-models').children.length, 1, 'search finds model by readable name');
+  // Modell wählen und echte ID beim Senden behalten.
+  sent();
+  $('chat-models').children[0].children[1].onclick();
+  assert.equal($('chat-model').textContent, 'Neon 4');
+  assert.equal($('chat-model').title, 'Gemini · agy · gemini-4-neon');
+  assert.deepEqual(sent(), [{ action: 'close' }], 'switching agent closes previous session');
+  $('chat-text').value = 'ping';
+  $('chat-send').onclick();
+  assert.equal(sent()[0].model, 'gemini-4-neon', 'real model ID is sent to server');
+  receive('started', { id: 'ses_agy', text: 'ping', own: true });
+  // Verlauf zeigt lesbare Namen und findet sowohl Name als auch rohe ID.
+  receive('sessions', [{ id: 'ses_or', title: 'Chat OR', metadata: {}, time: { updated: 2, archived: 0 }, model: { id: 'google/gemma-4-31b-it:free', providerID: 'openrouter' } }]);
+  $('chat-manage').onclick();
+  assert.equal($('chat-list').children.length, 1);
+  assert.ok($('chat-list').children[0].textContent.includes('Gemma 4 31B · Google'), 'history displays readable name and maker');
+  assert.ok($('chat-list').children[0].textContent.includes('chat.free'), 'history displays FREE badge');
+  $('chat-filter').value = 'gemma-4-31b-it:free';
+  $('chat-filter').oninput();
+  assert.equal($('chat-list').children.length, 1, 'history filter matches raw ID');
+  $('chat-filter').value = 'Gemma 4 31B';
+  $('chat-filter').oninput();
+  assert.equal($('chat-list').children.length, 1, 'history filter matches readable name');
 
   // Von einem anderen Gerät abgemeldet: Nichts vom Chat bleibt auf der Seite.
   ws.onclose({ code: 4007 });

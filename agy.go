@@ -156,7 +156,7 @@ func agyModels(out string) (models []chatModel) {
 		i := slices.IndexFunc(models, func(m chatModel) bool { return m.ID == id })
 		if i < 0 {
 			i = len(models)
-			models = append(models, chatModel{ID: id, Name: name, Variants: []string{}})
+			models = append(models, chatModel{ID: id, Name: name, Free: isFreeModel("agy", id, nil), Variants: []string{}})
 		}
 		m := &models[i]
 		if variant != "" && !slices.Contains(m.Variants, variant) {

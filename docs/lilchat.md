@@ -44,6 +44,8 @@ OpenCode is only found through `PATH`. For the other agents LilDashBoard also lo
 
 Choose a model and effort level below the message box. Both lists come from the agents. If a provider is missing, the model list says why.
 
+Model names are formatted dynamically into readable titles with the maker and qualifiers underneath where applicable. Verified free models carry a **FREE** tag and can be filtered with the **All / Free** toggle in the picker. Detection uses price metadata first and falls back to `:free` or `-free` suffixes; when unclear (for example flat-rate subscriptions or unpriced OpenRouter routers), models are not marked free. The raw model ID stays unchanged for requests and saved sessions, remains searchable alongside the readable name and maker, and is shown in tooltips.
+
 Every tool call waits for your approval. **YOLO** answers these requests automatically for one message. It is off by default, asks for confirmation and never turns off the approvals in the agent itself.
 
 When a provider reports a limit, an outage or a retired model, LilChat says so and shows the time of the next attempt.

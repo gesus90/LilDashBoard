@@ -352,7 +352,7 @@ func TestOpenCodeForkModel(t *testing.T) {
 	if err := c.command(c.views[0], chatCommand{Action: "fork", ID: "ses_1"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := frames(); !strings.Contains(got, `{"data":{"id":"ses_2","model":{"id":"new","providerID":"openrouter","variant":"high"}},"type":"sessionModel"}`) {
+	if got := frames(); !strings.Contains(got, `{"data":{"id":"ses_2","model":{"id":"new","providerID":"openrouter","variant":"high"},"modelInfo":{"name":"New"}},"type":"sessionModel"}`) {
 		t.Fatal(got)
 	}
 }
@@ -383,6 +383,7 @@ func TestOpenCodeFreeModels(t *testing.T) {
 		}
 		free, paid := `{"cost":{"input":0,"output":0}}`, `{"cost":{"input":1,"output":2}}`
 		fmt.Fprintf(w, `{"providers":[{"id":"openrouter","models":{"a/paid":%[2]s,"google/lyria":%[1]s,"openrouter/auto":%[1]s,"openrouter/free":%[1]s,"z/model:free":%[1]s}},
+			{"id":"zai-coding-plan","models":{"glm-5.3":%[1]s}},
 			{"id":"opencode","models":{"a-paid":%[2]s,"big-pickle":%[1]s}}]}`, free, paid)
 	})
 	if err := c.init(); err != nil {
@@ -397,13 +398,19 @@ func TestOpenCodeFreeModels(t *testing.T) {
 	if err := json.Unmarshal([]byte(line), &ready); err != nil {
 		t.Fatal(err)
 	}
-	var got []string
+	var got, freeIDs []string
 	for _, p := range ready.Data.Providers {
 		for _, m := range p.Models {
 			got = append(got, m.ID)
+			if m.Free {
+				freeIDs = append(freeIDs, m.ID)
+			}
 		}
 	}
-	if want := "big-pickle a-paid openrouter/free z/model:free a/paid google/lyria openrouter/auto"; strings.Join(got, " ") != want {
+	if want := "big-pickle a-paid glm-5.3 openrouter/free z/model:free a/paid google/lyria openrouter/auto"; strings.Join(got, " ") != want {
 		t.Fatal(got)
+	}
+	if wantFree := "big-pickle openrouter/free z/model:free"; strings.Join(freeIDs, " ") != wantFree {
+		t.Fatalf("unexpected free models: %v", freeIDs)
 	}
 }

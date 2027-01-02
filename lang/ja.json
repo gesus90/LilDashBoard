@@ -40,6 +40,8 @@
   "chat.send": "送信 ↑",
   "chat.stop": "停止",
   "chat.model": "モデルを検索",
+  "chat.all": "全て",
+  "chat.free": "フリー",
   "chat.close": "閉じる",
   "chat.archive": "アーカイブ",
   "chat.folder": "作業フォルダー",

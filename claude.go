@@ -242,7 +242,7 @@ func (c *claudeAgent) models() bool {
 		if v.Disabled || id == "" || slices.ContainsFunc(c.provider.Models, func(m chatModel) bool { return m.ID == id }) {
 			continue
 		}
-		c.provider.Models = append(c.provider.Models, chatModel{input: inputTypes{Image: true, PDF: true}, ID: id, Name: v.DisplayName, Variants: append([]string{}, v.SupportedEffortLevels...)})
+		c.provider.Models = append(c.provider.Models, chatModel{input: inputTypes{Image: true, PDF: true}, ID: id, Name: v.DisplayName, Free: isFreeModel("claude", id, nil), Variants: append([]string{}, v.SupportedEffortLevels...)})
 	}
 	return len(c.provider.Models) > 0
 }

@@ -350,7 +350,7 @@ func TestChatAgents(t *testing.T) {
 	a := newAgentTest(t)
 	a.login()
 	ready := a.read("ready")
-	for _, want := range []string{`{"id":"opencode","reason":"nocli"`, `"id":"gpt-test"`, `{"id":"claude-test","name":"Default","variants":["low"]}`} {
+	for _, want := range []string{`{"id":"opencode","reason":"nocli"`, `"id":"gpt-test"`, `{"id":"claude-test","name":"Test","variants":["low"]}`} {
 		if !strings.Contains(ready, want) {
 			t.Errorf("missing %s in %s", want, ready)
 		}

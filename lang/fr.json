@@ -40,6 +40,8 @@
   "chat.send": "Envoyer ↑",
   "chat.stop": "Arrêter",
   "chat.model": "Rechercher un modèle",
+  "chat.all": "Tous",
+  "chat.free": "Gratuit",
   "chat.close": "Fermer",
   "chat.archive": "Archives",
   "chat.folder": "Dossier de travail",

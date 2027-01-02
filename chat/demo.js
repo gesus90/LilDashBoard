@@ -91,14 +91,40 @@
       }
       listing();
     }
-    var samples = Object.keys(names).map(function (id, index) {
-      return { id: id, models: ['mini', 'flash', 'pro'].map(function (size) {
-        return { id: 'demo-' + size + '-' + (index + 1), name: 'Demo', variants: ['low', 'medium', 'high'] };
-      }) };
-    });
+    var samples = [
+      { id: 'opencode', models: [
+        { id: 'demo-zen-spark-free', name: 'Spark', free: true, variants: ['low', 'medium', 'high'] },
+        { id: 'demo-zen-breeze-free', name: 'Breeze', free: true, variants: [] },
+        { id: 'demo-zen-atlas-2', name: 'Atlas 2', variants: ['low', 'high'] }
+      ] },
+      { id: 'zai-coding-plan', models: [
+        { id: 'demo-glm-2-flash', name: 'GLM 2 Flash', variants: ['low', 'high'] },
+        { id: 'demo-glm-2-pro', name: 'GLM 2 Pro', variants: ['low', 'medium', 'high'] }
+      ] },
+      { id: 'openrouter', models: [
+        { id: 'acme/prism-4-24b-it:free', name: 'Prism 4 24B', maker: 'Acme', free: true, variants: ['low', 'medium', 'high'] },
+        { id: 'lumen/kestrel-3-8b-reasoning:free', name: 'Kestrel 3 8B', maker: 'Lumen', detail: 'Reasoning', free: true, variants: ['low', 'high'] },
+        { id: 'acme/prism-4-24b-it', name: 'Prism 4 24B', maker: 'Acme', variants: ['low', 'medium', 'high'] },
+        { id: 'acme/prism-4-24b-it:tee', name: 'Prism 4 24B', maker: 'Acme', detail: 'TEE', variants: ['low', 'medium', 'high'] },
+        { id: 'nord/fjord-2-70b', name: 'Fjord 2 70B', maker: 'Nord', variants: ['low', 'medium', 'high'] }
+      ] },
+      { id: 'codex', models: [
+        { id: 'demo-codex-2-mini', name: 'Codex 2 Mini', variants: ['low', 'medium', 'high'] },
+        { id: 'demo-codex-2-pro', name: 'Codex 2 Pro', variants: ['low', 'medium', 'high'] }
+      ] },
+      { id: 'claude', models: [
+        { id: 'demo-claude-swift-2-1', name: 'Swift 2.1', variants: ['low', 'medium', 'high'] },
+        { id: 'demo-claude-quill-2-5', name: 'Quill 2.5', variants: ['low', 'medium', 'high'] }
+      ] },
+      { id: 'agy', models: [
+        { id: 'demo-gemini-4-cobalt', name: 'Cobalt 4', variants: ['low', 'medium', 'high'] },
+        { id: 'demo-gemini-quartz', name: 'Quartz', variants: ['low', 'medium', 'high'] },
+        { id: 'demo-gemini-4-amber', name: 'Amber 4', variants: ['low', 'medium', 'high'] }
+      ] }
+    ];
     setSessionInfo(demo.session(5));
     receive('ready', { providers: samples, folder: '~/Repo/LilDashBoard' });
-    var first = sample(label('example'), { id: 'demo-mini-1', providerID: 'opencode' }, 0);
+    var first = sample(label('example'), { id: 'demo-zen-spark-free', providerID: 'opencode' }, 0);
     first.history = [entry('user', label('example'), [sampleFile]), entry('assistant', label('check'), [sampleImage])];
     first.history[1].parts.push({ type: 'tool', id: 'demo', tool: 'bash', state: {
       input: { command: 'hostname' }, status: 'completed', output: data && data.host || 'demo' } });
@@ -106,7 +132,7 @@
     var waiting = { codex: ['bash', 'ps aux --sort=-%cpu'], claude: ['Read', '/etc/os-release'], agy: ['execute', 'uptime'] };
     ['drives', 'usage', 'processes', 'system', 'uptime'].forEach(function (key, i) {
       var p = samples[(i + 1) % samples.length];
-      var s = sample(t(key), { id: p.models[1].id, providerID: p.id }, (i + 1) * 27000000);
+      var s = sample(t(key), { id: p.models[0].id, providerID: p.id }, (i + 1) * 27000000);
       s.history.push(entry('user', t(key)), entry('assistant', label('demo')));
       s.ask = waiting[p.id];
     });

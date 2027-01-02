@@ -99,10 +99,12 @@ type chatProvider struct {
 type chatModel struct {
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`
+	Maker    string   `json:"maker,omitempty"`
+	Detail   string   `json:"detail,omitempty"`
+	Free     bool     `json:"free,omitempty"`
 	Variants []string `json:"variants"`
 	input    inputTypes
 	tools    *bool
-	Free     bool `json:"-"`
 }
 
 type chatSummary struct {
@@ -404,7 +406,7 @@ func (c *chatSession) init() error {
 					Toolcall   *bool
 				}
 				Variants map[string]json.RawMessage
-				Cost     struct{ Input, Output *float64 }
+				Cost     modelCost
 			}
 		}
 	}
@@ -427,12 +429,9 @@ func (c *chatSession) init() error {
 					if m.Status == "deprecated" {
 						continue
 					}
+					cost := m.Cost
 					model := chatModel{ID: key, Name: m.Name, Variants: []string{},
-						Free: m.Cost.Input != nil && m.Cost.Output != nil && *m.Cost.Input == 0 && *m.Cost.Output == 0}
-					// OpenCode meldet auch fehlende Preise und Preise je Anfrage als 0.
-					if id == "openrouter" && !strings.HasSuffix(key, ":free") && key != "openrouter/free" {
-						model.Free = false
-					}
+						Free: isFreeModel(id, key, &cost)}
 					if m.Capabilities.Attachment {
 						model.input = openCodeInput(m.API.NPM, m.Capabilities.Input)
 					}
@@ -459,6 +458,9 @@ func (c *chatSession) init() error {
 		c.providers = append(c.providers, p)
 	}
 	c.providers = append(c.providers, ready...)
+	for i := range c.providers {
+		formatProviderModels(c.providers[i].ID, c.providers[i].Models)
+	}
 	return c.reload()
 }
 
@@ -525,13 +527,14 @@ func (c *chatSession) publish() {
 
 type chatListed struct {
 	chatSummary
-	State string `json:"state,omitempty"`
+	State     string         `json:"state,omitempty"`
+	ModelInfo *chatModelInfo `json:"modelInfo,omitempty"`
 }
 
 func (c *chatSession) list() []chatListed {
 	list := []chatListed{}
 	for _, s := range slices.Concat(c.listed, c.store.all()) {
-		list = append(list, chatListed{s, c.state(s.ID)})
+		list = append(list, chatListed{s, c.state(s.ID), c.modelInfoFor(s.Model)})
 	}
 	return list
 }
@@ -634,7 +637,11 @@ func (c *chatSession) show(id string, list []chatMessage, to []*chatView) {
 	// Eine Verzweigung kennt ihr Modell in OpenCode erst nach der nächsten Nachricht.
 	if s != nil && s.Model.Provider == "" && model.Provider != "" {
 		s.Model = model
-		c.send(c.views, "sessionModel", "", chatFields{"id": s.ID, "model": model})
+		payload := chatFields{"id": s.ID, "model": model}
+		if info := c.modelInfoFor(model); info != nil {
+			payload["modelInfo"] = info
+		}
+		c.send(c.views, "sessionModel", "", payload)
 	}
 	// OpenCode fasst lange Verläufe mit eigenen Nachrichten ohne sichtbaren Text zusammen.
 	list = slices.DeleteFunc(list, func(m chatMessage) bool { return m.Info.Role == "user" && len(m.Parts) == 0 && len(m.Files) == 0 })
@@ -1165,7 +1172,11 @@ func (c *chatSession) event(e chatEvent) error {
 		// In der Liste erst nach Bestätigung durch OpenCode umschalten.
 		if s := c.sessions[id]; s != nil && p.Info.ID == id && s.Model != p.Info.Model {
 			s.Model = p.Info.Model
-			c.send(c.views, "sessionModel", "", chatFields{"id": s.ID, "model": s.Model})
+			payload := chatFields{"id": s.ID, "model": s.Model}
+			if info := c.modelInfoFor(s.Model); info != nil {
+				payload["modelInfo"] = info
+			}
+			c.send(c.views, "sessionModel", "", payload)
 		}
 	case "message.part.delta":
 		if p.Field == "text" {

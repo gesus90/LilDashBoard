@@ -191,7 +191,7 @@ func (c *codexAgent) init(o chatOptions) string {
 			if m.Hidden {
 				continue
 			}
-			model := chatModel{ID: m.ID, Name: m.DisplayName, Variants: []string{}}
+			model := chatModel{ID: m.ID, Name: m.DisplayName, Free: isFreeModel("codex", m.ID, nil), Variants: []string{}}
 			model.input = inputTypes{Image: slices.Contains(m.InputModalities, "image"), Audio: slices.Contains(m.InputModalities, "audio")}
 			for _, e := range m.SupportedReasoningEfforts {
 				model.Variants = append(model.Variants, e.ReasoningEffort)

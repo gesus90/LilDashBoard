@@ -2,7 +2,7 @@
     var panel = $('chat-panel'), feed = $('chat-feed'), messages = $('chat-messages'), asks = $('chat-asks');
     var input = $('chat-text'), manager = $('chat-manager'), picker = $('chat-picker'), info = $('chat-right');
     var headers = panel.querySelectorAll('.chat-provider');
-    var providers = [], provider, model, level = '', yolo = false, sessions = [], current = '', archive = false;
+    var providers = [], provider, model, level = '', yolo = false, sessions = [], current = '', archive = false, freeOnly = false;
     // busy gilt für den gerade gezeigten Chat. In anderen kann gleichzeitig gearbeitet werden.
     var parts = new Map(), busy = false, sending = false, linked = true, retry = null, locale, usageStamp, host;
     var sessionState = { days: 5, expiresAt: 0, hasTerminal: false, canEditDuration: true };
@@ -14,26 +14,56 @@
     }
     // Das Programm hinter einem Anbieter. Eine Session bleibt immer bei ihrem.
     function agent(id) { return id === 'codex' ? 'Codex' : id === 'claude' ? 'Claude Code' : id === 'agy' ? 'agy' : 'OpenCode'; }
+    var logos = {};
     function logo(id) {
       if (!Object.hasOwn(names, id)) return icon('/*bubble*/', 'ic chat-unknown');
-      var i = el('span');
-      // Nur die eingebetteten, statischen SVGs einsetzen.
-      i.innerHTML = PROVIDERS[id === 'zai-coding-plan' ? 'zai' : id][1];
-      if (id === 'openrouter') i.firstChild.classList.add('chat-router');
-      return i.firstChild;
+      if (!logos[id]) {
+        var i = el('span');
+        // Nur die eingebetteten, statischen SVGs einsetzen.
+        i.innerHTML = PROVIDERS[id === 'zai-coding-plan' ? 'zai' : id][1];
+        if (id === 'openrouter') i.firstChild.classList.add('chat-router');
+        logos[id] = i.firstChild;
+      }
+      return logos[id].cloneNode(true);
     }
     function byID(id) { return sessions.find(function (s) { return s.id === id; }); }
     function selected() { return byID(current); }
+    function modelSub(m) { return [m && m.maker, m && m.detail].filter(Boolean).join(' · '); }
+    function modelLabel(m, fallbackID) { return (m && m.name) || fallbackID || ''; }
+    function needsMaker(p, m) {
+      return !!(p && m && m.maker && p.models.some(function (o) {
+        return o !== m && o.name === m.name && (o.detail || '') === (m.detail || '') && !!o.free === !!m.free;
+      }));
+    }
+    function modelCompact(p, m, fallbackID) {
+      if (!m) return fallbackID || '';
+      return [m.name || fallbackID, m.detail, needsMaker(p, m) ? m.maker : ''].filter(Boolean).join(' · ');
+    }
+    function freeBadge() { return el('span', 'chat-free', label('free')); }
+    function sessionModelView(s) {
+      var saved = s && s.model;
+      if (!saved || !saved.id) return null;
+      var p = providers.find(function (x) { return x.id === saved.providerID; });
+      var live = p && p.models.find(function (m) { return m.id === saved.id; });
+      return live || s.modelInfo || { id: saved.id, name: saved.id };
+    }
     function providerHeader(session) {
       // Auch nicht mehr angebotene Modelle in alten Sessions benennen.
       var saved = session && session.model;
       var id = provider ? provider.id : saved && saved.providerID;
-      var name = providerName(id), choice = model ? model.id : (saved && saved.id) || label('model');
-      var title = name + ' · ' + choice;
+      var info = model || sessionModelView(session);
+      var name = providerName(id), rawID = model ? model.id : saved && saved.id;
+      var choice = info ? [modelLabel(info, rawID), modelSub(info)].filter(Boolean).join(' · ') : label('model');
+      var free = !!(info && info.free);
+      var title = name + ' · ' + (rawID || label('model'));
+      var key = title + '|' + choice + '|' + free + '|' + lang;
       headers.forEach(function (head) {
-        if (head.title === title) return;
-        var line = el('span');
-        line.append(el('b', '', name), el('small', '', choice));
+        if (head.dataset.key === key) return;
+        head.dataset.key = key;
+        var line = el('span'), sub = el('small');
+        sub.append(el('span', '', choice));
+        if (free) sub.append(freeBadge());
+        line.append(el('b', '', name), sub);
         head.replaceChildren(logo(id), line);
         head.title = title;
       });
@@ -55,7 +85,8 @@
       $('chat-yolo').disabled = busy || sending || readOnly;
       $('chat-model').replaceChildren();
       if (model) $('chat-model').append(logo(provider.id));
-      $('chat-model').append(el('span', '', model ? model.id : label('model')));
+      $('chat-model').append(el('span', 'chat-model-name', model ? modelCompact(provider, model, model.id) : label('model')));
+      if (model && model.free) $('chat-model').append(freeBadge());
       $('chat-model').title = model ? names[provider.id] + ' · ' + model.id : label('model');
       $('chat-level').hidden = !model || !model.variants.length;
       setText($('chat-level'), level || label('default'));
@@ -104,16 +135,21 @@
     }
     function models() {
       var q = $('chat-q').value.trim().toLowerCase(), rail = $('chat-rail'), list = $('chat-models');
+      $('chat-all').setAttribute('aria-pressed', String(!freeOnly));
+      $('chat-free').setAttribute('aria-pressed', String(freeOnly));
       rail.replaceChildren();
       list.replaceChildren();
       providers.forEach(function (p) {
         var matches = p.models.filter(function (m) {
-          return [names[p.id], agent(p.id), m.name, m.id].join(' ').toLowerCase().includes(q);
+          if (freeOnly && !m.free) return false;
+          if (!q) return true;
+          return [names[p.id], agent(p.id), m.name, m.maker, m.detail, m.id, m.free ? 'free ' + label('free') : ''].join(' ').toLowerCase().includes(q);
         });
         var group = el('div'), head = el('div', 'chat-group');
         var link = button('', function () {
           if (!matches.length && !p.reason) {
-            $('chat-q').value = '';
+            if (q && p.models.some(function (m) { return !freeOnly || m.free; })) $('chat-q').value = '';
+            else { $('chat-q').value = ''; freeOnly = false; }
             models();
             rail.children[providers.indexOf(p)].click();
             return;
@@ -124,12 +160,12 @@
         link.setAttribute('aria-label', names[p.id]);
         link.append(logo(p.id), el('span', '', names[p.id]), el('small', '', matches.length));
         rail.append(link);
-        if (!matches.length && !p.reason) return;
+        if (!matches.length && (!p.reason || freeOnly)) return;
         head.append(logo(p.id), el('span', '', names[p.id]), el('small', '', agent(p.id)));
         group.append(head);
         if (p.reason) group.append(el('p', '', offline(p)));
         matches.forEach(function (m) {
-          var b = button(m.id, function () {
+          var b = button('', function () {
             if (m !== model) level = initialLevel(p, m);
             var session = selected();
             if (session && agent(p.id) !== agent((session.model || {}).providerID)) leaveChat(true);
@@ -137,8 +173,13 @@
             model = m;
             controls();
             picker.close();
-          }, model === m ? 'chat-on' : '');
-          b.title = m.name;
+          }, 'chat-model-row' + (model === m ? ' chat-on' : ''));
+          var text = el('span', 'chat-model-text'), sub = modelSub(m);
+          text.append(el('b', '', modelLabel(m, m.id)));
+          if (sub) text.append(el('small', '', sub));
+          b.append(logo(p.id), text);
+          if (m.free) b.append(freeBadge());
+          b.title = m.id;
           group.append(b);
         });
         list.append(group);
@@ -148,6 +189,7 @@
     }
     function showModels(group) {
       $('chat-q').value = group ? names[group.id] : '';
+      freeOnly = false;
       models();
       picker.showModal();
       var active = $('chat-models').querySelector('.chat-on');
@@ -155,6 +197,8 @@
       $('chat-q').select();
     }
     $('chat-model').onclick = $('chat-level').onclick = function () { showModels(); };
+    $('chat-all').onclick = function () { freeOnly = false; models(); $('chat-models').scrollTop = 0; };
+    $('chat-free').onclick = function () { freeOnly = true; models(); $('chat-models').scrollTop = 0; };
     $('chat-refresh').hidden = !!demo;
     $('chat-refresh').onclick = function () {
       picker.close();
@@ -176,12 +220,14 @@
         manager.close();
         send({ action: 'open', id: s.id });
       }, 'chat-session' + (s.id === current ? ' current' : '') + (s.state ? ' ' + s.state : ''));
-      var line = el('span'), saved = s.model || {};
+      var line = el('span'), saved = s.model || {}, info = sessionModelView(s);
       b.disabled = sending;
       var name = providerName(saved.providerID);
+      var modelText = info ? [modelLabel(info, saved.id), modelSub(info)].filter(Boolean).join(' · ') : saved.id;
       b.title = [s.title, name, saved.id].filter(Boolean).join(' · ');
-      var sub = el('small', '', [stateText(s), name, detail ? saved.id : host].filter(Boolean).join(' · '));
-      if (detail) sub.append(el('span', '', dateTime(s.time.updated)));
+      var sub = el('small', '', [stateText(s), name, detail ? modelText : host].filter(Boolean).join(' · '));
+      if (detail && info && info.free) sub.append(' ', freeBadge());
+      if (detail) sub.append(el('span', 'chat-date', dateTime(s.time.updated)));
       line.append(el('b', '', s.title), sub);
       b.append(logo(saved.providerID), line);
       return b;
@@ -226,8 +272,9 @@
       $('chat-active').setAttribute('aria-pressed', String(!archive));
       $('chat-archive').setAttribute('aria-pressed', String(archive));
       sessions.forEach(function (s) {
-        var saved = s.model || {};
-        if (!!s.time.archived !== archive || ![s.title, providerName(saved.providerID), saved.id].join(' ').toLowerCase().includes(query)) return;
+        var saved = s.model || {}, info = sessionModelView(s);
+        var hay = [s.title, providerName(saved.providerID), info && info.name, info && info.maker, info && info.detail, info && info.free ? 'free ' + label('free') : '', saved.id].join(' ').toLowerCase();
+        if (!!s.time.archived !== archive || !hay.includes(query)) return;
         var row = el('div'), actions = el('div', 'chat-actions');
         var check = el('input'), menu = button('···', function () {
           actions.hidden = !actions.hidden;
@@ -495,7 +542,10 @@
           var changed = byID(d.id);
           if (changed) {
             changed.model = d.model;
+            changed.modelInfo = d.modelInfo;
             recent();
+            if (manager.open) manage();
+            if (current === d.id) controls();
           }
           break;
         case 'started':

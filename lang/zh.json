@@ -40,6 +40,8 @@
   "chat.send": "发送 ↑",
   "chat.stop": "停止",
   "chat.model": "搜索模型",
+  "chat.all": "全部",
+  "chat.free": "免费",
   "chat.close": "关闭",
   "chat.archive": "归档",
   "chat.folder": "工作目录",

@@ -16,7 +16,7 @@ LilDashBoard is one Go program without a separate frontend build. Everything the
 | `drives.go`, `raid.go`, `filetypes.go` | Drives, Linux RAID and file types |
 | `settings.go`, `auth.go`, `devices.go`, `audit.go` | Shared settings, logins, signed-in devices, activity log |
 | `terminal.go`, `terminal_session.go`, `terminal_ui.go`, `terminal/` | Web terminal with xterm.js, sessions shared between browsers |
-| `chat.go`, `chat_hub.go`, `chat_session.go`, `chat_ui.go`, `chat/` | LilChat: logins, connected browsers, chats and interface |
+| `chat.go`, `chat_hub.go`, `chat_models.go`, `chat_session.go`, `chat_ui.go`, `chat/` | LilChat: logins, connected browsers, model formatting, chats and interface |
 | `chat_files.go`, `chat_input.go`, `chat_output.go` | Private storage, transfers, agent inputs and files in replies |
 | `agent.go`, `opencode.go`, `codex.go`, `claude.go`, `agy.go`, `agy_acp.go` | LilChat agents |
 | `demo.go`, `web/demo.js` | Static demo |

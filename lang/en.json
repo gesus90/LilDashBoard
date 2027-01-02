@@ -40,6 +40,8 @@
   "chat.send": "Send ↑",
   "chat.stop": "Stop",
   "chat.model": "Search models",
+  "chat.all": "All",
+  "chat.free": "Free",
   "chat.close": "Close",
   "chat.archive": "Archive",
   "chat.folder": "Working directory",

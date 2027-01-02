@@ -22,9 +22,11 @@
       remember('');
       providers = sessions = [];
       provider = model = liveReply = null;
+      freeOnly = false;
       headers.forEach(function (head) {
         head.replaceChildren();
         head.title = '';
+        head.dataset.key = '';
       });
       $('chat-model').title = '';
       ['choices', 'recent', 'list', 'bulk', 'rail', 'models', 'variants', 'folder', 'model'].forEach(function (id) {

@@ -138,6 +138,7 @@ function hangUp(ws) {
 function closable(dialog) {
   dialog.querySelector('.chat-x,.term-x').onclick = function () { dialog.close(); };
   dialog.addEventListener('click', function (e) {
+    if (e.target !== dialog) return;
     var r = dialog.getBoundingClientRect();
     if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close();
   });
