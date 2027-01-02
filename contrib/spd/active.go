@@ -12,6 +12,7 @@ import (
 	"time"
 	"unsafe"
 
+	"lildashboard/internal/report"
 	"lildashboard/internal/spd"
 )
 
@@ -152,7 +153,7 @@ func runActive(config, memory, output string, watch time.Duration) error {
 	if err != nil {
 		return err
 	}
-	return publish(output, spd.Report{Active: list})
+	return report.Write(output, spd.Report{Active: list})
 }
 
 func readActive(config, memory string, watch time.Duration) ([]spd.Timings, error) {

@@ -3,10 +3,8 @@
 package smart
 
 import (
-	"encoding/json"
-	"io"
+	"lildashboard/internal/report"
 	"math"
-	"os"
 	"time"
 )
 
@@ -41,18 +39,8 @@ type Sample struct {
 // Im Standby kann es seit dem Booten noch keine einzige Messung geben.
 func Load(path string, seq uint64) Reading {
 	var s Sample
-	if seq == 0 {
-		return Reading{}
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return Reading{}
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 4097))
-	now := time.Now().UnixMilli()
-	if err != nil || len(b) > 4096 || json.Unmarshal(b, &s) != nil || s.DiskSeq != seq ||
-		s.At < 0 || s.At > now || s.StandbyAt < 0 || s.StandbyAt > now {
+	err, now := report.Read(path, 4096, &s), time.Now().UnixMilli()
+	if err != nil || seq == 0 || s.DiskSeq != seq || s.At < 0 || s.At > now || s.StandbyAt < 0 || s.StandbyAt > now {
 		return Reading{}
 	}
 	if s.Standby && s.StandbyAt == 0 {

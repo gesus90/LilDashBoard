@@ -14,10 +14,7 @@ import (
 
 func TestAuditPermsAndFailClosed(t *testing.T) {
 	home := t.TempDir()
-	a, err := openAudit(home)
-	if err != nil {
-		t.Fatal(err)
-	}
+	a := newAudit(t, home)
 	a.record(auditEvent{Event: "chat.login", Scope: "chat", Outcome: "ok", Peer: "127.0.0.1"})
 	a.close()
 
@@ -52,11 +49,7 @@ func TestAuditPermsAndFailClosed(t *testing.T) {
 
 func TestAuditRotationAndBoundedSize(t *testing.T) {
 	home := t.TempDir()
-	a, err := openAudit(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.close()
+	a := newAudit(t, home)
 	a.maxBytes = 400
 	a.maxBackups = 3
 	base := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
@@ -108,11 +101,7 @@ func TestAuditRotationAndBoundedSize(t *testing.T) {
 
 func TestAuditSanitizationNoSecrets(t *testing.T) {
 	home := t.TempDir()
-	a, err := openAudit(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.close()
+	a := newAudit(t, home)
 
 	a.record(auditEvent{Event: "invalid.event", Scope: "chat"})
 	a.record(auditEvent{Event: "chat.login", Scope: "unknown"})
@@ -153,11 +142,7 @@ func TestAuditSanitizationNoSecrets(t *testing.T) {
 // Bis v1.8.5 standen auch Änderungen am Firmware-Zeitplan im Protokoll.
 func TestAuditSkipsOldFirmwareEntries(t *testing.T) {
 	home := t.TempDir()
-	a, err := openAudit(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.close()
+	a := newAudit(t, home)
 	a.record(auditEvent{Event: "chat.login", Scope: "chat", Outcome: "ok"})
 	old := `{"time":"2027-01-01T09:00:00.000Z","event":"settings.changed","scope":"firmware","outcome":"ok","changes":{"firmware.schedule":"off -> daily"}}` + "\n"
 	f, err := os.OpenFile(a.path, os.O_APPEND|os.O_WRONLY, 0600)
@@ -177,28 +162,15 @@ func TestAuditSkipsOldFirmwareEntries(t *testing.T) {
 
 func TestAuditLogHTTPSecurity(t *testing.T) {
 	home := t.TempDir()
-	audit, err := openAudit(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer audit.close()
+	audit := newAudit(t, home)
 	st := newSettingsStore(home, audit)
-	auth, err := openAuthWithStores(home, true, true, st, audit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer auth.close()
-	chat, err := newChat("", home, "off", "off", "off", "off", "off", auth)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer chat.close()
+	auth := newAuthWith(t, home, true, true, st, audit)
+	chat := newTestChat(t, offline(home), auth)
 	term := &terminalServer{auth: auth, command: func(string) *exec.Cmd { return exec.Command("true") }}
 	h := newHandler(&collector{}, st, nil, term, chat, "")
 
 	// Unauthenticated -> 401.
-	wUnauth := httptest.NewRecorder()
-	h.ServeHTTP(wUnauth, terminalRequest("/api/log"))
+	wUnauth := ask(h, terminalRequest("/api/log"))
 	if wUnauth.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated /api/log = %d, want 401", wUnauth.Code)
 	}
@@ -212,8 +184,7 @@ func TestAuditLogHTTPSecurity(t *testing.T) {
 	} {
 		r := terminalRequest("/api/log")
 		mutate(r)
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
+		w := ask(h, r)
 		if w.Code != http.StatusForbidden {
 			t.Errorf("expected 403, got %d", w.Code)
 		}
@@ -229,8 +200,7 @@ func TestAuditLogHTTPSecurity(t *testing.T) {
 	log := func(h http.Handler, ck *http.Cookie) int {
 		r := terminalRequest("/api/log")
 		r.AddCookie(ck)
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
+		w := ask(h, r)
 		return w.Code
 	}
 	if code := log(h, termCookie); code != http.StatusUnauthorized {
@@ -243,8 +213,7 @@ func TestAuditLogHTTPSecurity(t *testing.T) {
 	// Terminal-only cookie when -chat is enabled -> 403.
 	reqTerm := terminalRequest("/api/log")
 	reqTerm.AddCookie(termCookie)
-	wTermLog := httptest.NewRecorder()
-	h.ServeHTTP(wTermLog, reqTerm)
+	wTermLog := ask(h, reqTerm)
 	if wTermLog.Code != http.StatusForbidden {
 		t.Fatalf("terminal-only cookie with -chat enabled got %d, want 403", wTermLog.Code)
 	}
@@ -258,19 +227,16 @@ func TestAuditLogHTTPSecurity(t *testing.T) {
 	audit.record(auditEvent{Event: "chat.login", Scope: "chat", Outcome: "ok", Peer: "127.0.0.1"})
 	reqChat := terminalRequest("/api/log")
 	reqChat.AddCookie(chatCookie)
-	wChatLog := httptest.NewRecorder()
-	h.ServeHTTP(wChatLog, reqChat)
+	wChatLog := ask(h, reqChat)
 	if wChatLog.Code != http.StatusOK || !strings.Contains(wChatLog.Body.String(), `"chat.login"`) {
 		t.Fatalf("chat cookie /api/log got %d: %s", wChatLog.Code, wChatLog.Body.String())
 	}
 
 	// Terminal-only mode (no -chat): a proven terminal login is allowed to read /api/log.
 	home2 := t.TempDir()
-	audit2, _ := openAudit(home2)
-	defer audit2.close()
+	audit2 := newAudit(t, home2)
 	st2 := newSettingsStore(home2, audit2)
-	auth2, _ := openAuthWithStores(home2, false, true, st2, audit2)
-	defer auth2.close()
+	auth2 := newAuthWith(t, home2, false, true, st2, audit2)
 	term2 := &terminalServer{auth: auth2, command: func(string) *exec.Cmd { return exec.Command("true") }}
 	h2 := newHandler(&collector{}, st2, nil, term2, nil, "")
 	wT2 := httptest.NewRecorder()
@@ -289,24 +255,12 @@ func TestAuditLogHTTPSecurity(t *testing.T) {
 
 func TestAuditLogIntegrationLifecycle(t *testing.T) {
 	home := t.TempDir()
-	audit, err := openAudit(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer audit.close()
+	audit := newAudit(t, home)
 	st := newSettingsStore(home, audit)
 	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
-	auth, err := openAuthWithStores(home, true, true, st, audit)
-	if err != nil {
-		t.Fatal(err)
-	}
+	auth := newAuthWith(t, home, true, true, st, audit)
 	auth.now = func() time.Time { return now }
-	defer auth.close()
-	chat, err := newChat("", home, "off", "off", "off", "off", "off", auth)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer chat.close()
+	chat := newTestChat(t, offline(home), auth)
 
 	sshMode := "fail"
 	term := &terminalServer{auth: auth, command: func(string) *exec.Cmd {
@@ -326,8 +280,7 @@ func TestAuditLogIntegrationLifecycle(t *testing.T) {
 		if ck != nil {
 			r.AddCookie(ck)
 		}
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
+		w := ask(h, r)
 		return w
 	}
 

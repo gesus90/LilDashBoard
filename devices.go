@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"encoding/json"
 	"net/http"
 	"regexp"
 	"slices"
@@ -72,7 +71,7 @@ func (a *authStore) devices(rec sessionRecord) []deviceInfo {
 
 func (a *authStore) handleDevices(gate *terminalServer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := gate.checkGet(w, r, "/api/devices"); !ok {
+		if !gate.checkGet(w, r, "/api/devices") {
 			return
 		}
 		_, rec, _, ok := a.signedIn(w, r)
@@ -83,8 +82,7 @@ func (a *authStore) handleDevices(gate *terminalServer) http.HandlerFunc {
 		a.mu.Lock()
 		used := a.devicesLocked(now)
 		a.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(struct {
+		writeJSON(w, http.StatusOK, struct {
 			Devices []deviceInfo `json:"devices"`
 			Used    int          `json:"used"` // auch die anderer Benutzer
 			Max     int          `json:"max"`

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"log"
 	"maps"
 	"os"
@@ -400,6 +399,20 @@ func newTypeCounter(ctx context.Context, all bool) *typeCounter {
 	return c
 }
 
+func (c *typeCounter) save() error {
+	if c.path == "" {
+		return errNoHome
+	}
+	raw, err := json.Marshal(c.results)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(c.path), 0700); err != nil {
+		return err
+	}
+	return replaceFile(c.path, append(raw, '\n'))
+}
+
 func (c *typeCounter) allowed(v *volume) bool { return v.awake || c.all }
 
 // fill ergänzt die Laufwerke um ihre Summen. Höchstens einmal je Minute sieht dazu ein Lauf
@@ -490,36 +503,9 @@ func (c *typeCounter) run() {
 		})
 		c.mu.Unlock()
 		// Nur diese Goroutine ändert results, lesen darf sie es ohne Sperre.
-		if err := saveJSON(c.path, c.results); err != nil && !warned {
+		if err := c.save(); err != nil && !warned {
 			log.Printf("File type counts are only kept until the next restart: %v", err)
 			warned = true
 		}
 	}
-}
-
-// saveJSON ersetzt die Datei in einem Schritt, ein Abbruch lässt die alte stehen.
-func saveJSON(path string, v any) error {
-	if path == "" {
-		return errors.New("no home directory")
-	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(v)
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
 }

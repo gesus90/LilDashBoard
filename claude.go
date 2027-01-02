@@ -162,7 +162,7 @@ func startClaude(ctx context.Context, o chatOptions, events *agentQueue) (*claud
 	if os.MkdirAll(o.claudeDir(), 0700) != nil {
 		return nil, "nostart"
 	}
-	cmd, err := agentCommand(o, "claude", claudeEnv(o), "auth", "status")
+	cmd, err := agentCommand(context.Background(), o, "claude", claudeEnv(o), "auth", "status")
 	if err != nil {
 		return nil, "nocli"
 	}
@@ -190,7 +190,7 @@ func startClaude(ctx context.Context, o chatOptions, events *agentQueue) (*claud
 
 // models fragt die Liste ohne Modellaufruf ab.
 func (c *claudeAgent) models() bool {
-	cmd, err := agentCommand(c.o, "claude", claudeEnv(c.o), claudeArgs("--no-session-persistence")...)
+	cmd, err := agentCommand(context.Background(), c.o, "claude", claudeEnv(c.o), claudeArgs("--no-session-persistence")...)
 	if err != nil {
 		return false
 	}
@@ -261,7 +261,7 @@ func (c *claudeAgent) prompt(cmd chatCommand) (string, error) {
 	if cmd.Variant != "" {
 		args = append(args, "--effort", cmd.Variant)
 	}
-	command, err := agentCommand(c.o, "claude", claudeEnv(c.o), claudeArgs(args...)...)
+	command, err := agentCommand(context.Background(), c.o, "claude", claudeEnv(c.o), claudeArgs(args...)...)
 	if err != nil {
 		return "", err
 	}
@@ -439,29 +439,13 @@ func claudeRequest(tool string, input map[string]any) (r chatRequest, ok bool) {
 	}
 	r.Permission = tool
 	order := []string{"command", "file_path", "pattern", "path", "url", "query", "old_string", "new_string", "content"}
-	keys := make([]string, 0, len(input))
-	for key := range input {
-		keys = append(keys, key)
-	}
-	rank := func(key string) int {
-		if i := slices.Index(order, key); i >= 0 {
-			return i
-		}
-		return len(order)
-	}
-	slices.SortFunc(keys, func(a, b string) int {
-		if d := rank(a) - rank(b); d != 0 {
-			return d
-		}
-		return strings.Compare(a, b)
-	})
-	for i, key := range keys {
+	for i, key := range slices.SortedFunc(maps.Keys(input), inOrder(order...)) {
 		value, text := input[key].(string)
 		if !text {
 			raw, _ := json.Marshal(input[key])
 			value = string(raw)
 		}
-		if i > 0 || rank(key) == len(order) {
+		if i > 0 || !slices.Contains(order, key) {
 			value = key + ": " + value
 		}
 		r.Patterns = append(r.Patterns, value)
@@ -550,9 +534,7 @@ func (c *claudeAgent) history(id string) ([]chatMessage, error) {
 	list := []chatMessage{}
 	last := func() *chatMessage {
 		if len(list) == 0 || list[len(list)-1].Info.Role != "assistant" {
-			m := chatMessage{}
-			m.Info.Role = "assistant"
-			list = append(list, m)
+			list = append(list, newMessage("assistant"))
 		}
 		return &list[len(list)-1]
 	}
@@ -574,8 +556,7 @@ func (c *claudeAgent) history(id string) ([]chatMessage, error) {
 				}
 			}
 		case m.Type == "user":
-			var user chatMessage
-			user.Info.Role = "user"
+			user := newMessage("user")
 			for i, b := range m.Message.Content {
 				switch {
 				case b.Type == "tool_result":
@@ -591,7 +572,7 @@ func (c *claudeAgent) history(id string) ([]chatMessage, error) {
 					user.Parts = append(user.Parts, chatPart{ID: fmt.Sprintf("%s:%d", m.UUID, i), Type: "text", Text: b.Text})
 				}
 			}
-			if user.Parts != nil {
+			if len(user.Parts) > 0 {
 				list = append(list, user)
 			}
 		}

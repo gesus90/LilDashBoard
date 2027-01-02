@@ -109,6 +109,21 @@ type history struct {
 	W      []num `json:"w"`
 }
 
+// highest und lowest übergehen fehlende Werte.
+func highest(a, b num) num {
+	if !a.ok() || b > a {
+		return b
+	}
+	return a
+}
+
+func lowest(a, b num) num {
+	if !a.ok() || b < a {
+		return b
+	}
+	return a
+}
+
 // mean sammelt einen Mittelwert und überspringt fehlende Messwerte.
 type mean struct {
 	sum float64
@@ -147,31 +162,24 @@ func buildHistory(samples []sample, now time.Time) history {
 	n := h.Window/step + 1
 	h.Start = (h.Now/step - n + 1) * step
 
-	pick := []func(sample) num{
-		func(s sample) num { return s.cpu },
-		func(s sample) num { return s.ram },
-		func(s sample) num { return s.temp },
-		func(s sample) num { return s.rx },
-		func(s sample) num { return s.tx },
-		func(s sample) num { return s.rd },
-		func(s sample) num { return s.wr },
+	buckets := make([][7]mean, n)
+	for _, s := range samples {
+		ms := s.t.UnixMilli()
+		if k := (ms - h.Start) / step; ms >= h.Start && k < n {
+			for i, v := range []num{s.cpu, s.ram, s.temp, s.rx, s.tx, s.rd, s.wr} {
+				buckets[k][i].add(v)
+			}
+		}
 	}
 	for i, dst := range []*[]num{&h.CPU, &h.RAM, &h.Temp, &h.Rx, &h.Tx, &h.R, &h.W} {
-		buckets := make([]mean, n)
-		for _, s := range samples {
-			ms := s.t.UnixMilli()
-			if k := (ms - h.Start) / step; ms >= h.Start && k < n {
-				buckets[k].add(pick[i](s))
-			}
-		}
-		out := make([]num, n)
+		*dst = make([]num, n)
 		for k, b := range buckets {
-			out[k] = b.value()
-			if i > 2 && out[k].ok() { // Byte-Raten brauchen keine Nachkommastellen
-				out[k] = num(math.Round(float64(out[k])))
+			v := b[i].value()
+			if i > 2 { // Byte-Raten brauchen keine Nachkommastellen
+				v = num(math.Round(float64(v)))
 			}
+			(*dst)[k] = v
 		}
-		*dst = out
 	}
 	return h
 }
@@ -237,8 +245,8 @@ func temperature(sensors []string) num {
 	hottest := none
 	for _, s := range sensors {
 		v := parseNum(readString(s)) / 1000
-		if v.ok() && v > -40 && v < 150 && (!hottest.ok() || v > hottest) {
-			hottest = v
+		if v > -40 && v < 150 {
+			hottest = highest(hottest, v)
 		}
 	}
 	return hottest
@@ -499,12 +507,10 @@ func newCollector(services []*service, usage []*provider) *collector {
 }
 
 func (c *collector) runSlow(ctx context.Context) {
-	tick := time.NewTicker(slowEvery)
-	defer tick.Stop()
 	var modules []memModule
 	_, board := parseModules("")
 	started := time.Now()
-	for {
+	every(ctx, slowEvery, func() {
 		fs, procs, containers := filesystems(), processCount(), containerCount()
 		// Einmal gelesen genügt. Nur beim Systemstart sind udev und der Helfer für die
 		// Timings vielleicht noch nicht fertig.
@@ -523,12 +529,7 @@ func (c *collector) runSlow(ctx context.Context) {
 		c.modules, c.board = modules, board
 		c.fs, c.procs, c.containers = fs, procs, containers
 		c.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-	}
+	})
 }
 
 func (c *collector) run(ctx context.Context) {
@@ -600,18 +601,8 @@ func (c *collector) publish(out snapshot, samples []sample, now time.Time) {
 	lo, hi, peak := none, none, none
 	for _, s := range samples {
 		cpu.add(s.cpu)
-		if s.cpu.ok() && (!peak.ok() || s.cpu > peak) {
-			peak = s.cpu
-		}
 		temp.add(s.temp)
-		if s.temp.ok() {
-			if !lo.ok() || s.temp < lo {
-				lo = s.temp
-			}
-			if !hi.ok() || s.temp > hi {
-				hi = s.temp
-			}
-		}
+		peak, lo, hi = highest(peak, s.cpu), lowest(lo, s.temp), highest(hi, s.temp)
 	}
 	out.CPU.Pct, out.CPU.Avg, out.CPU.Peak, out.CPU.Since = cur.cpu, cpu.value(), peak, samples[0].t.UnixMilli()
 	out.Temp.Now, out.Temp.Min, out.Temp.Avg, out.Temp.Max = cur.temp, lo, temp.value(), hi

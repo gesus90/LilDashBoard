@@ -1,10 +1,7 @@
 package main
 
 import (
-	"encoding/json"
-	"io"
 	"math"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -12,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"lildashboard/internal/report"
 	"lildashboard/internal/spd"
 )
 
@@ -184,15 +182,7 @@ func readTopology(root string) topology {
 			view.Threads = append(view.Threads, threadView{ID: id, Load: none, GHz: none})
 		}
 		g.Cores = append(g.Cores, view)
-		if !g.Max.ok() || c.max > g.Max {
-			g.Max = c.max
-		}
-		if !fastest.ok() || c.max > fastest {
-			fastest = c.max
-		}
-		if !slowest.ok() || c.max < slowest {
-			slowest = c.max
-		}
+		g.Max, fastest, slowest = highest(g.Max, c.max), highest(fastest, c.max), lowest(slowest, c.max)
 		same = same && c.max.ok() && c.caches == cores[0].caches
 	}
 	for _, kind := range order {
@@ -699,13 +689,7 @@ func channels(slots, banks []string) num {
 // readReport liest, was der optionale Helfer aus contrib/spd hinterlegt hat. Der Server
 // selbst greift nie auf Module oder Speichercontroller zu.
 func readReport(name string) (r spd.Report) {
-	f, err := os.Open(name)
-	if err != nil {
-		return r
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 1<<16+1))
-	if err != nil || len(b) > 1<<16 || json.Unmarshal(b, &r) != nil {
+	if report.Read(name, 1<<16, &r) != nil {
 		return spd.Report{}
 	}
 	return r

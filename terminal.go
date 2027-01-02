@@ -3,14 +3,11 @@ package main
 import (
 	"bytes"
 	"cmp"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -31,7 +28,6 @@ import (
 )
 
 const (
-	terminalIDBytes    = 16
 	terminalIDPath     = "/api/terminal/sessions/"
 	terminalSessionCap = 10 // SSH-Sitzungen insgesamt, je angemeldetem Gerät eine
 )
@@ -133,7 +129,6 @@ func ownHostKey(key string) bool {
 type terminalServer struct {
 	host, knownHosts string
 	auth             *authStore
-	bufCap           int           // 0 = terminalBufferCap
 	watch            time.Duration // so oft wird auf die SSH-Anmeldung geprüft, 0 = nie
 	command          func(string) *exec.Cmd
 
@@ -217,17 +212,18 @@ func sameOrigin(r *http.Request) bool {
 	return err == nil && u.User == nil && u.Hostname() != "" && strings.EqualFold(u.Host, r.Host) && !strings.HasSuffix(u.Host, ":")
 }
 
-func (s *terminalServer) checkGet(w http.ResponseWriter, r *http.Request, path string) (netip.Addr, bool) {
-	ip, ok := s.peer(r)
+func (s *terminalServer) checkGet(w http.ResponseWriter, r *http.Request, path string) bool {
+	_, ok := s.peer(r)
 	sites := r.Header.Values("Sec-Fetch-Site")
 	if !ok || r.URL.RequestURI() != path || len(sites) > 1 || (len(sites) == 1 && sites[0] != "" && sites[0] != "same-origin") ||
 		(len(r.Header.Values("Origin")) > 0 && !sameOrigin(r)) {
 		http.Error(w, "access denied", http.StatusForbidden)
-		return netip.Addr{}, false
+		return false
 	}
-	return ip, true
+	return true
 }
 
+// checkMutate gilt auch für WebSockets.
 func (s *terminalServer) checkMutate(w http.ResponseWriter, r *http.Request, path string) (netip.Addr, bool) {
 	ip, ok := s.peer(r)
 	if !ok || !sameOrigin(r) || len(r.Header.Values("Sec-Fetch-Site")) > 1 || r.URL.RequestURI() != path {
@@ -237,27 +233,23 @@ func (s *terminalServer) checkMutate(w http.ResponseWriter, r *http.Request, pat
 	return ip, true
 }
 
-func (s *terminalServer) checkWS(w http.ResponseWriter, r *http.Request, path string) (netip.Addr, bool) {
-	return s.checkMutate(w, r, path)
+// exhaustedLocked: Erlaubt sind 5 Versuche je IP und 30 insgesamt in fünf Minuten.
+func (s *terminalServer) exhaustedLocked(ip netip.Addr, now time.Time) bool {
+	s.attempts = slices.DeleteFunc(s.attempts, func(a terminalAttempt) bool { return now.Sub(a.at) >= 5*time.Minute })
+	here := 0
+	for _, a := range s.attempts {
+		if a.ip == ip {
+			here++
+		}
+	}
+	return here >= 5 || len(s.attempts) >= 30
 }
 
-// allowAttempt zählt Anmeldeversuche in fünf Minuten (5 je IP, 30 insgesamt).
+// allowAttempt zählt einen Anmeldeversuch.
 func (s *terminalServer) allowAttempt(ip netip.Addr, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.stopped {
-		return false
-	}
-	s.attempts = slices.DeleteFunc(s.attempts, func(a terminalAttempt) bool {
-		return now.Sub(a.at) >= 5*time.Minute
-	})
-	var attempts int
-	for _, a := range s.attempts {
-		if a.ip == ip {
-			attempts++
-		}
-	}
-	if attempts >= 5 || len(s.attempts) >= 30 {
+	if s.stopped || s.exhaustedLocked(ip, now) {
 		return false
 	}
 	s.attempts = append(s.attempts, terminalAttempt{ip, now})
@@ -265,16 +257,15 @@ func (s *terminalServer) allowAttempt(ip netip.Addr, now time.Time) bool {
 }
 
 // admitSession reserviert einen Platz für eine neue SSH-Sitzung. Passwortabfragen kann jeder im
-// privaten Netz öffnen, davon gibt es höchstens 2 je IP und 4 insgesamt, dazu 5 Starts je IP und
-// 30 insgesamt in 5 min. Sitzungen nach dem richtigen Passwort zählen nur für terminalSessionCap,
-// auch getrennte.
+// privaten Netz öffnen, davon gibt es höchstens 2 je IP und 4 insgesamt. Sitzungen nach dem
+// richtigen Passwort zählen nur für terminalSessionCap, auch getrennte.
 func (s *terminalServer) admitSession(id string, ip netip.Addr, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped || len(s.sessions) >= terminalSessionCap {
 		return false
 	}
-	var open, here, attempts int
+	var open, here int
 	for _, ps := range s.sessions {
 		if ps.waiting() {
 			if open++; ps.peerIP == ip {
@@ -282,15 +273,7 @@ func (s *terminalServer) admitSession(id string, ip netip.Addr, now time.Time) b
 			}
 		}
 	}
-	s.attempts = slices.DeleteFunc(s.attempts, func(a terminalAttempt) bool {
-		return now.Sub(a.at) >= 5*time.Minute
-	})
-	for _, a := range s.attempts {
-		if a.ip == ip {
-			attempts++
-		}
-	}
-	if here >= 2 || open >= 4 || attempts >= 5 || len(s.attempts) >= 30 {
+	if here >= 2 || open >= 4 || s.exhaustedLocked(ip, now) {
 		return false
 	}
 	if s.sessions == nil {
@@ -396,65 +379,16 @@ func (s *terminalServer) close() {
 	}
 }
 
-func newTerminalID() (string, error) {
-	var raw [terminalIDBytes]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(raw[:]), nil
-}
-
-func (s *terminalServer) now() time.Time {
-	if s.auth != nil && s.auth.now != nil {
-		return s.auth.now()
-	}
-	return time.Now()
-}
-
-func (s *terminalServer) bufferCap() int {
-	if s.bufCap > 0 {
-		return s.bufCap
-	}
-	return terminalBufferCap
-}
-
 func decodeTerminalStart(body []byte) (user string, size terminalSize, ok bool) {
-	dec := json.NewDecoder(bytes.NewReader(body))
-	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
-		return "", terminalSize{}, false
+	obj, err := strictObject(body)
+	if err != nil || len(obj) != 3 {
+		return "", size, false
 	}
-	var seenUser, seenCols, seenRows bool
-	for dec.More() {
-		k, err := dec.Token()
-		key, isStr := k.(string)
-		if err != nil || !isStr {
-			return "", terminalSize{}, false
-		}
-		switch key {
-		case "user":
-			if seenUser || dec.Decode(&user) != nil {
-				return "", terminalSize{}, false
-			}
-			seenUser = true
-		case "cols":
-			if seenCols || dec.Decode(&size.Cols) != nil {
-				return "", terminalSize{}, false
-			}
-			seenCols = true
-		case "rows":
-			if seenRows || dec.Decode(&size.Rows) != nil {
-				return "", terminalSize{}, false
-			}
-			seenRows = true
-		default:
-			return "", terminalSize{}, false
-		}
-	}
-	if end, err := dec.Token(); err != nil || end != json.Delim('}') || dec.Decode(new(any)) != io.EOF ||
-		!seenUser || !seenCols || !seenRows || !terminalUser.MatchString(user) || !size.valid() {
-		return "", terminalSize{}, false
-	}
-	return user, size, true
+	var ok1, ok2, ok3 bool
+	user, ok1 = strictValue[string](obj["user"])
+	size.Cols, ok2 = strictValue[uint16](obj["cols"])
+	size.Rows, ok3 = strictValue[uint16](obj["rows"])
+	return user, size, ok1 && ok2 && ok3 && terminalUser.MatchString(user) && size.valid()
 }
 
 // handleList liefert die SSH-Sitzungen, die dieses Gerät sehen darf. Eine Passwortabfrage, die erst
@@ -462,7 +396,7 @@ func decodeTerminalStart(body []byte) (user string, size terminalSize, ok bool) 
 // hat. Sonst könnte ein Fremder jemandem sein Cookie unterschieben, dessen Terminal verbände sich
 // von selbst mit der Abfrage des Fremden, und der wäre nach dem Passwort mit angemeldet.
 func (s *terminalServer) handleList(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.checkGet(w, r, "/api/terminal/sessions"); !ok {
+	if !s.checkGet(w, r, "/api/terminal/sessions") {
 		return
 	}
 	rec, _, _, ok := s.login(w, r)
@@ -483,8 +417,7 @@ func (s *terminalServer) handleList(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(list, func(a, b terminalSessionInfo) int {
 		return cmp.Or(cmp.Compare(a.Created, b.Created), strings.Compare(a.ID, b.ID))
 	})
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(struct {
+	writeJSON(w, http.StatusOK, struct {
 		Sessions []terminalSessionInfo `json:"sessions"`
 		Waiting  bool                  `json:"waiting"` // dazu eine offene Passwortabfrage
 	}{list, waiting})
@@ -508,10 +441,6 @@ func (s *terminalServer) handleStart(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.auth == nil {
-		http.Error(w, "terminal unavailable", http.StatusServiceUnavailable)
-		return
-	}
 	body, ok := readStrictJSON(w, r, 512)
 	if !ok {
 		return
@@ -530,12 +459,7 @@ func (s *terminalServer) handleStart(w http.ResponseWriter, r *http.Request) {
 		fail("failed", "devices", "too many devices", http.StatusConflict)
 		return
 	}
-	id, err := newTerminalID()
-	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	now := s.now()
+	id, now := randomHex(16), s.auth.now()
 	if !s.admitSession(id, ip, now) {
 		fail("rate_limited", "limit", "too many sessions or login attempts", http.StatusTooManyRequests)
 		return
@@ -549,7 +473,7 @@ func (s *terminalServer) handleStart(w http.ResponseWriter, r *http.Request) {
 	ps := newPTYSession(id)
 	ps.owner, ps.device, ps.trusted = rec.ID, rec.Device, s.auth.may(rec, user)
 	ps.user, ps.peerIP, ps.created, ps.lastUsed = user, ip, now, now
-	ps.size, ps.ring = size, newRingBuffer(s.bufferCap())
+	ps.size, ps.ring = size, newRingBuffer(terminalBufferCap)
 	ps.cmd = s.command(user)
 	if ps.pt, err = pty.StartWithSize(ps.cmd, size.winsize()); err != nil {
 		s.dropReservation(id)
@@ -580,9 +504,7 @@ func (s *terminalServer) handleStart(w http.ResponseWriter, r *http.Request) {
 		ps.kill(closeExpired, "logout")
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(ps.info(rec.ID))
+	writeJSON(w, http.StatusCreated, ps.info(rec.ID))
 }
 
 // watchLogin wartet, bis ssh das Passwort angenommen hat oder endet.
@@ -678,7 +600,7 @@ func (s *terminalServer) runPTY(ps *ptySession) {
 	s.mu.Unlock()
 
 	ps.end(closeCode)
-	if !stopped && s.auth != nil {
+	if !stopped {
 		record := func(event, outcome, reason string) {
 			s.auth.audit.record(auditEvent{Event: event, Scope: "terminal", Outcome: outcome, Peer: peerString(ps.peerIP), Reason: reason})
 		}
@@ -699,16 +621,14 @@ func (s *terminalServer) runPTY(ps *ptySession) {
 }
 
 func (s *terminalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.checkWS(w, r, "/api/terminal"); !ok {
+	if _, ok := s.checkMutate(w, r, "/api/terminal"); !ok {
 		return
 	}
 	rec, token, days, ok := s.login(w, r)
 	if !ok {
 		return
 	}
-	hdr := http.Header{"Set-Cookie": {sessionCookie(r, token, rec.cookieMaxAge(days, s.now())).String()}}
-	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second, CheckOrigin: sameOrigin}
-	ws, err := up.Upgrade(w, r, hdr)
+	ws, err := s.auth.upgrade(w, r, token, rec, days)
 	if err != nil {
 		return
 	}
@@ -744,7 +664,7 @@ func (s *terminalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	defer s.wg.Done()
 	c := &terminalClient{ws: ws, device: rec.ID, done: make(chan struct{}), want: hello.terminalSize}
-	now := s.now()
+	now := s.auth.now()
 	if code := ps.attach(c, hello.Watch, now); code != 0 {
 		refuse(code)
 		return
@@ -798,7 +718,7 @@ func (s *terminalServer) bridge(ps *ptySession, c *terminalClient) {
 				ps.drop(c, websocket.ClosePolicyViolation)
 				return
 			}
-			now := s.now()
+			now := s.auth.now()
 			if _, _, ok := s.auth.touch(c.device, now); !ok {
 				ps.drop(c, closeExpired)
 				return

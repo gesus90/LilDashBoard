@@ -226,12 +226,10 @@ func newAgentTest(t *testing.T) *agentTest {
 	t.Setenv("PATH", a.home)
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("SOME_KEY", "SERVICE_SECRET")
-	if a.chat, err = newChat("", a.home, "off", "off", "off", "codex", filepath.Join(a.home, ".claude/.credentials.json"), nil); err != nil {
-		t.Fatal(err)
-	}
-	a.chat.linger = [2]time.Duration{}
+	options := offline(a.home)
+	options.codex, options.claude = "codex", filepath.Join(a.home, ".claude/.credentials.json")
+	a.chat = newTestChat(t, options, nil)
 	a.server = httptest.NewServer(newHandler(&collector{}, nil, nil, nil, a.chat, ""))
-	t.Cleanup(a.chat.close)
 	t.Cleanup(a.server.Close)
 	return a
 }

@@ -94,7 +94,7 @@ func startCodex(ctx context.Context, o chatOptions, events *agentQueue) (*codexA
 	for _, name := range codexOff {
 		args = append(args, "--disable", name)
 	}
-	cmd, err := agentCommand(o, o.codex, []string{"CODEX_HOME=" + o.codexHome()}, args...)
+	cmd, err := agentCommand(context.Background(), o, o.codex, []string{"CODEX_HOME=" + o.codexHome()}, args...)
 	if err != nil {
 		return nil, "nocli"
 	}
@@ -318,9 +318,8 @@ func (c *codexAgent) history(id string) ([]chatMessage, error) {
 			var reply *chatMessage
 			answer := func() *chatMessage {
 				if reply == nil {
-					list = append(list, chatMessage{})
+					list = append(list, newMessage("assistant"))
 					reply = &list[len(list)-1]
-					reply.Info.Role = "assistant"
 				}
 				return reply
 			}
@@ -347,8 +346,8 @@ func (c *codexAgent) history(id string) ([]chatMessage, error) {
 	}
 }
 
-func (i codexItem) user() (m chatMessage) {
-	m.Info.Role = "user"
+func (i codexItem) user() chatMessage {
+	m := newMessage("user")
 	var content []struct{ Type, Text string }
 	json.Unmarshal(i.Content, &content)
 	for _, c := range content {

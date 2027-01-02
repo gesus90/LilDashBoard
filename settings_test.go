@@ -16,11 +16,7 @@ import (
 
 func TestSettingsLoadAndUnknownFields(t *testing.T) {
 	home := t.TempDir()
-	audit, err := openAudit(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer audit.close()
+	audit := newAudit(t, home)
 
 	path := filepath.Join(home, ".config/lildashboard/settings.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -48,12 +44,12 @@ func TestSettingsLoadAndUnknownFields(t *testing.T) {
 	lang, theme := "de", "dark"
 	proc := processPrefs{By: "ram", Dir: -1, Kernel: false}
 	term := terminalPrefs{Mono: true}
-	_, changes, err := st.applyPatch(settingsPatch{Lang: &lang, Theme: &theme, Processes: &proc, Terminal: &term})
+	changes, err := st.applyPatch(uiSettings{Lang: &lang, Theme: &theme, Processes: &proc, Terminal: &term})
 	if err != nil || len(changes) != 6 {
 		t.Fatalf("applyPatch failed: err=%v changes=%v", err, changes)
 	}
 	// Session duration update preserves everything else.
-	if _, _, err := st.setSessionDays(30); err != nil {
+	if err := st.setSessionDays(30); err != nil {
 		t.Fatal(err)
 	}
 
@@ -92,18 +88,13 @@ func TestSettingsIgnoresOldFirmwareKeys(t *testing.T) {
 	} {
 		home := t.TempDir()
 		path := filepath.Join(home, ".config/lildashboard/settings.json")
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(`{"version":1,"theme":"dark",`+old+`}`), 0600); err != nil {
-			t.Fatal(err)
-		}
+		putFile(t, path, `{"version":1,"theme":"dark",`+old+`}`)
 		st := newSettingsStore(home, nil)
 		if ui := st.ui(); ui.StorageError || ui.Theme == nil || *ui.Theme != "dark" {
 			t.Fatalf("%s: settings not loaded", old)
 		}
 		lang := "de"
-		if _, _, err := st.applyPatch(settingsPatch{Lang: &lang}); err != nil {
+		if _, err := st.applyPatch(uiSettings{Lang: &lang}); err != nil {
 			t.Fatalf("%s: %v", old, err)
 		}
 		if _, _, err := readSettingsFile(path); err != nil {
@@ -133,21 +124,16 @@ func TestSettingsCorruptFileNotOverwritten(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			path := filepath.Join(home, ".config/lildashboard/settings.json")
-			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte(tc.body), 0600); err != nil {
-				t.Fatal(err)
-			}
+			putFile(t, path, tc.body)
 			st := newSettingsStore(home, nil)
 			if !st.hasStorageError() {
 				t.Fatal("expected storageError=true")
 			}
 			lang := "de"
-			if _, _, err := st.applyPatch(settingsPatch{Lang: &lang}); err == nil {
+			if _, err := st.applyPatch(uiSettings{Lang: &lang}); err == nil {
 				t.Fatal("expected applyPatch to refuse corrupt file")
 			}
-			if _, _, err := st.setSessionDays(10); err == nil {
+			if err := st.setSessionDays(10); err == nil {
 				t.Fatal("expected setSessionDays to refuse corrupt file")
 			}
 			after, err := os.ReadFile(path)
@@ -161,9 +147,7 @@ func TestSettingsCorruptFileNotOverwritten(t *testing.T) {
 	t.Run("symlink", func(t *testing.T) {
 		home := t.TempDir()
 		target := filepath.Join(home, "target.json")
-		if err := os.WriteFile(target, []byte(`{"lang":"en"}`), 0600); err != nil {
-			t.Fatal(err)
-		}
+		putFile(t, target, `{"lang":"en"}`)
 		path := filepath.Join(home, ".config/lildashboard/settings.json")
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
@@ -176,7 +160,7 @@ func TestSettingsCorruptFileNotOverwritten(t *testing.T) {
 			t.Fatal("expected storageError on symlink")
 		}
 		lang := "de"
-		if _, _, err := st.applyPatch(settingsPatch{Lang: &lang}); err == nil {
+		if _, err := st.applyPatch(uiSettings{Lang: &lang}); err == nil {
 			t.Fatal("expected refusal on symlink")
 		}
 		got, _ := os.ReadFile(target)
@@ -190,12 +174,7 @@ func TestSettingsConcurrentWriters(t *testing.T) {
 	home := t.TempDir()
 	st := newSettingsStore(home, nil)
 	path := st.path
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(`{"unknownKeep":"yes"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	putFile(t, path, `{"unknownKeep":"yes"}`)
 
 	// Parallel goroutines sharing one store.
 	var wg sync.WaitGroup
@@ -204,7 +183,7 @@ func TestSettingsConcurrentWriters(t *testing.T) {
 		defer wg.Done()
 		for _, v := range []string{"en", "de", "fr", "es", "de"} {
 			s := v
-			if _, _, err := st.applyPatch(settingsPatch{Lang: &s}); err != nil {
+			if _, err := st.applyPatch(uiSettings{Lang: &s}); err != nil {
 				t.Errorf("lang: %v", err)
 			}
 		}
@@ -213,7 +192,7 @@ func TestSettingsConcurrentWriters(t *testing.T) {
 		defer wg.Done()
 		for _, v := range []string{"light", "dark", "system", "dark"} {
 			s := v
-			if _, _, err := st.applyPatch(settingsPatch{Theme: &s}); err != nil {
+			if _, err := st.applyPatch(uiSettings{Theme: &s}); err != nil {
 				t.Errorf("theme: %v", err)
 			}
 		}
@@ -222,7 +201,7 @@ func TestSettingsConcurrentWriters(t *testing.T) {
 		defer wg.Done()
 		for i := range 6 {
 			p := processPrefs{By: "ram", Dir: -1, Kernel: i%2 == 0}
-			if _, _, err := st.applyPatch(settingsPatch{Processes: &p}); err != nil {
+			if _, err := st.applyPatch(uiSettings{Processes: &p}); err != nil {
 				t.Errorf("processes: %v", err)
 			}
 		}
@@ -231,7 +210,7 @@ func TestSettingsConcurrentWriters(t *testing.T) {
 		defer wg.Done()
 		for i := range 6 {
 			tm := terminalPrefs{Mono: i%2 == 1}
-			if _, _, err := st.applyPatch(settingsPatch{Terminal: &tm}); err != nil {
+			if _, err := st.applyPatch(uiSettings{Terminal: &tm}); err != nil {
 				t.Errorf("terminal: %v", err)
 			}
 		}
@@ -239,7 +218,7 @@ func TestSettingsConcurrentWriters(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for _, d := range []int{1, 10, 0, 30, 14} {
-			if _, _, err := st.setSessionDays(d); err != nil {
+			if err := st.setSessionDays(d); err != nil {
 				t.Errorf("days: %v", err)
 			}
 		}
@@ -255,7 +234,7 @@ func TestSettingsConcurrentWriters(t *testing.T) {
 		defer wg2.Done()
 		for range 10 {
 			s := "it"
-			if _, _, err := stA.applyPatch(settingsPatch{Lang: &s}); err != nil {
+			if _, err := stA.applyPatch(uiSettings{Lang: &s}); err != nil {
 				t.Errorf("stA: %v", err)
 			}
 		}
@@ -263,7 +242,7 @@ func TestSettingsConcurrentWriters(t *testing.T) {
 	go func() {
 		defer wg2.Done()
 		for range 10 {
-			if _, _, err := stB.setSessionDays(42); err != nil {
+			if err := stB.setSessionDays(42); err != nil {
 				t.Errorf("stB: %v", err)
 			}
 		}
@@ -282,29 +261,25 @@ func TestSettingsConcurrentWriters(t *testing.T) {
 		t.Fatalf("lost unknown field: %s", raw)
 	}
 	if parsed.ui.Lang == nil || *parsed.ui.Lang != "it" || parsed.ui.Theme == nil || *parsed.ui.Theme != "dark" ||
-		parsed.ui.Processes == nil || parsed.ui.Terminal == nil || parsed.sessionDays == nil || *parsed.sessionDays != 42 {
+		parsed.ui.Processes == nil || parsed.ui.Terminal == nil || parsed.days == nil || *parsed.days != 42 {
 		t.Fatalf("lost fields under concurrency: %s", raw)
 	}
 }
 
 func TestSettingsHTTPGuardsAndValidation(t *testing.T) {
 	home := t.TempDir()
-	audit, err := openAudit(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer audit.close()
+	audit := newAudit(t, home)
 	st := newSettingsStore(home, audit)
 	h := newHandler(&collector{}, st, nil, nil, nil, "nas.internal")
 
 	// Seed internal/private fields that GET /api/settings must NEVER expose.
-	if _, _, err := st.setSessionDays(77); err != nil {
+	if err := st.setSessionDays(77); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.update(func(cur *parsedSettings) (bool, error) {
+	if err := st.update(func(cur *parsedSettings) bool {
 		cur.raw["results"] = json.RawMessage(`{"nvme0n1":"SECRET_RESULT"}`)
 		cur.raw["privateExtra"] = json.RawMessage(`"SECRET_UNKNOWN"`)
-		return true, nil
+		return true
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -343,8 +318,7 @@ func TestSettingsHTTPGuardsAndValidation(t *testing.T) {
 			r.Header.Set("Content-Type", "application/json")
 		}
 		tc.mutate(r)
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
+		w := ask(h, r)
 		if w.Code != tc.want {
 			t.Errorf("%s guard: got %d, want %d", tc.method, w.Code, tc.want)
 		}
@@ -354,8 +328,7 @@ func TestSettingsHTTPGuardsAndValidation(t *testing.T) {
 	hostReq := terminalRequest("/api/settings")
 	hostReq.Host = "nas.internal:8080"
 	hostReq.Header.Set("Origin", "http://nas.internal:8080")
-	wHost := httptest.NewRecorder()
-	h.ServeHTTP(wHost, hostReq)
+	wHost := ask(h, hostReq)
 	if wHost.Code != 200 {
 		t.Fatalf("expected -terminal-host allowed, got %d", wHost.Code)
 	}
@@ -393,8 +366,7 @@ func TestSettingsHTTPGuardsAndValidation(t *testing.T) {
 		r.Method = http.MethodPut
 		r.Header.Set("Content-Type", "application/json")
 		r.Body = ioNop(bad)
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
+		w := ask(h, r)
 		want := 400
 		if len(bad) > 512 {
 			want = 413
@@ -410,8 +382,7 @@ func TestSettingsHTTPGuardsAndValidation(t *testing.T) {
 		r.Method = http.MethodPut
 		r.Header.Set("Content-Type", "application/json")
 		r.Body = ioNop(body)
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
+		w := ask(h, r)
 		return w
 	}
 	if w := put(`{"theme":"dark"}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"theme":"dark"`) {
@@ -432,14 +403,12 @@ func TestSettingsHTTPGuardsAndValidation(t *testing.T) {
 	// Page served via proxy omits /api/settings and /api/log endpoints.
 	proxyReq := terminalRequest("/")
 	proxyReq.Header.Set("Via", "1.1 proxy")
-	wProxy := httptest.NewRecorder()
-	h.ServeHTTP(wProxy, proxyReq)
+	wProxy := ask(h, proxyReq)
 	if bytes.Contains(wProxy.Body.Bytes(), []byte(`api/settings`)) {
 		t.Fatal("proxied page must not include api/settings")
 	}
 	directReq := terminalRequest("/")
-	wDirect := httptest.NewRecorder()
-	h.ServeHTTP(wDirect, directReq)
+	wDirect := ask(h, directReq)
 	if !bytes.Contains(wDirect.Body.Bytes(), []byte(`api/settings`)) {
 		t.Fatal("direct page missing api/settings")
 	}
@@ -449,19 +418,10 @@ func TestSettingsSessionDaysMigration(t *testing.T) {
 	// Case 1: Migrate days=30 from sessions.json to settings.json, preserving old & unknown fields.
 	t.Run("migrate_and_preserve", func(t *testing.T) {
 		home := t.TempDir()
-		audit, err := openAudit(home)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer audit.close()
+		audit := newAudit(t, home)
 
 		settingsPath := filepath.Join(home, ".config/lildashboard/settings.json")
-		if err := os.MkdirAll(filepath.Dir(settingsPath), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(settingsPath, []byte(`{"schedule":{"mode":"daily"},"since":"2027-01-01T08:00:00Z","unknown":"stay"}`), 0600); err != nil {
-			t.Fatal(err)
-		}
+		putFile(t, settingsPath, `{"schedule":{"mode":"daily"},"since":"2027-01-01T08:00:00Z","unknown":"stay"}`)
 		authPath := filepath.Join(home, ".local/share/lildashboard/auth/sessions.json")
 		if err := os.MkdirAll(filepath.Dir(authPath), 0700); err != nil {
 			t.Fatal(err)
@@ -469,18 +429,12 @@ func TestSettingsSessionDaysMigration(t *testing.T) {
 		hash := strings.Repeat("a", 64)
 		nowStr := time.Now().UTC().Format(time.RFC3339)
 		legacyAuth := fmt.Sprintf(`{"days":30,"sessions":[{"hash":%q,"created":%q,"lastUsed":%q,"chat":true}]}`, hash, nowStr, nowStr)
-		if err := os.WriteFile(authPath, []byte(legacyAuth), 0600); err != nil {
-			t.Fatal(err)
-		}
+		putFile(t, authPath, legacyAuth)
 
 		st := newSettingsStore(home, audit)
-		auth, err := openAuthWithStores(home, true, true, st, audit)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer auth.close()
-		if auth.daysValue() != 30 {
-			t.Fatalf("days = %d, want 30", auth.daysValue())
+		auth := newAuthWith(t, home, true, true, st, audit)
+		if days(auth) != 30 {
+			t.Fatalf("days = %d, want 30", days(auth))
 		}
 		if len(auth.sessions) != 1 || auth.sessions[0].Hash != hash || !auth.sessions[0].Chat {
 			t.Fatal("existing chat session lost during migration")
@@ -506,20 +460,11 @@ func TestSettingsSessionDaysMigration(t *testing.T) {
 	t.Run("migrate_zero", func(t *testing.T) {
 		home := t.TempDir()
 		authPath := filepath.Join(home, ".local/share/lildashboard/auth/sessions.json")
-		if err := os.MkdirAll(filepath.Dir(authPath), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(authPath, []byte(`{"days":0}`), 0600); err != nil {
-			t.Fatal(err)
-		}
+		putFile(t, authPath, `{"days":0}`)
 		st := newSettingsStore(home, nil)
-		auth, err := openAuthWithStores(home, true, false, st, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer auth.close()
-		if d, ok := st.sessionDays(); !ok || d != 0 || auth.daysValue() != 0 {
-			t.Fatalf("days=0 lost: settings=(%d,%v) auth=%d", d, ok, auth.daysValue())
+		auth := newAuthWith(t, home, true, false, st, nil)
+		if d, ok := st.sessionDays(); !ok || d != 0 || days(auth) != 0 {
+			t.Fatalf("days=0 lost: settings=(%d,%v) auth=%d", d, ok, days(auth))
 		}
 	})
 
@@ -527,19 +472,13 @@ func TestSettingsSessionDaysMigration(t *testing.T) {
 	t.Run("settings_precedence", func(t *testing.T) {
 		home := t.TempDir()
 		settingsPath := filepath.Join(home, ".config/lildashboard/settings.json")
-		os.MkdirAll(filepath.Dir(settingsPath), 0700)
-		os.WriteFile(settingsPath, []byte(`{"sessionDays":14}`), 0600)
+		putFile(t, settingsPath, `{"sessionDays":14}`)
 		authPath := filepath.Join(home, ".local/share/lildashboard/auth/sessions.json")
-		os.MkdirAll(filepath.Dir(authPath), 0700)
-		os.WriteFile(authPath, []byte(`{"days":30}`), 0600)
+		putFile(t, authPath, `{"days":30}`)
 		st := newSettingsStore(home, nil)
-		auth, err := openAuthWithStores(home, true, false, st, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer auth.close()
-		if auth.daysValue() != 14 {
-			t.Fatalf("days = %d, want 14", auth.daysValue())
+		auth := newAuthWith(t, home, true, false, st, nil)
+		if days(auth) != 14 {
+			t.Fatalf("days = %d, want 14", days(auth))
 		}
 		aRaw, _ := os.ReadFile(authPath)
 		if strings.Contains(string(aRaw), `"days"`) {
@@ -551,25 +490,19 @@ func TestSettingsSessionDaysMigration(t *testing.T) {
 	t.Run("corrupt_settings_keeps_legacy", func(t *testing.T) {
 		home := t.TempDir()
 		settingsPath := filepath.Join(home, ".config/lildashboard/settings.json")
-		os.MkdirAll(filepath.Dir(settingsPath), 0700)
-		os.WriteFile(settingsPath, []byte(`{corrupt`), 0600)
+		putFile(t, settingsPath, `{corrupt`)
 		authPath := filepath.Join(home, ".local/share/lildashboard/auth/sessions.json")
-		os.MkdirAll(filepath.Dir(authPath), 0700)
-		os.WriteFile(authPath, []byte(`{"days":21}`), 0600)
+		putFile(t, authPath, `{"days":21}`)
 		st := newSettingsStore(home, nil)
-		auth, err := openAuthWithStores(home, true, false, st, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer auth.close()
-		if auth.daysValue() != 21 {
-			t.Fatalf("days = %d, want 21", auth.daysValue())
+		auth := newAuthWith(t, home, true, false, st, nil)
+		if days(auth) != 21 {
+			t.Fatalf("days = %d, want 21", days(auth))
 		}
 		if err := auth.setDays(10); err == nil {
 			t.Fatal("expected setDays to fail when settings.json is corrupt")
 		}
-		if auth.daysValue() != 21 {
-			t.Fatalf("in-memory days changed on failed save: %d", auth.daysValue())
+		if days(auth) != 21 {
+			t.Fatalf("in-memory days changed on failed save: %d", days(auth))
 		}
 		if raw, _ := os.ReadFile(settingsPath); string(raw) != `{corrupt` {
 			t.Fatalf("corrupt settings.json overwritten: %q", raw)

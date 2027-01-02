@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"lildashboard/internal/report"
 	"lildashboard/internal/smart"
 )
 
@@ -104,10 +105,10 @@ func saveReport(dir, name string, seq uint64, raw []byte, exit int, now int64) b
 	} else {
 		r.At = now
 	}
-	return publish(dir, name, smart.Sample{DiskSeq: seq, Reading: r})
+	// Weder das Original-JSON noch stderr landen auf der Platte oder im Journal.
+	return report.Write(filepath.Join(dir, name+".json"), smart.Sample{DiskSeq: seq, Reading: r}) == nil
 }
 
-// Weder das Original-JSON noch stderr landen auf der Platte oder im Journal.
 func parseReport(raw []byte, exit int) (smart.Reading, bool) {
 	var r smart.Reading
 	if exit == 3 {
@@ -173,17 +174,4 @@ func parseReport(raw []byte, exit int) (smart.Reading, bool) {
 		r.Cycles = report.Cycles
 	}
 	return r, r.Passed != nil || r.Critical != nil
-}
-
-func publish(dir, name string, s smart.Sample) bool {
-	f, err := os.CreateTemp(dir, ".reading-")
-	if err != nil {
-		return false
-	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(s)
-	if f.Close() != nil || err != nil || os.Chmod(f.Name(), 0644) != nil {
-		return false
-	}
-	return os.Rename(f.Name(), filepath.Join(dir, name+".json")) == nil
 }

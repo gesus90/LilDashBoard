@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"slices"
 	"sync"
 	"time"
 
@@ -229,7 +228,7 @@ func (h *chatHub) serve() (code int) {
 			h.chat.join(&c.view)
 			close(c.joined)
 		case c := <-h.leave:
-			h.conns = slices.DeleteFunc(h.conns, func(o *chatConn) bool { return o == c })
+			h.conns = without(h.conns, c)
 			h.chat.leave(&c.view)
 			if len(h.conns) > 0 {
 				break

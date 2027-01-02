@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -21,8 +22,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 const (
@@ -32,7 +34,6 @@ const (
 	maxDeviceUsers        = 8  // Linux-Benutzer je Browser
 	sessionCookieName     = "lildashboard_session"
 	sessionTokenBytes     = 32
-	sessionTokenLen       = 43 // base64.RawURLEncoding von 32 Byte
 	unlimitedCookieMaxAge = 400 * 86400
 	sessionTouchFlush     = time.Minute
 	sessionSweepEvery     = 30 * time.Second
@@ -86,10 +87,7 @@ type sessionRecord struct {
 func (s sessionRecord) signedIn() bool { return s.Chat || len(s.Users) > 0 }
 
 func (s sessionRecord) expired(days int, now time.Time) bool {
-	if days == 0 {
-		return false
-	}
-	return !now.Before(s.LastUsed.Add(time.Duration(days) * 24 * time.Hour))
+	return days != 0 && !now.Before(s.LastUsed.Add(time.Duration(days)*24*time.Hour))
 }
 
 func (s sessionRecord) expiresAt(days int) int64 {
@@ -103,15 +101,8 @@ func (s sessionRecord) cookieMaxAge(days int, now time.Time) int {
 	if days == 0 {
 		return unlimitedCookieMaxAge
 	}
-	rem := int(s.LastUsed.Add(time.Duration(days) * 24 * time.Hour).Sub(now).Seconds())
-	if rem < 1 {
-		return 1
-	}
-	limit := days * 86400
-	if rem > limit {
-		return limit
-	}
-	return rem
+	rest := s.LastUsed.Add(time.Duration(days) * 24 * time.Hour).Sub(now)
+	return max(1, min(int(rest.Seconds()), days*86400))
 }
 
 type sessionInfo struct {
@@ -139,7 +130,6 @@ type authStore struct {
 	audit          *auditLog
 	keepLegacyDays bool
 	now            func() time.Time
-	sweepEvery     time.Duration
 
 	mu         sync.Mutex
 	days       int
@@ -147,7 +137,7 @@ type authStore struct {
 	dirty      bool
 	lastSave   time.Time
 	closed     bool
-	stopCh     chan struct{}
+	stop       context.CancelFunc
 	wg         sync.WaitGroup
 	onRevoke   []func(ids []string, code int)
 	onDuration []func(days int)
@@ -161,90 +151,42 @@ func serviceAccount() string {
 	return ""
 }
 
-func openAuth(home string, hasChat, hasTerminal bool) (*authStore, error) {
-	return openAuthWithStores(home, hasChat, hasTerminal, newSettingsStore(home, nil), nil)
-}
-
-func openAuthWithStores(home string, hasChat, hasTerminal bool, settings *settingsStore, audit *auditLog) (*authStore, error) {
+func openAuth(home string, hasChat, hasTerminal bool, settings *settingsStore, audit *auditLog) (*authStore, error) {
 	if !filepath.IsAbs(home) {
 		return nil, errors.New("session store needs an absolute home directory")
 	}
-	base := filepath.Join(home, ".local/share/lildashboard/auth")
-	if err := os.MkdirAll(base, 0700); err != nil {
-		return nil, err
-	}
-	fi, err := os.Lstat(base)
-	if err != nil || !fi.IsDir() || fi.Mode().Perm()&0077 != 0 || fi.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return nil, errors.New("expected a private auth directory owned by the service user")
-	}
-	dir, err := os.Open(base)
+	dir, err := lockedDir(filepath.Join(home, ".local/share/lildashboard/auth"), "auth")
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		dir.Close()
-		return nil, errors.New("auth directory already in use")
-	}
-	a := &authStore{
-		dir:         dir,
-		path:        filepath.Join(base, "sessions.json"),
-		hasChat:     hasChat,
-		hasTerminal: hasTerminal,
-		settings:    settings,
-		audit:       audit,
-		now:         time.Now,
-		sweepEvery:  sessionSweepEvery,
-		days:        defaultSessionDays,
-		stopCh:      make(chan struct{}),
-	}
+	a := &authStore{dir: dir, path: filepath.Join(dir.Name(), "sessions.json"), hasChat: hasChat, hasTerminal: hasTerminal,
+		settings: settings, audit: audit, now: time.Now}
 	if err := a.load(); err != nil {
 		dir.Close()
 		return nil, err
 	}
-	a.startSweeper()
-	return a, nil
-}
-
-func (a *authStore) startSweeper() {
-	if a.sweepEvery <= 0 {
-		return
-	}
-	a.wg.Add(1)
-	go func() {
-		defer a.wg.Done()
-		tick := time.NewTicker(a.sweepEvery)
-		defer tick.Stop()
+	ctx, stop := context.WithCancel(context.Background())
+	a.stop = stop
+	a.wg.Go(func() {
 		for {
 			select {
-			case <-a.stopCh:
+			case <-ctx.Done():
 				return
-			case <-tick.C:
+			case <-time.After(sessionSweepEvery):
 				a.sweep()
 			}
 		}
-	}()
+	})
+	return a, nil
 }
 
 func (a *authStore) recordExpired(expired []sessionRecord, reason string) {
-	if a.audit == nil {
-		return
-	}
 	for _, s := range expired {
 		if s.Chat {
-			a.audit.record(auditEvent{
-				Event:   "chat.expired",
-				Scope:   "chat",
-				Outcome: "expired",
-				Reason:  reason,
-			})
+			a.audit.record(auditEvent{Event: "chat.expired", Scope: "chat", Outcome: "expired", Reason: reason})
 		}
 		if s.Terminal {
-			a.audit.record(auditEvent{
-				Event:   "terminal.expired",
-				Scope:   "terminal",
-				Outcome: "expired",
-				Reason:  reason,
-			})
+			a.audit.record(auditEvent{Event: "terminal.expired", Scope: "terminal", Outcome: "expired", Reason: reason})
 		}
 	}
 }
@@ -259,74 +201,50 @@ func (a *authStore) saveCurrentLocked() error {
 			data.Host = a.host
 		}
 	}
-	if a.keepLegacyDays || a.settings == nil {
-		d := a.days
-		data.Days = &d
+	if a.keepLegacyDays {
+		days := a.days
+		data.Days = &days
 	}
-	return a.saveDataLocked(data)
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	return replaceFile(a.path, append(raw, '\n'))
 }
 
 func (a *authStore) load() error {
-	days := defaultSessionDays
-	daysFromSettings := false
-	if a.settings != nil {
-		if d, ok := a.settings.sessionDays(); ok {
-			days = d
-			daysFromSettings = true
-		}
+	days, known := a.settings.sessionDays()
+	if !known {
+		days = defaultSessionDays
 	}
 	fi, err := os.Lstat(a.path)
 	if errors.Is(err, os.ErrNotExist) {
 		a.days = days
 		return nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return err
 	}
-	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0077 != 0 || fi.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+	if !fi.Mode().IsRegular() || !private(fi) {
 		return errors.New("expected a private session file owned by the service user")
 	}
-	f, err := os.Open(a.path)
+	raw, err := readLimited(a.path, 1<<20)
 	if err != nil {
-		return err
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, 1<<20))
-	if err != nil || len(raw) >= 1<<20 {
 		return errors.New("could not read session file")
 	}
 	var parsed authData
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return errors.New("invalid session file")
-	}
-	if parsed.Days != nil && (*parsed.Days < 0 || *parsed.Days > maxSessionDays) || parsed.Host != "" && !sessionHashPattern.MatchString(parsed.Host) {
+	if json.Unmarshal(raw, &parsed) != nil || parsed.Days != nil && (*parsed.Days < 0 || *parsed.Days > maxSessionDays) ||
+		parsed.Host != "" && !sessionHashPattern.MatchString(parsed.Host) {
 		return errors.New("invalid session file")
 	}
 	a.host = parsed.Host
-	rewritten := false
-	if daysFromSettings {
-		if parsed.Days != nil {
-			rewritten = true
-		}
-	} else if parsed.Days != nil {
+	rewritten := parsed.Days != nil // bis v1.8.2 stand die Dauer hier
+	if !known && parsed.Days != nil {
 		days = *parsed.Days
-		if a.settings != nil && !a.settings.hasStorageError() {
-			if _, _, err := a.settings.setSessionDays(days); err == nil {
-				rewritten = true
-				if a.audit != nil {
-					a.audit.record(auditEvent{
-						Event:   "settings.migrated",
-						Scope:   "settings",
-						Outcome: "ok",
-						Reason:  "session_days",
-						Changes: map[string]string{"sessionDays": strconv.Itoa(days)},
-					})
-				}
-			} else {
-				a.keepLegacyDays = true
-			}
+		if a.settings.hasStorageError() || a.settings.setSessionDays(days) != nil {
+			a.keepLegacyDays, rewritten = true, false
 		} else {
-			a.keepLegacyDays = true
+			a.audit.record(auditEvent{Event: "settings.migrated", Scope: "settings", Outcome: "ok", Reason: "session_days",
+				Changes: map[string]string{"sessionDays": strconv.Itoa(days)}})
 		}
 	}
 	now := a.now()
@@ -334,10 +252,7 @@ func (a *authStore) load() error {
 	seen := make(map[string]bool, 2*len(parsed.Sessions))
 	for _, s := range parsed.Sessions {
 		if s.ID == "" { // bis v1.8.8
-			if s.ID, err = newDeviceID(); err != nil {
-				return err
-			}
-			rewritten = true
+			s.ID, rewritten = randomHex(8), true
 		}
 		if !sessionHashPattern.MatchString(s.Hash) || !deviceIDPattern.MatchString(s.ID) || s.Created.IsZero() || s.LastUsed.IsZero() ||
 			(!s.Chat && !s.Terminal) || seen[s.Hash] || seen[s.ID] || len(s.Users) > maxDeviceUsers ||
@@ -399,53 +314,20 @@ func (a *authStore) bindHost(key string) {
 	a.recordExpired(gone, "restart")
 }
 
-func (a *authStore) saveDataLocked(data authData) error {
-	raw, err := json.Marshal(data)
-	if err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(a.dir.Name(), ".sessions-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	err = f.Chmod(0600)
-	if err == nil {
-		_, err = f.Write(append(raw, '\n'))
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, a.path); err != nil {
-		return err
-	}
-	_ = a.dir.Sync()
-	return nil
-}
-
 func (a *authStore) close() {
 	a.mu.Lock()
-	if a.closed {
-		a.mu.Unlock()
+	closed := a.closed
+	a.closed = true
+	a.mu.Unlock()
+	if closed {
 		return
 	}
-	a.closed = true
-	close(a.stopCh)
-	a.mu.Unlock()
+	a.stop()
 	a.wg.Wait()
 	a.mu.Lock()
 	if a.dirty {
-		if err := a.saveCurrentLocked(); err != nil {
+		if err := a.storeLocked(a.now()); err != nil {
 			log.Printf("auth: could not flush session file: %v", err)
-		} else {
-			a.dirty = false
 		}
 	}
 	a.mu.Unlock()
@@ -486,19 +368,18 @@ func (a *authStore) notifyDuration(days int) {
 	}
 }
 
-func generateSessionToken() (token, hash string, err error) {
-	var raw [sessionTokenBytes]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", "", err
-	}
-	token = base64.RawURLEncoding.EncodeToString(raw[:])
-	return token, hashSessionToken(token), nil
+// randomHex liefert n zufällige Bytes. rand.Read bricht bei einem Fehler selbst ab.
+func randomHex(n int) string {
+	raw := make([]byte, n)
+	rand.Read(raw)
+	return hex.EncodeToString(raw)
 }
 
-func newDeviceID() (string, error) {
-	var raw [8]byte
-	_, err := rand.Read(raw[:])
-	return hex.EncodeToString(raw[:]), err
+func generateSessionToken() (token, hash string) {
+	raw := make([]byte, sessionTokenBytes)
+	rand.Read(raw)
+	token = base64.RawURLEncoding.EncodeToString(raw)
+	return token, hashSessionToken(token)
 }
 
 func hashSessionToken(token string) string {
@@ -506,20 +387,13 @@ func hashSessionToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func readSessionCookie(r *http.Request) (token, hash string, present bool) {
-	var found []*http.Cookie
-	for _, c := range r.Cookies() {
-		if c.Name == sessionCookieName {
-			found = append(found, c)
-		}
-	}
-	if len(found) == 0 {
-		return "", "", false
-	}
+// readSessionCookie nimmt nur genau ein Token an, sonst bleibt beides leer.
+func readSessionCookie(r *http.Request) (token, hash string) {
+	found := r.CookiesNamed(sessionCookieName)
 	if len(found) != 1 || !sessionTokenPattern.MatchString(found[0].Value) {
-		return "", "", true
+		return "", ""
 	}
-	return found[0].Value, hashSessionToken(found[0].Value), true
+	return found[0].Value, hashSessionToken(found[0].Value)
 }
 
 func (a *authStore) findLocked(hash string) int {
@@ -554,6 +428,13 @@ func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, maxA
 	http.SetCookie(w, sessionCookie(r, token, maxAge))
 }
 
+// upgrade öffnet einen WebSocket und verlängert dabei den Cookie.
+func (a *authStore) upgrade(w http.ResponseWriter, r *http.Request, token string, rec sessionRecord, days int) (*websocket.Conn, error) {
+	cookie := sessionCookie(r, token, rec.cookieMaxAge(days, a.now()))
+	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second, CheckOrigin: sameOrigin}
+	return up.Upgrade(w, r, http.Header{"Set-Cookie": {cookie.String()}})
+}
+
 // Nur beim Abmelden und für abgelaufene Anmeldungen. Ein unbekanntes Token kann gerade erst
 // durch ein neues ersetzt worden sein, und der Browser hätte es dann mit gelöscht.
 func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
@@ -581,6 +462,10 @@ func (a *authStore) ownsChat(rec sessionRecord) bool { return rec.Chat || a.may(
 // einander abmelden.
 func (a *authStore) sameUser(x, y sessionRecord) bool {
 	return x.Chat && y.Chat || slices.ContainsFunc(a.accounts(x), func(name string) bool { return a.may(y, name) })
+}
+
+func (a *authStore) signedOutInfo() sessionInfo {
+	return sessionInfo{HasChat: a.hasChat, HasTerminal: a.hasTerminal}
 }
 
 func (a *authStore) infoFor(rec sessionRecord, days int) sessionInfo {
@@ -611,7 +496,7 @@ func (a *authStore) storeLocked(now time.Time) error {
 
 // lookup prüft den Cookie ohne LastUsed zu verschieben (passive Statusabfragen).
 func (a *authStore) lookup(r *http.Request) (token string, rec sessionRecord, days int, ok bool) {
-	token, hash, _ := readSessionCookie(r)
+	token, hash := readSessionCookie(r)
 	if hash == "" {
 		return "", sessionRecord{}, 0, false
 	}
@@ -672,19 +557,15 @@ func (a *authStore) touch(id string, now time.Time) (rec sessionRecord, days int
 	return rec, days, true
 }
 
-// expireIfNeeded entfernt eine abgelaufene Anmeldung und meldet, ob sie weg ist.
-func (a *authStore) expireIfNeeded(id string, now time.Time) bool {
+// expireIfNeeded entfernt eine abgelaufene Anmeldung.
+func (a *authStore) expireIfNeeded(id string, now time.Time) {
 	a.mu.Lock()
 	idx := a.indexLocked(id)
-	if idx < 0 {
+	if idx < 0 || !a.sessions[idx].expired(a.days, now) {
 		a.mu.Unlock()
-		return true
+		return
 	}
 	victim := a.sessions[idx]
-	if !victim.expired(a.days, now) {
-		a.mu.Unlock()
-		return false
-	}
 	a.sessions = slices.Delete(slices.Clone(a.sessions), idx, idx+1)
 	if err := a.storeLocked(now); err != nil {
 		log.Printf("auth: could not persist expired session removal: %v", err)
@@ -692,7 +573,6 @@ func (a *authStore) expireIfNeeded(id string, now time.Time) bool {
 	a.mu.Unlock()
 	a.recordExpired([]sessionRecord{victim}, "idle")
 	a.notifyRevoke([]string{id}, closeExpired)
-	return true
 }
 
 func (a *authStore) flush() {
@@ -772,17 +652,10 @@ func (a *authStore) room(r *http.Request) bool {
 // ohne Code öffnet (owner), muss genau in diesem Augenblick noch angemeldet sein. Sonst meldete sich
 // ein Gerät, das gerade abgemeldet wird, damit selbst wieder an.
 func (a *authStore) enroll(w http.ResponseWriter, r *http.Request, chat, owner bool) (rec sessionRecord, days int, err error) {
-	token, hash, err := generateSessionToken()
-	if err != nil {
-		return sessionRecord{}, 0, err
-	}
-	id, err := newDeviceID()
-	if err != nil {
-		return sessionRecord{}, 0, err
-	}
+	token, hash := generateSessionToken()
 	now := a.now()
-	_, old, _ := readSessionCookie(r)
-	rec = sessionRecord{ID: id, Created: now, Device: deviceName(r.UserAgent())}
+	_, old := readSessionCookie(r)
+	rec = sessionRecord{ID: randomHex(8), Created: now, Device: deviceName(r.UserAgent())}
 	a.mu.Lock()
 	known, orig, next := false, a.sessions, slices.Clone(a.sessions)
 	if idx := a.findLocked(old); old != "" && idx >= 0 {
@@ -935,23 +808,14 @@ func (a *authStore) reduce(id string, code int, change func(*sessionRecord) bool
 }
 
 func (a *authStore) setDays(days int) error {
-	if days < 0 || days > maxSessionDays {
-		return errors.New("days must be between 0 and 365")
-	}
-	if a.settings != nil {
-		if _, _, err := a.settings.setSessionDays(days); err != nil {
-			return err
-		}
+	if err := a.settings.setSessionDays(days); err != nil {
+		return err
 	}
 	now := a.now()
 	a.mu.Lock()
 	kept, expired := a.splitLocked(days, now)
 	origDays, origSessions, origKeep := a.days, a.sessions, a.keepLegacyDays
-	a.days = days
-	a.sessions = kept
-	if a.settings != nil {
-		a.keepLegacyDays = false
-	}
+	a.days, a.sessions, a.keepLegacyDays = days, kept, false
 	if err := a.storeLocked(now); err != nil {
 		a.days, a.sessions, a.keepLegacyDays = origDays, origSessions, origKeep
 		a.mu.Unlock()
@@ -964,41 +828,13 @@ func (a *authStore) setDays(days int) error {
 	return nil
 }
 
-func (a *authStore) daysValue() int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.days
-}
-
-// decodeDays akzeptiert exakt {"days": <Ganzzahl 0..365>}, keine Gleitkommazahlen,
-// Strings, doppelten Felder oder Zusatzparameter.
+// decodeDays akzeptiert exakt {"days": <Ganzzahl 0..365>}.
 func decodeDays(body []byte) (int, bool) {
-	dec := json.NewDecoder(bytes.NewReader(body))
-	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
+	obj, err := strictObject(body)
+	if err != nil || len(obj) != 1 {
 		return 0, false
 	}
-	seen := false
-	var raw json.RawMessage
-	for dec.More() {
-		k, err := dec.Token()
-		key, ok := k.(string)
-		if err != nil || !ok || key != "days" || seen || dec.Decode(&raw) != nil {
-			return 0, false
-		}
-		seen = true
-	}
-	if end, err := dec.Token(); err != nil || end != json.Delim('}') || dec.Decode(new(any)) != io.EOF || !seen {
-		return 0, false
-	}
-	text := strings.TrimSpace(string(raw))
-	if !sessionDaysPattern.MatchString(text) {
-		return 0, false
-	}
-	n, err := strconv.Atoi(text)
-	if err != nil || n < 0 || n > maxSessionDays {
-		return 0, false
-	}
-	return n, true
+	return decodeSessionDays(obj["days"])
 }
 
 func readStrictJSON(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
@@ -1030,20 +866,19 @@ func (a *authStore) signedIn(w http.ResponseWriter, r *http.Request) (token stri
 
 func (a *authStore) handleStatus(gate *terminalServer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := gate.checkGet(w, r, "/api/session"); !ok {
+		if !gate.checkGet(w, r, "/api/session") {
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
 		token, rec, days, ok := a.lookup(r)
 		if !ok {
-			json.NewEncoder(w).Encode(sessionInfo{HasChat: a.hasChat, HasTerminal: a.hasTerminal})
+			writeJSON(w, http.StatusOK, a.signedOutInfo())
 			return
 		}
 		if rec.Device == "" {
 			a.describe(rec.ID, deviceName(r.UserAgent()))
 		}
 		setSessionCookie(w, r, token, rec.cookieMaxAge(days, a.now()))
-		json.NewEncoder(w).Encode(a.infoFor(rec, days))
+		writeJSON(w, http.StatusOK, a.infoFor(rec, days))
 	}
 }
 
@@ -1084,26 +919,18 @@ func (a *authStore) handleDuration(gate *terminalServer) http.HandlerFunc {
 			return
 		}
 		if oldDays != days {
-			a.audit.record(auditEvent{
-				Event:   "settings.changed",
-				Scope:   "settings",
-				Outcome: "ok",
-				Peer:    peerString(ip),
-				Changes: map[string]string{
-					"sessionDays": formatTransition(strconv.Itoa(oldDays), strconv.Itoa(days), true),
-				},
-			})
+			a.audit.record(auditEvent{Event: "settings.changed", Scope: "settings", Outcome: "ok", Peer: peerString(ip),
+				Changes: map[string]string{"sessionDays": formatTransition(strconv.Itoa(oldDays), strconv.Itoa(days))}})
 		}
 		// Prüfen, ob die eigene Sitzung durch das Verkürzen sofort abgelaufen ist.
 		rec, days, stillValid := a.get(rec.ID)
-		w.Header().Set("Content-Type", "application/json")
 		if !stillValid {
 			clearSessionCookie(w, r)
-			json.NewEncoder(w).Encode(sessionInfo{HasChat: a.hasChat, HasTerminal: a.hasTerminal})
+			writeJSON(w, http.StatusOK, a.signedOutInfo())
 			return
 		}
 		setSessionCookie(w, r, token, rec.cookieMaxAge(days, a.now()))
-		json.NewEncoder(w).Encode(a.infoFor(rec, days))
+		writeJSON(w, http.StatusOK, a.infoFor(rec, days))
 	}
 }
 

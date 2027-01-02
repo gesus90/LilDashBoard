@@ -8,7 +8,6 @@ package main
 
 import (
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +16,7 @@ import (
 	"slices"
 	"sort"
 
+	"lildashboard/internal/report"
 	"lildashboard/internal/spd"
 )
 
@@ -68,7 +68,7 @@ func run(patterns []string, output string) error {
 		}
 		list = append(list, p)
 	}
-	return publish(output, spd.Report{Profiles: merge(list)})
+	return report.Write(output, spd.Report{Profiles: merge(list)})
 }
 
 // merge zählt gleiche Einträge zusammen, der häufigste steht vorn.
@@ -212,17 +212,4 @@ func crc16(b []byte) (crc uint16) {
 		}
 	}
 	return crc
-}
-
-func publish(name string, r spd.Report) error {
-	f, err := os.CreateTemp(filepath.Dir(name), ".timings-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(r)
-	if err := errors.Join(err, f.Close(), os.Chmod(f.Name(), 0o644)); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), name)
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -109,9 +108,7 @@ func TestZaiUsage(t *testing.T) {
 	if _, err := zaiUsage(ctx, file); !errors.Is(err, reason{code: "nokey"}) || calls != 0 {
 		t.Fatal("missing key should disable requests")
 	}
-	if err := os.WriteFile(file, []byte("fixture\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	putFile(t, file, "fixture\n")
 	if _, err := zaiUsage(ctx, file); !errors.Is(err, reason{"http:302", true}) || calls != 1 {
 		t.Fatalf("got %d requests, error %v", calls, err)
 	}

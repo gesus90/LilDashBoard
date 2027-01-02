@@ -1,13 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
-	"io"
 	"log"
 	"net/http"
 	"net/netip"
@@ -17,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -30,13 +26,12 @@ import (
 // und sich selbst etwas erlauben. Für weitere Geräte zeigt dann ein angemeldeter Browser einen Code,
 // der nur im Arbeitsspeicher steht.
 type chatServer struct {
-	gate     terminalServer
-	dir      *os.File
-	auth     *authStore
-	ownsAuth bool
-	options  chatOptions
-	linger   [2]time.Duration // Wartezeit ohne Browser: ohne und mit laufendem Auftrag
-	fresh    time.Duration
+	gate    terminalServer
+	dir     *os.File
+	auth    *authStore
+	options chatOptions
+	linger  [2]time.Duration // Wartezeit ohne Browser: ohne und mit laufendem Auftrag
+	fresh   time.Duration
 
 	mu      sync.Mutex
 	code    string
@@ -59,53 +54,25 @@ const (
 	pairingAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // ohne leicht verwechselbare Zeichen
 )
 
-func newChat(host, home, router, zai, agy, codex, claude string, shared *authStore) (*chatServer, error) {
+// newChat ergänzt options um den Arbeitsordner und die eigene Ablage.
+func newChat(host string, options chatOptions, auth *authStore) (*chatServer, error) {
 	if err := validatePrivateHost(host); err != nil {
 		return nil, err
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, err
-	}
-	if !filepath.IsAbs(home) {
+	if !filepath.IsAbs(options.home) {
 		return nil, errors.New("chat needs an absolute home directory")
 	}
-	path := filepath.Join(home, ".local/share/lildashboard/chat")
-	if err := os.MkdirAll(path, 0700); err != nil {
+	var err error
+	if options.cwd, err = os.Getwd(); err != nil {
 		return nil, err
 	}
-	fi, err := os.Lstat(path)
-	if err != nil || !fi.IsDir() || fi.Mode().Perm()&0077 != 0 || fi.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return nil, errors.New("expected a private chat directory owned by the service user")
-	}
-	dir, err := os.Open(path)
+	options.root = filepath.Join(options.home, ".local/share/lildashboard/chat")
+	dir, err := lockedDir(options.root, "chat")
 	if err != nil {
 		return nil, err
 	}
-	if err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		dir.Close()
-		return nil, errors.New("chat directory already in use")
-	}
-	ownsAuth := false
-	auth := shared
-	if auth == nil {
-		auth, err = openAuth(home, true, false)
-		if err != nil {
-			dir.Close()
-			return nil, err
-		}
-		ownsAuth = true
-	}
-	s := &chatServer{
-		gate:     terminalServer{host: host},
-		dir:      dir,
-		auth:     auth,
-		ownsAuth: ownsAuth,
-		linger:   [2]time.Duration{chatIdleLinger, chatBusyLinger},
-		fresh:    chatFresh,
-		conns:    map[*chatConn]bool{},
-		options:  chatOptions{cwd: cwd, home: home, root: path, router: router, zai: zai, agy: agy, codex: codex, claude: claude},
-	}
+	s := &chatServer{gate: terminalServer{host: host}, dir: dir, auth: auth, options: options,
+		linger: [2]time.Duration{chatIdleLinger, chatBusyLinger}, fresh: chatFresh, conns: map[*chatConn]bool{}}
 	auth.addRevokeHook(s.recheck)
 	auth.addDurationHook(s.notifyDuration)
 	if err := s.issue(); err != nil {
@@ -127,14 +94,11 @@ func (s *chatServer) close() {
 	s.mu.Unlock()
 	s.wg.Wait()
 	s.gate.close()
-	if s.dir != nil {
-		os.Remove(filepath.Join(s.dir.Name(), "login"))
-		s.dir.Close()
-	}
-	if s.ownsAuth && s.auth != nil {
-		s.auth.close()
-	}
+	os.Remove(s.codeFile())
+	s.dir.Close()
 }
+
+func (s *chatServer) codeFile() string { return filepath.Join(s.dir.Name(), "login") }
 
 // recheck folgt jeder Änderung an den Anmeldungen ids. Nur deren Verbindungen enden.
 func (s *chatServer) recheck(ids []string, code int) {
@@ -179,44 +143,22 @@ func (s *chatServer) issue() error {
 		return nil
 	}
 	code := rand.Text()
-	f, err := os.CreateTemp(s.dir.Name(), ".login-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	err = f.Chmod(0600)
-	if err == nil {
-		_, err = f.WriteString(code + "\n")
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err = os.Rename(f.Name(), filepath.Join(s.dir.Name(), "login")); err != nil {
+	if err := replaceFile(s.codeFile(), []byte(code+"\n")); err != nil {
 		return err
 	}
 	s.code = code
 	return nil
 }
 
-func (s *chatServer) clearCodeLocked() {
-	os.Remove(filepath.Join(s.dir.Name(), "login"))
+func (s *chatServer) clearCodeLocked() error {
 	s.code = ""
+	return os.Remove(s.codeFile())
 }
 
 func (s *chatServer) login(code string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.code == "" || subtle.ConstantTimeCompare([]byte(s.code), []byte(code)) != 1 {
-		return false
-	}
-	if os.Remove(filepath.Join(s.dir.Name(), "login")) != nil {
-		return false
-	}
-	s.code = ""
-	return true
+	return s.code != "" && subtle.ConstantTimeCompare([]byte(s.code), []byte(code)) == 1 && s.clearCodeLocked() == nil
 }
 
 // invite erzeugt den Code für ein weiteres Gerät. Ein früherer gilt dann nicht mehr.
@@ -246,28 +188,10 @@ func (s *chatServer) redeem(code string) bool {
 }
 
 func decodeLoginCode(body []byte) (string, bool) {
-	dec := json.NewDecoder(bytes.NewReader(body))
-	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
-		return "", false
-	}
-	seen := false
-	var code string
-	for dec.More() {
-		k, err := dec.Token()
-		key, ok := k.(string)
-		if err != nil || !ok || key != "code" || seen || dec.Decode(&code) != nil {
-			return "", false
-		}
-		seen = true
-	}
-	if end, err := dec.Token(); err != nil || end != json.Delim('}') || dec.Decode(new(any)) != io.EOF || !seen {
-		return "", false
-	}
+	obj, err := strictObject(body)
+	code, ok := strictValue[string](obj["code"])
 	code = strings.TrimSpace(code)
-	if code == "" || len(code) > 128 {
-		return "", false
-	}
-	return code, true
+	return code, err == nil && ok && len(obj) == 1 && code != "" && len(code) <= 128
 }
 
 // handleLogin tauscht einen Einmalcode gegen ein eigenes, gehasht gespeichertes Sitzungstoken
@@ -275,10 +199,6 @@ func decodeLoginCode(body []byte) (string, bool) {
 func (s *chatServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ip, ok := s.gate.checkMutate(w, r, "/api/chat/login")
 	if !ok {
-		return
-	}
-	if s.auth == nil {
-		http.Error(w, "chat unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	body, ok := readStrictJSON(w, r, 256)
@@ -342,8 +262,7 @@ func (s *chatServer) admit(w http.ResponseWriter, r *http.Request, ip netip.Addr
 		return
 	}
 	s.auth.audit.record(auditEvent{Event: "chat.login", Scope: "chat", Outcome: "ok", Peer: peerString(ip)})
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(s.auth.infoFor(rec, days))
+	writeJSON(w, http.StatusOK, s.auth.infoFor(rec, days))
 }
 
 // handleCode zeigt einem angemeldeten Browser den Code für ein weiteres Gerät.
@@ -362,8 +281,7 @@ func (s *chatServer) handleCode(w http.ResponseWriter, r *http.Request) {
 	}
 	code, until := s.invite(rec.ID)
 	s.auth.audit.record(auditEvent{Event: "chat.code", Scope: "chat", Outcome: "ok", Peer: peerString(ip)})
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(chatFields{"code": code, "expiresAt": until.UnixMilli()})
+	writeJSON(w, http.StatusOK, chatFields{"code": code, "expiresAt": until.UnixMilli()})
 }
 
 // attach bringt den Browser in den gemeinsamen Chat und startet ihn bei Bedarf.
@@ -436,7 +354,7 @@ func (s *chatServer) unregister(c *chatConn) {
 }
 
 func (s *chatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.gate.checkWS(w, r, "/api/chat"); !ok {
+	if _, ok := s.gate.checkMutate(w, r, "/api/chat"); !ok {
 		return
 	}
 	token, rec, days, ok := s.auth.signedIn(w, r)
@@ -447,9 +365,7 @@ func (s *chatServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	hdr := http.Header{"Set-Cookie": {sessionCookie(r, token, rec.cookieMaxAge(days, s.auth.now())).String()}}
-	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second, CheckOrigin: sameOrigin}
-	ws, err := up.Upgrade(w, r, hdr)
+	ws, err := s.auth.upgrade(w, r, token, rec, days)
 	if err != nil {
 		return
 	}

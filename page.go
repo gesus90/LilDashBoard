@@ -8,7 +8,9 @@ import (
 	"html"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 )
 
 //go:embed web chat terminal lang fonts/*.txt brand/opencode.svg licenses/xterm.txt licenses/xterm-addon-fit.txt
@@ -53,6 +55,19 @@ func cspHash(s string) string {
 	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 }
 
+// pageParts sind Platzhalter und Inhalte, die in jeder Seite gleich sind. Die Schriften gut zu
+// packen dauert, deshalb entstehen sie nur einmal.
+var pageParts = sync.OnceValue(func() []string {
+	font := func(family, note string, glyphs map[rune]*dotGlyph) string {
+		return "data:font/woff;base64," + base64.StdEncoding.EncodeToString(dotFont(family, note, glyphs))
+	}
+	glyphs, icons := dotGlyphs()
+	return append(append(icons, logoSVGs()...), "/*VERSION*/", html.EscapeString(version), "/*NOSCRIPT*/", noscriptHTML(), "/*TEXTS*/", scriptJSON(pageTexts()),
+		"/*FONT*/", font("LilDots", "", glyphs), "/*FONT-ZH*/", font("LilDotsZH", hanNote, hanGlyphs("zh")), "/*FONT-JA*/", font("LilDotsJA", hanNote, hanGlyphs("ja")),
+		"/*LOGO-LIGHT*/", logoURI(logoLight, 1), "/*LOGO-DARK*/", logoURI(logoDark, 1),
+		"/*ICON-LIGHT*/", logoURI(logoLight, faviconGrow), "/*ICON-DARK*/", logoURI(logoDark, faviconGrow))
+})
+
 // pageOptions sagt, was die Seite anbietet.
 type pageOptions struct {
 	demo     bool // statischer Export, in dem demo.js statt des Servers die Werte liefert
@@ -65,9 +80,6 @@ type pageOptions struct {
 // buildPage setzt die Seite zusammen, dazu die Richtlinie, was sie laden darf: nur
 // genau dieses CSS und JavaScript, nichts von außen.
 func buildPage(o pageOptions) (page []byte, csp string) {
-	font := func(family, note string, glyphs map[rune]*dotGlyph) string {
-		return "data:font/woff;base64," + base64.StdEncoding.EncodeToString(dotFont(family, note, glyphs))
-	}
 	api := map[string]string{}
 	if o.settings {
 		api["settings"] = "api/settings"
@@ -75,12 +87,7 @@ func buildPage(o pageOptions) (page []byte, csp string) {
 	if o.log == "live" {
 		api["log"], api["session"], api["devices"] = "api/log", "api/session", "api/devices"
 	}
-	glyphs, icons := dotGlyphs()
-	fill := strings.NewReplacer(append(append(icons, logoSVGs()...), "/*VERSION*/", html.EscapeString(version), "/*NOSCRIPT*/", noscriptHTML(),
-		"/*FONT*/", font("LilDots", "", glyphs), "/*FONT-ZH*/", font("LilDotsZH", hanNote, hanGlyphs("zh")), "/*FONT-JA*/", font("LilDotsJA", hanNote, hanGlyphs("ja")),
-		"/*TEXTS*/", scriptJSON(pageTexts()), "/*API*/", scriptJSON(api), "/*LOG-STATE*/", scriptJSON(o.log),
-		"/*LOGO-LIGHT*/", logoURI(logoLight, 1), "/*LOGO-DARK*/", logoURI(logoDark, 1),
-		"/*ICON-LIGHT*/", logoURI(logoLight, faviconGrow), "/*ICON-DARK*/", logoURI(logoDark, faviconGrow))...)
+	fill := strings.NewReplacer(append(slices.Clone(pageParts()), "/*API*/", scriptJSON(api), "/*LOG-STATE*/", scriptJSON(o.log))...)
 
 	chatHTML, chatJS := chatPage(o.chat, o.demo)
 	parts := []string{"<!--CHAT-->", chatHTML, "/*CHAT-CODE*/", chatJS}

@@ -41,15 +41,11 @@ func signedInWith(auth *authStore, ck *http.Cookie) (sessionRecord, bool) {
 
 func TestAuthTokenHashingAndPerms(t *testing.T) {
 	home := t.TempDir()
-	auth, err := openAuth(home, true, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer auth.close()
+	auth := newAuth(t, home, true, true)
 
 	rec, ck := enrolled(t, auth, true, "")
-	if auth.daysValue() != defaultSessionDays {
-		t.Fatalf("default days = %d, want %d", auth.daysValue(), defaultSessionDays)
+	if days(auth) != defaultSessionDays {
+		t.Fatalf("default days = %d, want %d", days(auth), defaultSessionDays)
 	}
 	if ck.Name != sessionCookieName || !ck.HttpOnly || ck.SameSite != http.SameSiteStrictMode || ck.Path != "/api" || ck.MaxAge != 5*86400 {
 		t.Fatalf("unexpected cookie: %+v", ck)
@@ -57,8 +53,8 @@ func TestAuthTokenHashingAndPerms(t *testing.T) {
 	if ck.Secure {
 		t.Fatal("Secure must be false over HTTP")
 	}
-	if len(ck.Value) != sessionTokenLen {
-		t.Fatalf("token len = %d, want %d", len(ck.Value), sessionTokenLen)
+	if len(ck.Value) != 43 {
+		t.Fatalf("token len = %d, want %d", len(ck.Value), 43)
 	}
 	fi, err := os.Stat(auth.path)
 	if err != nil || fi.Mode().Perm() != 0600 {
@@ -79,17 +75,13 @@ func TestAuthTokenHashingAndPerms(t *testing.T) {
 		t.Fatal(err)
 	}
 	auth.close()
-	if _, err := openAuth(home, true, true); err == nil {
+	if _, err := openAuth(home, true, true, newSettingsStore(home, nil), nil); err == nil {
 		t.Fatal("accepted world-readable session file")
 	}
 }
 
 func TestAuthSecureCookieNoDowngrade(t *testing.T) {
-	auth, err := openAuth(t.TempDir(), true, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer auth.close()
+	auth := newAuth(t, t.TempDir(), true, false)
 	tlsReq := terminalRequest("/api/chat/login")
 	tlsReq.TLS = &tls.ConnectionState{}
 	w := httptest.NewRecorder()
@@ -116,10 +108,7 @@ func TestAuthSecureCookieNoDowngrade(t *testing.T) {
 func TestAuthExpirySlidingZeroAndShorten(t *testing.T) {
 	home := t.TempDir()
 	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
-	auth, err := openAuth(home, true, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	auth := newAuth(t, home, true, true)
 	auth.now = func() time.Time { return now }
 	var revoked []string
 	var revokedCode int
@@ -186,10 +175,7 @@ func TestAuthExpirySlidingZeroAndShorten(t *testing.T) {
 func TestAuthRestartPersistence(t *testing.T) {
 	home := t.TempDir()
 	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
-	auth1, err := openAuth(home, true, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	auth1 := newAuth(t, home, true, true)
 	auth1.now = func() time.Time { return now }
 	if err := auth1.setDays(30); err != nil {
 		t.Fatal(err)
@@ -207,15 +193,12 @@ func TestAuthRestartPersistence(t *testing.T) {
 	auth1.close()
 
 	// Simulated service restart.
-	auth2, err := openAuth(home, true, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	auth2 := newAuth(t, home, true, true)
 	later := now.Add(29 * 24 * time.Hour)
 	auth2.now = func() time.Time { return later }
 	defer auth2.close()
-	if auth2.daysValue() != 30 {
-		t.Fatalf("days lost on restart: %d", auth2.daysValue())
+	if days(auth2) != 30 {
+		t.Fatalf("days lost on restart: %d", days(auth2))
 	}
 	if got, ok := signedInWith(auth2, chatCookie); !ok || got.ID != chatRec.ID || !got.LastUsed.Equal(now) {
 		t.Fatalf("chat session lost or lastUsed not flushed on restart: ok=%v got=%+v", ok, got)
@@ -247,14 +230,8 @@ func TestAuthUpdateFrom188(t *testing.T) {
 	}
 	tokens := []string{strings.Repeat("a", 43), strings.Repeat("b", 43), strings.Repeat("c", 43)}
 	old := `{"sessions":[` + entry(tokens[0], `"chat":true`) + "," + entry(tokens[1], `"terminal":true`) + "," + entry(tokens[2], `"chat":true,"terminal":true`) + `]}`
-	if err := os.WriteFile(filepath.Join(dir, "sessions.json"), []byte(old), 0600); err != nil {
-		t.Fatal(err)
-	}
-	auth, err := openAuth(home, true, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer auth.close()
+	putFile(t, filepath.Join(dir, "sessions.json"), old)
+	auth := newAuth(t, home, true, true)
 	ids := map[string]bool{}
 	for i, token := range tokens {
 		rec, ok := signedInWith(auth, &http.Cookie{Name: sessionCookieName, Value: token})
@@ -285,11 +262,7 @@ func TestAuthUpdateFrom188(t *testing.T) {
 // Ein neues Gerät verdrängt kein anderes, auch nicht, wenn viele gleichzeitig kommen.
 func TestDeviceLimit(t *testing.T) {
 	home := t.TempDir()
-	auth, err := openAuth(home, true, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer auth.close()
+	auth := newAuth(t, home, true, true)
 	_, first := enrolled(t, auth, true, "")
 	results := make(chan error, 40)
 	for i := range cap(results) {
@@ -336,11 +309,7 @@ func TestDeviceLimit(t *testing.T) {
 // Ein untergeschobenes Token darf nach der Anmeldung nichts mehr wert sein, und wer damit
 // verbunden war, fliegt raus.
 func TestTokenFixation(t *testing.T) {
-	auth, err := openAuth(t.TempDir(), true, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer auth.close()
+	auth := newAuth(t, t.TempDir(), true, true)
 	renewed := 0
 	auth.addRevokeHook(func(ids []string, code int) {
 		if code == closeRenewed {
@@ -380,11 +349,7 @@ func TestTokenFixation(t *testing.T) {
 // LilChat ohne Code öffnet nur, wer genau dann noch angemeldet ist. Sonst meldete sich ein Gerät, das
 // gerade abgemeldet wird, mit einer gleichzeitigen Anfrage selbst wieder an.
 func TestChatWithoutCode(t *testing.T) {
-	auth, err := openAuth(t.TempDir(), true, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer auth.close()
+	auth := newAuth(t, t.TempDir(), true, true)
 	auth.account = "owner"
 	open := func(ck *http.Cookie) (*http.Cookie, error) {
 		r, w := terminalRequest("/api/chat/console"), httptest.NewRecorder()
@@ -423,10 +388,7 @@ func TestChatWithoutCode(t *testing.T) {
 func TestSSHHostChange(t *testing.T) {
 	home := t.TempDir()
 	start := func(key string) *authStore {
-		auth, err := openAuth(home, true, true)
-		if err != nil {
-			t.Fatal(err)
-		}
+		auth := newAuth(t, home, true, true)
 		if key != "" {
 			auth.bindHost(key)
 		}
@@ -458,11 +420,7 @@ func TestSSHHostChange(t *testing.T) {
 
 // Nur Geräte desselben Linux-Benutzers sehen einander und können einander abmelden.
 func TestDevicesOfTheSameUser(t *testing.T) {
-	auth, err := openAuth(t.TempDir(), true, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer auth.close()
+	auth := newAuth(t, t.TempDir(), true, true)
 	auth.account = "owner"
 	chat, _ := enrolled(t, auth, true, "")
 	console, _ := enrolled(t, auth, false, "owner")
@@ -585,8 +543,7 @@ func TestAuthAndTerminalHTTPGuards(t *testing.T) {
 			r := terminalRequest(tc.path)
 			r.Method = tc.method
 			mutate(r)
-			w := httptest.NewRecorder()
-			h.ServeHTTP(w, r)
+			w := ask(h, r)
 			if w.Code != http.StatusForbidden {
 				t.Errorf("%s %s: expected 403, got %d", tc.method, tc.path, w.Code)
 			}
@@ -647,7 +604,7 @@ func TestAuthAndTerminalHTTPGuards(t *testing.T) {
 		t.Fatalf("SSH session lost after chat login: %+v", got)
 	}
 	guest.want(200, "PUT", "/api/session/duration", `{"days":365}`)
-	if d.auth.daysValue() != 365 {
+	if days(d.auth) != 365 {
 		t.Fatal("chat login could not update the duration")
 	}
 

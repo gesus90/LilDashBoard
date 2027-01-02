@@ -19,8 +19,8 @@ func TestSample(t *testing.T) {
 		t.Fatal("wrong counters")
 	}
 	dir := t.TempDir()
-	if !publish(dir, "nvme0n1", smart.Sample{DiskSeq: 14, Reading: r}) {
-		t.Fatal("publish")
+	if !saveReport(dir, "nvme0n1", 14, raw, 0, 1) {
+		t.Fatal("not saved")
 	}
 	b, err := os.ReadFile(dir + "/nvme0n1.json")
 	if err != nil || strings.Contains(string(b), "PRIVATE") || !strings.Contains(string(b), `"diskSeq":14`) {

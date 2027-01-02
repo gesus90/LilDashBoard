@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -114,6 +115,22 @@ func lenient(err error) error {
 	return err
 }
 
+// without liefert list ohne x und lässt das Original unberührt.
+func without[T comparable](list []T, x T) []T {
+	return slices.DeleteFunc(slices.Clone(list), func(o T) bool { return o == x })
+}
+
+// inOrder vergleicht nach dem Platz in order, Unbekanntes steht alphabetisch dahinter.
+func inOrder(order ...string) func(a, b string) int {
+	rank := func(s string) int {
+		if i := slices.Index(order, s); i >= 0 {
+			return i
+		}
+		return len(order)
+	}
+	return func(a, b string) int { return cmp.Or(rank(a)-rank(b), strings.Compare(a, b)) }
+}
+
 var agentSession = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 // ---------------------------------------------------------------- Prozesse
@@ -150,11 +167,7 @@ func startChild(cmd *exec.Cmd) (<-chan struct{}, error) {
 
 // agentCommand sucht das Programm wie die Verbrauchsabfrage. Die Umgebung ist
 // neu, damit keine Einstellungen oder Schlüssel des Dienstes mitgehen.
-func agentCommand(o chatOptions, name string, env []string, args ...string) (*exec.Cmd, error) {
-	return agentCommandContext(context.Background(), o, name, env, args...)
-}
-
-func agentCommandContext(ctx context.Context, o chatOptions, name string, env []string, args ...string) (*exec.Cmd, error) {
+func agentCommand(ctx context.Context, o chatOptions, name string, env []string, args ...string) (*exec.Cmd, error) {
 	cmd, err := toolCommand(ctx, name, args...)
 	if err != nil {
 		return nil, err
@@ -294,16 +307,7 @@ func (s *chatStore) save() error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(s.path), ".agents-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(raw)
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), s.path)
+	return replaceFile(s.path, raw)
 }
 
 func (s *chatStore) all() []chatSummary {

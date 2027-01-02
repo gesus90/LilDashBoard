@@ -34,8 +34,7 @@ func TestChatPage(t *testing.T) {
 			if proxy {
 				r.Header.Set("Via", "")
 			}
-			w := httptest.NewRecorder()
-			h.ServeHTTP(w, r)
+			w := ask(h, r)
 			page := w.Body.String()
 			if !strings.Contains(page, `href="#chat"`) || !strings.Contains(page, `id="chat"`) || strings.Contains(w.Header().Get("Content-Security-Policy"), "unsafe-inline") {
 				t.Fatal("missing chat navigation or unsafe page")
@@ -92,12 +91,8 @@ func TestChatGate(t *testing.T) {
 
 func TestChatLogin(t *testing.T) {
 	dir := t.TempDir()
-	s, err := newChat("", dir, "off", "off", "off", "off", "off", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.close()
-	if second, err := newChat("", dir, "off", "off", "off", "off", "off", nil); err == nil {
+	s := newTestChat(t, offline(dir), nil)
+	if second, err := newChat("", offline(dir), s.auth); err == nil {
 		second.close()
 		t.Fatal("second server overwrote login")
 	}
@@ -109,7 +104,7 @@ func TestChatLogin(t *testing.T) {
 	if len(code) < 26 || s.login("wrong") || !s.login(code) || s.login(code) || readString(file) != "" {
 		t.Fatal("invalid one-time code lifecycle")
 	}
-	if err = s.issue(); err != nil || readString(file) == code || s.login(code) {
+	if err := s.issue(); err != nil || readString(file) == code || s.login(code) {
 		t.Fatal("code replay")
 	}
 }
@@ -214,11 +209,9 @@ func TestChatSocket(t *testing.T) {
 	}
 	t.Setenv("PATH", home)
 	t.Setenv("OPENCODE_CONFIG", "not inherited")
-	s, err := newChat("", home, filepath.Join(home, "router"), filepath.Join(home, "zai"), "off", "off", "off", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.linger = [2]time.Duration{}
+	options := offline(home)
+	options.router, options.zai = filepath.Join(home, "router"), filepath.Join(home, "zai")
+	s := newTestChat(t, options, nil)
 	server := httptest.NewServer(newHandler(&collector{}, nil, nil, nil, s, ""))
 	defer server.Close()
 	defer s.close()
@@ -523,9 +516,7 @@ func TestChatClient(t *testing.T) {
 	_, script := chatPage(chatLive, false)
 	script = pageSection(t, "// Ein Punktzeichen", "function dec(") + pageSection(t, "// ---- Sitzungsdauer", "// ---- Angemeldete") + script
 	file := filepath.Join(t.TempDir(), "chat.js")
-	if err := os.WriteFile(file, []byte(script), 0600); err != nil {
-		t.Fatal(err)
-	}
+	putFile(t, file, script)
 	if out, err := exec.Command(node, "testdata/chat.js", file).CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}

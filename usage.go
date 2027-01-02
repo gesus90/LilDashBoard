@@ -161,19 +161,6 @@ func usageProviders(agy, codex, claude, zai, router string) (list []*provider) {
 	return list
 }
 
-func (p *provider) run(ctx context.Context) {
-	tick := time.NewTicker(usageEvery)
-	defer tick.Stop()
-	for {
-		p.poll(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-	}
-}
-
 func (p *provider) poll(ctx context.Context) {
 	limited, cancel := context.WithTimeout(ctx, usageTimeout)
 	defer cancel()
@@ -266,10 +253,9 @@ func agyUsage(ctx context.Context, tool string) (usageData, error) {
 	cmd.Env = append(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
 	out, err := cmd.Output()
 	if err != nil {
-		var exit *exec.ExitError
 		if ctx.Err() != nil {
 			return usageData{}, ctx.Err()
-		} else if errors.As(err, &exit) && bytes.Contains(bytes.ToLower(exit.Stderr), []byte("sign in")) {
+		} else if agySignedOut(err) {
 			return usageData{}, errNoLogin
 		}
 		return usageData{}, reason{"error:agy", true}
@@ -301,6 +287,12 @@ func agyUsage(ctx context.Context, tool string) (usageData, error) {
 		return usageData{}, errAnswer
 	}
 	return usageData{Resets: &usageResets{Count: none, Note: "bothunreported"}, Windows: []usageWindow{five, week}}, nil
+}
+
+// agySignedOut erkennt an der Fehlerausgabe von agy, dass die Anmeldung fehlt.
+func agySignedOut(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && bytes.Contains(bytes.ToLower(exit.Stderr), []byte("sign in"))
 }
 
 // codexUsage fragt "codex app-server" über JSON-Zeilen nach den Rate-Limits. Das
@@ -436,9 +428,7 @@ func spanLabel(mins int64) string {
 }
 
 // usageClient folgt keinen Weiterleitungen, damit Tokens nur ans Ziel gehen.
-var usageClient = &http.Client{
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
+var usageClient = &http.Client{CheckRedirect: noRedirect}
 
 // usageGet liest JSON von einer festen Adresse. denied gilt bei Status 401.
 func usageGet(ctx context.Context, url, authorization string, denied reason, out any) error {

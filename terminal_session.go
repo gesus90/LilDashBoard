@@ -353,7 +353,7 @@ func (ps *ptySession) removeLocked(c *terminalClient) {
 		return
 	}
 	c.closed, c.queue = true, nil
-	ps.clients = slices.DeleteFunc(slices.Clone(ps.clients), func(o *terminalClient) bool { return o == c })
+	ps.clients = without(ps.clients, c)
 	if ps.lead == c {
 		ps.lead = nil
 		if len(ps.clients) > 0 {

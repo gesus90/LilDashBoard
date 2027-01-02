@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"cmp"
-	"encoding/json"
 	"math"
 	"net/http"
 	"os"
@@ -82,11 +81,11 @@ func (d *driveReader) alerts(w http.ResponseWriter, _ *http.Request) {
 			}
 		}
 	}
-	w.Header().Set("Content-Type", "application/json")
+	status := http.StatusOK
 	if pending && list == nil {
-		w.WriteHeader(http.StatusAccepted)
+		status = http.StatusAccepted
 	}
-	json.NewEncoder(w).Encode(struct {
+	writeJSON(w, status, struct {
 		Pending bool    `json:"pending"`
 		Alerts  []alert `json:"alerts"`
 	}{pending, alerts})
@@ -98,11 +97,11 @@ func (d *driveReader) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	if d.types != nil {
 		counting = d.types.fill(list)
 	}
-	w.Header().Set("Content-Type", "application/json")
+	status := http.StatusOK
 	if pending && list == nil {
-		w.WriteHeader(http.StatusAccepted)
+		status = http.StatusAccepted
 	}
-	json.NewEncoder(w).Encode(struct {
+	writeJSON(w, status, struct {
 		Now     int64       `json:"now"`
 		Pending bool        `json:"pending"`
 		Drives  []drive     `json:"drives"`

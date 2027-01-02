@@ -416,9 +416,7 @@ type agyPosition struct{ message, part int }
 
 func (r *agyRun) message(role string) *chatMessage {
 	if len(r.messages) == 0 || r.messages[len(r.messages)-1].Info.Role != role {
-		m := chatMessage{Parts: []chatPart{}}
-		m.Info.Role = role
-		r.messages = append(r.messages, m)
+		r.messages = append(r.messages, newMessage(role))
 	}
 	return &r.messages[len(r.messages)-1]
 }

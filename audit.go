@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,68 +12,35 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
 const (
 	auditMaxFileBytes = 256 << 10 // 256 KiB je Datei
 	auditMaxBackups   = 3         // gesamt höchstens ~1 MiB (aktiv + 3 Rotationen)
-	auditDefaultLimit = 100
-	auditMaxLimit     = 200
+	auditShown        = 100       // Einträge in den Einstellungen
 )
 
 var (
-	validAuditEvents = map[string]bool{
-		"chat.login":            true,
-		"chat.login_failed":     true,
-		"chat.logout":           true,
-		"chat.expired":          true,
-		"chat.code":             true,
-		"terminal.start":        true,
-		"terminal.login":        true,
-		"terminal.login_failed": true,
-		"terminal.logout":       true,
-		"terminal.expired":      true,
-		"settings.changed":      true,
-		"settings.migrated":     true,
-	}
-	validAuditScopes = map[string]bool{
-		"chat":     true,
-		"terminal": true,
-		"settings": true,
-	}
-	validAuditOutcomes = map[string]bool{
-		"":             true,
-		"ok":           true,
-		"failed":       true,
-		"rate_limited": true,
-		"expired":      true,
-	}
-	validAuditReasons = map[string]bool{
-		"":                 true,
-		"invalid_code":     true,
-		"invalid_request":  true,
-		"rate_limit":       true,
-		"limit":            true,
-		"ssh_start":        true,
-		"ssh_auth_or_conn": true,
-		"ssh_exit":         true,
-		"closed":           true,
-		"logout":           true,
-		"revoked":          true,
-		"devices":          true,
-		"idle":             true,
-		"shortened":        true,
-		"evicted":          true,
-		"restart":          true,
-		"error":            true,
-		"session_days":     true,
-	}
+	auditEvents = words("chat.login chat.login_failed chat.logout chat.expired chat.code terminal.start terminal.login " +
+		"terminal.login_failed terminal.logout terminal.expired settings.changed settings.migrated")
+	auditScopes   = words("chat terminal settings")
+	auditOutcomes = words("ok failed rate_limited expired")
+	auditReasons  = words("invalid_code invalid_request rate_limit limit ssh_start ssh_auth_or_conn ssh_exit closed logout revoked " +
+		"devices idle shortened restart error session_days")
 	auditChangeKeyPattern = regexp.MustCompile(`^[a-z][a-zA-Z0-9._]{0,31}$`)
 	auditChangeValPattern = regexp.MustCompile(`^[a-zA-Z0-9._:, >-]{1,64}$`)
 )
+
+func words(list string) map[string]bool {
+	out := map[string]bool{}
+	for _, word := range strings.Fields(list) {
+		out[word] = true
+	}
+	return out
+}
 
 // auditEvent enthält ausschließlich feste Ereigniskürzel, die IP und geprüfte
 // Einstellungswerte. Passwörter, Tokens, Codes, Keys, Benutzernamen sowie Chat-
@@ -90,34 +56,20 @@ type auditEvent struct {
 }
 
 func sanitizeAuditEvent(ev auditEvent, now time.Time) (auditEvent, bool) {
-	if !validAuditEvents[ev.Event] || !validAuditScopes[ev.Scope] ||
-		!validAuditOutcomes[ev.Outcome] || !validAuditReasons[ev.Reason] {
+	if !auditEvents[ev.Event] || !auditScopes[ev.Scope] || ev.Outcome != "" && !auditOutcomes[ev.Outcome] || ev.Reason != "" && !auditReasons[ev.Reason] {
 		return auditEvent{}, false
 	}
-	out := auditEvent{
-		Time:    now.UTC().Format("2006-01-02T15:04:05.000Z"),
-		Event:   ev.Event,
-		Scope:   ev.Scope,
-		Outcome: ev.Outcome,
-		Reason:  ev.Reason,
-	}
-	if ev.Peer != "" {
-		if ip, err := netip.ParseAddr(ev.Peer); err == nil {
-			out.Peer = ip.Unmap().WithZone("").String()
+	ev.Time = now.UTC().Format("2006-01-02T15:04:05.000Z")
+	ip, _ := netip.ParseAddr(ev.Peer)
+	ev.Peer = peerString(ip)
+	changes := map[string]string{}
+	for k, v := range ev.Changes {
+		if auditChangeKeyPattern.MatchString(k) && auditChangeValPattern.MatchString(v) {
+			changes[k] = v
 		}
 	}
-	if len(ev.Changes) > 0 {
-		clean := make(map[string]string, len(ev.Changes))
-		for k, v := range ev.Changes {
-			if auditChangeKeyPattern.MatchString(k) && auditChangeValPattern.MatchString(v) {
-				clean[k] = v
-			}
-		}
-		if len(clean) > 0 {
-			out.Changes = clean
-		}
-	}
-	return out, true
+	ev.Changes = changes // leer fehlt es im Protokoll
+	return ev, true
 }
 
 // auditLog schreibt fortlaufende Ereignisse als JSONL (Modus 0600) in
@@ -140,12 +92,8 @@ func openAudit(home string) (*auditLog, error) {
 		return nil, errors.New("audit log needs an absolute home directory")
 	}
 	dir := filepath.Join(home, ".local/share/lildashboard/log")
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := privateDir(dir, "log"); err != nil {
 		return nil, err
-	}
-	fi, err := os.Lstat(dir)
-	if err != nil || !fi.IsDir() || fi.Mode().Perm()&0077 != 0 || fi.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return nil, errors.New("expected a private log directory owned by the service user")
 	}
 	a := &auditLog{
 		dir:        dir,
@@ -164,27 +112,23 @@ func (a *auditLog) backupPath(n int) string {
 	return filepath.Join(a.dir, "events."+strconv.Itoa(n)+".jsonl")
 }
 
-func checkPrivateLogFile(path string) (int64, bool, error) {
+// auditFileSize liefert 0, wenn es die Datei noch nicht gibt.
+func auditFileSize(path string) (int64, error) {
 	fi, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, false, nil
+		return 0, nil
+	} else if err != nil {
+		return 0, err
 	}
-	if err != nil {
-		return 0, false, err
+	if !fi.Mode().IsRegular() || !private(fi) {
+		return 0, errors.New("expected a private log file owned by the service user")
 	}
-	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0077 != 0 || fi.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return 0, true, errors.New("expected a private log file owned by the service user")
-	}
-	return fi.Size(), true, nil
+	return fi.Size(), nil
 }
 
-func (a *auditLog) openActiveLocked() error {
-	size, exists, err := checkPrivateLogFile(a.path)
-	if err != nil {
+func (a *auditLog) openActiveLocked() (err error) {
+	if a.size, err = auditFileSize(a.path); err != nil {
 		return err
-	}
-	if !exists {
-		size = 0
 	}
 	f, err := os.OpenFile(a.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
@@ -195,28 +139,20 @@ func (a *auditLog) openActiveLocked() error {
 		return err
 	}
 	a.file = f
-	a.size = size
 	return nil
 }
 
 func (a *auditLog) rotateLocked() error {
-	if a.file != nil {
-		_ = a.file.Close()
-		a.file = nil
-	}
-	if a.maxBackups > 0 {
-		_ = os.Remove(a.backupPath(a.maxBackups))
-		for i := a.maxBackups - 1; i >= 1; i-- {
-			src, dst := a.backupPath(i), a.backupPath(i+1)
-			if err := os.Rename(src, dst); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
+	a.file.Close()
+	a.file = nil
+	for i := a.maxBackups - 1; i >= 0; i-- { // die älteste wird überschrieben
+		src := a.path
+		if i > 0 {
+			src = a.backupPath(i)
 		}
-		if err := os.Rename(a.path, a.backupPath(1)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := os.Rename(src, a.backupPath(i+1)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-	} else {
-		_ = os.Remove(a.path)
 	}
 	return a.openActiveLocked()
 }
@@ -225,56 +161,37 @@ func (a *auditLog) record(ev auditEvent) {
 	if a == nil {
 		return
 	}
-	now := time.Now()
-	if a.now != nil {
-		now = a.now()
-	}
-	clean, ok := sanitizeAuditEvent(ev, now)
-	if !ok {
-		return
-	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	clean, ok := sanitizeAuditEvent(ev, a.now())
 	line, err := json.Marshal(clean)
-	if err != nil || bytes.ContainsAny(line, "\r\n") {
+	if !ok || err != nil || a.closed {
 		return
 	}
 	line = append(line, '\n')
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.closed {
+	if a.file == nil && a.openActiveLocked() != nil {
 		return
 	}
-	if a.file == nil {
-		if err := a.openActiveLocked(); err != nil {
-			return
-		}
+	if a.size > 0 && a.size+int64(len(line)) > a.maxBytes && a.rotateLocked() != nil {
+		return
 	}
-	if a.maxBytes > 0 && a.size > 0 && a.size+int64(len(line)) > a.maxBytes {
-		if err := a.rotateLocked(); err != nil {
-			return
-		}
-	}
-	n, err := a.file.Write(line)
-	if err == nil {
+	if n, err := a.file.Write(line); err == nil {
 		a.size += int64(n)
 	}
 }
 
 func (a *auditLog) close() {
-	if a == nil {
-		return
-	}
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.closed = true
 	if a.file != nil {
-		_ = a.file.Close()
+		a.file.Close()
 		a.file = nil
 	}
-	a.mu.Unlock()
 }
 
-func (a *auditLog) readFileEvents(path string, capBytes int64) []auditEvent {
-	size, exists, err := checkPrivateLogFile(path)
-	if err != nil || !exists || size == 0 {
+func (a *auditLog) readFileEvents(path string) (out []auditEvent) {
+	if size, err := auditFileSize(path); err != nil || size == 0 {
 		return nil
 	}
 	f, err := os.Open(path)
@@ -282,69 +199,36 @@ func (a *auditLog) readFileEvents(path string, capBytes int64) []auditEvent {
 		return nil
 	}
 	defer f.Close()
-	if capBytes <= 0 {
-		capBytes = auditMaxFileBytes
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, capBytes+4096))
-	if err != nil {
-		return nil
-	}
-	var out []auditEvent
-	scanner := bufio.NewScanner(bytes.NewReader(raw))
-	scanner.Buffer(make([]byte, 4096), 8192)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
+	lines := bufio.NewScanner(io.LimitReader(f, a.maxBytes+4096))
+	lines.Buffer(nil, 8192)
+	for lines.Scan() {
 		var ev auditEvent
-		if json.Unmarshal(line, &ev) != nil || !validAuditEvents[ev.Event] || !validAuditScopes[ev.Scope] {
-			continue
+		if json.Unmarshal(lines.Bytes(), &ev) == nil && auditEvents[ev.Event] && auditScopes[ev.Scope] {
+			out = append(out, ev)
 		}
-		out = append(out, ev)
 	}
 	return out
 }
 
+// recent liefert die letzten Einträge, den neuesten zuerst.
 func (a *auditLog) recent(limit int) []auditEvent {
-	if a == nil {
-		return []auditEvent{}
-	}
-	if limit <= 0 {
-		limit = auditDefaultLimit
-	}
-	if limit > auditMaxLimit {
-		limit = auditMaxLimit
-	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	capBytes := a.maxBytes
-	paths := make([]string, 0, a.maxBackups+1)
-	paths = append(paths, a.path)
-	for i := 1; i <= a.maxBackups; i++ {
-		paths = append(paths, a.backupPath(i))
-	}
-
-	entries := make([]auditEvent, 0, min(limit, 32))
-	for _, p := range paths {
-		if len(entries) >= limit {
-			break
+	entries := []auditEvent{}
+	for i, path := 0, a.path; i <= a.maxBackups && len(entries) < limit; i++ {
+		if i > 0 {
+			path = a.backupPath(i)
 		}
-		list := a.readFileEvents(p, capBytes)
+		list := a.readFileEvents(path)
 		slices.Reverse(list)
-		for _, ev := range list {
-			entries = append(entries, ev)
-			if len(entries) >= limit {
-				break
-			}
-		}
+		entries = append(entries, list...)
 	}
-	return entries
+	return entries[:min(len(entries), limit)]
 }
 
 func (a *auditLog) handleGet(gate *terminalServer, auth *authStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := gate.checkGet(w, r, "/api/log"); !ok {
+		if !gate.checkGet(w, r, "/api/log") {
 			return
 		}
 		_, rec, _, ok := auth.signedIn(w, r)
@@ -355,15 +239,10 @@ func (a *auditLog) handleGet(gate *terminalServer, auth *authStore) http.Handler
 			http.Error(w, "chat login required", http.StatusForbidden)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(struct {
+		writeJSON(w, http.StatusOK, struct {
 			Entries    []auditEvent `json:"entries"`
 			MaxBytes   int64        `json:"maxBytes"`
 			MaxBackups int          `json:"maxBackups"`
-		}{
-			Entries:    a.recent(auditDefaultLimit),
-			MaxBytes:   a.maxBytes,
-			MaxBackups: a.maxBackups,
-		})
+		}{a.recent(auditShown), a.maxBytes, a.maxBackups})
 	}
 }

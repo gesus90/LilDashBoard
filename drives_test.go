@@ -75,9 +75,7 @@ func driveFixture(t *testing.T, root string, files map[string]string) {
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
+		putFile(t, path, body)
 	}
 }
 
@@ -239,8 +237,7 @@ func TestDriveCache(t *testing.T) {
 		return []drive{{Name: fmt.Sprint(n)}}, nil
 	}}
 	get := func() *httptest.ResponseRecorder {
-		w := httptest.NewRecorder()
-		d.ServeHTTP(w, httptest.NewRequest("GET", "/api/drives", nil))
+		w := ask(&d, httptest.NewRequest("GET", "/api/drives", nil))
 		return w
 	}
 	var wg sync.WaitGroup

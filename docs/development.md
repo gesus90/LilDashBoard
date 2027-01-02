@@ -10,7 +10,7 @@ LilDashBoard is one Go program without a separate frontend build. Everything the
 |---|---|
 | `main.go` | Start options |
 | `collect.go`, `services.go`, `usage.go` | Measurements, your own services, AI usage |
-| `server.go` | Routes of the HTTP server |
+| `server.go`, `files.go` | Routes and compression of the HTTP server, private files and strict JSON |
 | `page.go`, `dotfont.go`, `web/` | The page with its HTML, CSS and JavaScript, logos and dot font |
 | `hardware.go`, `processes.go` | System and process views |
 | `drives.go`, `raid.go`, `filetypes.go` | Drives, Linux RAID and file types |

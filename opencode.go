@@ -210,8 +210,7 @@ func startOpenCode(ctx context.Context, o chatOptions) (*openCode, error) {
 	models := o.modelsLoaded()
 	oc := &openCode{ctx: ctx, password: rand.Text() + rand.Text()}
 	// Kein Proxy aus der Umgebung, keine Weiterleitungen mit Basic Auth.
-	oc.client = &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 15 * time.Second},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	oc.client = &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 15 * time.Second}, CheckRedirect: noRedirect}
 	cmd := exec.Command("opencode", "serve", "--pure", "--print-logs", "--log-level", "ERROR", "--hostname", "127.0.0.1", "--port", "0")
 	cmd.Dir = o.cwd
 	cmd.Env = oc.environment(o)

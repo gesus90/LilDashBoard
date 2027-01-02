@@ -262,22 +262,13 @@ const testAccount = "owner"
 
 func newDashTest(t *testing.T, home string, withChat bool) *dashTest {
 	t.Helper()
-	d := &dashTest{t: t, home: home}
-	var err error
-	if d.audit, err = openAudit(home); err != nil {
-		t.Fatal(err)
-	}
+	d := &dashTest{t: t, home: home, audit: newAudit(t, home)}
 	settings := newSettingsStore(home, d.audit)
-	if d.auth, err = openAuthWithStores(home, withChat, true, settings, d.audit); err != nil {
-		t.Fatal(err)
-	}
+	d.auth = newAuthWith(t, home, withChat, true, settings, d.audit)
 	d.auth.account = testAccount
 	if withChat {
 		t.Setenv("PATH", home) // kein Agent installiert
-		if d.chat, err = newChat("", home, "off", "off", "off", "off", "off", d.auth); err != nil {
-			t.Fatal(err)
-		}
-		d.chat.linger = [2]time.Duration{}
+		d.chat = newTestChat(t, offline(home), d.auth)
 	}
 	binary, err := os.Executable()
 	if err != nil {

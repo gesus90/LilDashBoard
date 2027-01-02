@@ -173,6 +173,13 @@ type chatMessage struct {
 	Parts []chatPart `json:"parts"`
 }
 
+// Auch ohne Inhalt ist Parts eine leere Liste. Mit null käme die Seite nicht zurecht.
+func newMessage(role string) chatMessage {
+	m := chatMessage{Parts: []chatPart{}}
+	m.Info.Role = role
+	return m
+}
+
 type chatError struct {
 	Name   string `json:"name"`
 	Reason string `json:"reason,omitempty"`
@@ -312,7 +319,7 @@ func (c *chatSession) join(v *chatView) {
 }
 
 func (c *chatSession) leave(v *chatView) {
-	c.views = slices.DeleteFunc(c.views, func(o *chatView) bool { return o == v })
+	c.views = without(c.views, v)
 	v.ticket++
 	v.opening = ""
 	c.forget()
@@ -410,11 +417,8 @@ func (c *chatSession) init() error {
 				p.Reason = "unavailable"
 			}
 			slices.SortFunc(p.Models, func(a, b chatModel) int {
-				if a.Free != b.Free {
-					if a.Free {
-						return -1
-					}
-					return 1
+				if a.Free != b.Free { // kostenlose zuerst
+					return map[bool]int{true: -1, false: 1}[a.Free]
 				}
 				return strings.Compare(a.ID, b.ID)
 			})
@@ -425,19 +429,7 @@ func (c *chatSession) init() error {
 	return c.reload()
 }
 
-func compareVariants(a, b string) int {
-	order := []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
-	rank := func(s string) int {
-		if i := slices.Index(order, s); i >= 0 {
-			return i
-		}
-		return len(order)
-	}
-	if d := rank(a) - rank(b); d != 0 {
-		return d
-	}
-	return strings.Compare(a, b)
-}
+var compareVariants = inOrder("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
 func (c *chatSession) validModel(cmd chatCommand) bool {
 	for _, p := range c.providers {
@@ -860,8 +852,7 @@ func (c *chatSession) begin(id, text string, yolo bool, before []chatMessage) *c
 // Geräts und behält seinen eigenen Entwurf.
 func (c *chatSession) started(v *chatView, job *chatJob) {
 	data := chatFields{"id": job.id, "text": job.text, "yolo": job.yolo}
-	others := slices.DeleteFunc(c.watching(job.id), func(o *chatView) bool { return o == v })
-	c.send(others, "started", "", data)
+	c.send(without(c.watching(job.id), v), "started", "", data)
 	v.ticket++
 	v.current, v.opening = job.id, ""
 	data["own"] = true
@@ -1049,8 +1040,7 @@ func (c *chatSession) retry(job *chatJob, retry chatFields) {
 // messages ist der Verlauf samt der laufenden Antwort.
 func (j *chatJob) messages() []chatMessage {
 	list := slices.Clone(j.before)
-	var user, reply chatMessage
-	user.Info.Role, reply.Info.Role = "user", "assistant"
+	user, reply := newMessage("user"), newMessage("assistant")
 	user.Parts = []chatPart{{Type: "text", Text: j.text}}
 	for _, l := range j.parts {
 		p := l.part
@@ -1059,7 +1049,7 @@ func (j *chatJob) messages() []chatMessage {
 		}
 		reply.Parts = append(reply.Parts, p)
 	}
-	if list = append(list, user); reply.Parts != nil {
+	if list = append(list, user); len(reply.Parts) > 0 {
 		list = append(list, reply)
 	}
 	return list

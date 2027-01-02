@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -85,16 +84,7 @@ func (o chatOptions) prepareAgy() error {
 			}
 		}
 	}
-	f, err := os.CreateTemp(dir, ".settings-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.WriteString(agySettings)
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), filepath.Join(dir, "settings.json"))
+	return replaceFile(filepath.Join(dir, "settings.json"), []byte(agySettings))
 }
 
 // Zwischen dem Start und dem Prompt darf die CLI die strikten Regeln nicht
@@ -108,7 +98,7 @@ func (o chatOptions) agyReady() bool {
 func (o chatOptions) agyCommand(ctx context.Context, args ...string) (*exec.Cmd, error) {
 	cli := o
 	cli.home = o.agyHome()
-	return agentCommandContext(ctx, cli, o.agy, []string{"AGY_CLI_DISABLE_AUTO_UPDATE=true"}, args...)
+	return agentCommand(ctx, cli, o.agy, []string{"AGY_CLI_DISABLE_AUTO_UPDATE=true"}, args...)
 }
 
 func startAgy(ctx context.Context, o chatOptions, events *agentQueue) (*agyAgent, string) {
@@ -132,8 +122,7 @@ func startAgy(ctx context.Context, o chatOptions, events *agentQueue) (*agyAgent
 	}
 	out, err := cmd.Output()
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && bytes.Contains(bytes.ToLower(exit.Stderr), []byte("sign in")) {
+		if agySignedOut(err) {
 			return nil, "nologin"
 		}
 		return nil, "nostart"

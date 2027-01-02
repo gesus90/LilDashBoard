@@ -95,7 +95,7 @@ func run() error {
 	var auth *authStore
 	if *enableChat || *enableTerminal {
 		var err error
-		auth, err = openAuthWithStores(home, *enableChat, *enableTerminal, settings, audit)
+		auth, err = openAuth(home, *enableChat, *enableTerminal, settings, audit)
 		if err != nil {
 			return fmt.Errorf("session: %w", err)
 		}
@@ -104,7 +104,7 @@ func run() error {
 	var chat *chatServer
 	if *enableChat {
 		var err error
-		chat, err = newChat(*terminalHost, home, *router, *zai, *agy, *codex, *claude, auth)
+		chat, err = newChat(*terminalHost, chatOptions{home: home, router: *router, zai: *zai, agy: *agy, codex: *codex, claude: *claude}, auth)
 		if err != nil {
 			return fmt.Errorf("chat: %w", err)
 		}
@@ -145,10 +145,10 @@ func run() error {
 	go c.runSlow(ctx)
 	go c.run(ctx)
 	for _, s := range services {
-		go s.run(ctx)
+		go every(ctx, checkEvery, func() { s.probe(ctx) })
 	}
 	for _, p := range usage {
-		go p.run(ctx)
+		go every(ctx, usageEvery, func() { p.poll(ctx) })
 	}
 
 	var types *typeCounter

@@ -261,9 +261,7 @@ func TestAgyGuards(t *testing.T) {
 	a.read("ready", "sessions", "session")
 	dir := o.agyHome()
 	for _, unsafe := range []string{"auto", "settings", "model"} {
-		if err := os.WriteFile(filepath.Join(dir, "unsafe"), []byte(unsafe), 0600); err != nil {
-			t.Fatal(err)
-		}
+		putFile(t, filepath.Join(dir, "unsafe"), unsafe)
 		a.ws.WriteJSON(chatCommand{Action: "send", Provider: "agy", Model: "gem-test", Variant: "low", Text: "test"})
 		a.read("error")
 		if strings.Contains(readString(filepath.Join(dir, "calls")), "session/prompt") {

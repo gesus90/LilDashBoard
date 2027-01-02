@@ -99,21 +99,10 @@ func parseHTTP(raw string) (*url.URL, error) {
 var probeClient = &http.Client{
 	Timeout:       checkTimeout,
 	Transport:     &http.Transport{DisableKeepAlives: true},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	CheckRedirect: noRedirect,
 }
 
-func (s *service) run(ctx context.Context) {
-	tick := time.NewTicker(checkEvery)
-	defer tick.Stop()
-	for {
-		s.probe(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-	}
-}
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 func (s *service) probe(ctx context.Context) {
 	start := time.Now()

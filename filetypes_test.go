@@ -369,9 +369,7 @@ func TestTypeCounter(t *testing.T) {
 	}
 
 	// Ohne lesbaren Cache beginnt alles von vorn, nach dem Beenden startet nichts mehr.
-	if err := os.WriteFile(c.path, []byte(`{"a":{"at":"x"}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	putFile(t, c.path, `{"a":{"at":"x"}}`)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if c := newTypeCounter(ctx, false); len(c.results) != 0 || c.fill(drives()) {
@@ -389,8 +387,7 @@ func TestTypesPrivacy(t *testing.T) {
 	c.read = func() []*volume { return []*volume{v} }
 	reader := &driveReader{updated: time.Now(), list: []drive{{Name: "sda", Kind: "SSD"}}, types: c}
 	get := func() string {
-		w := httptest.NewRecorder()
-		reader.ServeHTTP(w, httptest.NewRequest("GET", "/api/drives", nil))
+		w := ask(reader, httptest.NewRequest("GET", "/api/drives", nil))
 		return w.Body.String()
 	}
 	if body := get(); !strings.Contains(body, `"pending":true`) || !strings.Contains(body, `"state":"counting"`) {

@@ -56,8 +56,7 @@ func TestTerminalAccess(t *testing.T) {
 		"X-Real-IP", "CF-Connecting-IP", "CF-Ray", "CF-Visitor", "CDN-Loop", "Via", "True-Client-IP", "X-Original-URL", "Tailscale-User-Login", "X-Envoy-External-Address"} {
 		r := terminalRequest("/api/terminal")
 		r.Header.Set(h, "")
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, r)
+		w := ask(s, r)
 		if w.Code != http.StatusForbidden {
 			t.Errorf("accepted proxy header %q", h)
 		}
@@ -73,8 +72,7 @@ func TestTerminalAccess(t *testing.T) {
 		r := terminalRequest("/api/terminal")
 		r.Host = tc.host
 		r.Header.Set("Origin", tc.origin)
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, r)
+		w := ask(s, r)
 		if w.Code != http.StatusForbidden {
 			t.Errorf("host %q, origin %q: %d", tc.host, tc.origin, w.Code)
 		}
@@ -88,8 +86,7 @@ func TestTerminalAccess(t *testing.T) {
 	} {
 		r := terminalRequest("/api/terminal")
 		change(r)
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, r)
+		w := ask(s, r)
 		if w.Code != http.StatusForbidden {
 			t.Errorf("expected 403, got %d", w.Code)
 		}
@@ -142,8 +139,7 @@ func TestTerminalOptionalAndDemo(t *testing.T) {
 				if proxy {
 					r.Header.Set("X-Forwarded-For", "127.0.0.1")
 				}
-				w := httptest.NewRecorder()
-				h.ServeHTTP(w, r)
+				w := ask(h, r)
 				if path == "/" {
 					if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `href="#terminal"`) != (enabled && !proxy) ||
 						strings.Contains(w.Body.String(), "new WebSocket") != (enabled && !proxy) ||
@@ -179,9 +175,7 @@ func TestTerminalSSH(t *testing.T) {
 	}
 	file := filepath.Join(t.TempDir(), "host.pub")
 	for _, raw := range []string{"", "ssh-ed25519 invalid", "ssh-ed25519 AA==", "ssh-ed25519 AA==\nextra"} {
-		if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
-			t.Fatal(err)
-		}
+		putFile(t, file, raw)
 		if s, err := newTerminal(22, file, "", nil); err == nil {
 			s.close()
 			t.Fatal("accepted malformed public key")
@@ -189,9 +183,7 @@ func TestTerminalSSH(t *testing.T) {
 	}
 	// Künstliche Testdaten, der Client wird nur nach der Konfiguration gefragt.
 	key := "ssh-ed25519 " + base64.StdEncoding.EncodeToString([]byte("\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"+strings.Repeat("x", 32)))
-	if err := os.WriteFile(file, []byte(key+" comment\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	putFile(t, file, key+" comment\n")
 	for _, bad := range []string{"*.example", "host:80", "example/other", "host..example", "-host", "a@b", "host."} {
 		if s, err := newTerminal(22, file, bad, nil); err == nil {
 			s.close()
@@ -199,11 +191,7 @@ func TestTerminalSSH(t *testing.T) {
 		}
 	}
 	// Nur der SSH-Server dieses Rechners weist das Dienstkonto aus.
-	auth, err := openAuth(t.TempDir(), true, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(auth.close)
+	auth := newAuth(t, t.TempDir(), true, true)
 	known := systemKeys
 	t.Cleanup(func() { systemKeys = known })
 	if auth.account != "" {
@@ -385,11 +373,7 @@ func TestTerminalProtocol(t *testing.T) {
 			t.Errorf("accepted username %q", name)
 		}
 	}
-	auth, err := openAuth(t.TempDir(), false, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer auth.close()
+	auth := newAuth(t, t.TempDir(), false, true)
 	s := &terminalServer{auth: auth, command: func(string) *exec.Cmd {
 		t.Error("unexpected process launch")
 		return exec.Command("false")
@@ -425,11 +409,7 @@ func TestTerminalPTY(t *testing.T) {
 	}
 	for _, action := range []string{"detach-reattach", "end", "shutdown", "bad-resize", "oversize"} {
 		t.Run(action, func(t *testing.T) {
-			auth, err := openAuth(t.TempDir(), false, true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer auth.close()
+			auth := newAuth(t, t.TempDir(), false, true)
 			var child *exec.Cmd
 			s := &terminalServer{auth: auth, command: func(user string) *exec.Cmd {
 				if user != "user-1" {
