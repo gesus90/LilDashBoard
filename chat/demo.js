@@ -5,14 +5,34 @@
     function checkSession() {}
     function signOut() {}
     function logout() {}
+    var sampleText = 'LilDashBoard · Demo\nCPU 12%   RAM 34%   SSD 62%';
+    var sampleFile = { id: 'report', name: 'status.txt', size: sampleText.length + 1, mime: 'text/plain', mode: 'native' };
+    var plot = el('canvas');
+    plot.width = 288; plot.height = 84;
+    var pen = plot.getContext('2d');
+    pen.fillStyle = '#0c2524';
+    pen.fillRect(0, 0, plot.width, plot.height);
+    for (var x = 6; x < plot.width; x += 8) {
+      for (var y = 6; y < plot.height; y += 8) {
+        pen.fillStyle = y > 32 + 22 * Math.sin(x / 30) ? '#50dfb3' : '#27514d';
+        pen.beginPath();
+        pen.arc(x, y, 2.5, 0, 2 * Math.PI);
+        pen.fill();
+      }
+    }
+    var sampleImage = { id: 'chart', name: 'cpu.png', size: Math.floor(plot.toDataURL().split(',')[1].length * .75), mime: 'image/png' };
+    function fileURL(f) { return f.id === 'chart' ? plot.toDataURL() : 'data:text/plain;charset=utf-8,' + encodeURIComponent(sampleText); }
+    function previewText() { return sampleText; }
+    function upload(d, f, progress, done) { setTimeout(function () { done(f); }, 300); }
+    function discard() {}
     function sample(title, selection, age) {
       var s = { id: String(++serial), title: title, metadata: { pinned: false },
         time: { updated: Date.now() - age }, model: selection, history: [], state: '' };
       records.set(s.id, s);
       return s;
     }
-    function entry(role, text) {
-      return { info: { role: role }, parts: [{ type: 'text', id: String(++serial), text: text }] };
+    function entry(role, text, files) {
+      return { files: files, info: { role: role }, parts: [{ type: 'text', id: String(++serial), text: text }] };
     }
     function listing() {
       records.forEach(function (s) { s.state = s.ask ? 'waiting' : s.state; });
@@ -29,17 +49,18 @@
       }
       var s = records.get(cmd.id || current);
       if (cmd.action === 'send') {
+        var files = cmd.files.map(function () { return sampleFile; });
         var selection = { id: cmd.model, providerID: cmd.provider, variant: cmd.variant };
-        if (!s) s = sample(cmd.text.slice(0, 60), selection, 0);
+        if (!s) s = sample(cmd.text.slice(0, 60) || sampleFile.name, selection, 0);
         else s.model = selection;
         s.time.updated = Date.now();
-        s.history.push(entry('user', cmd.text));
+        s.history.push(entry('user', cmd.text, files));
         s.state = 'running';
         listing();
-        receive('started', { id: s.id, text: cmd.text, yolo: cmd.yolo, own: true });
+        receive('started', { id: s.id, text: cmd.text, files: files, yolo: cmd.yolo, own: true });
         timer = setTimeout(function () {
           s.state = '';
-          s.history.push(entry('assistant', label('demo')));
+          s.history.push(entry('assistant', label('demo'), files.length ? [sampleImage] : undefined));
           listing();
           if (current === s.id) open(s);
         }, 1000);
@@ -78,7 +99,7 @@
     setSessionInfo(demo.session(5));
     receive('ready', { providers: samples, folder: '~/Repo/LilDashBoard' });
     var first = sample(label('example'), { id: 'demo-mini-1', providerID: 'opencode' }, 0);
-    first.history = [entry('user', label('example')), entry('assistant', label('check'))];
+    first.history = [entry('user', label('example'), [sampleFile]), entry('assistant', label('check'), [sampleImage])];
     first.history[1].parts.push({ type: 'tool', id: 'demo', tool: 'bash', state: {
       input: { command: 'hostname' }, status: 'completed', output: data && data.host || 'demo' } });
     first.ask = ['bash', 'systemctl --user is-active lildashboard'];

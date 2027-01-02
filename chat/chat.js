@@ -38,13 +38,17 @@
         head.title = title;
       });
     }
+    /*FILES*/
     function controls() {
       var session = selected(), readOnly = !!(session && session.time.archived);
       providerHeader(session);
       $('chat-send').hidden = busy;
       $('chat-stop').hidden = !busy;
-      $('chat-send').disabled = sending || readOnly || !linked || !model || !input.value.trim();
       input.disabled = readOnly;
+      $('chat-send').disabled = !sendable();
+      add.disabled = readOnly || sending || !linked;
+      add.title = label('attach');
+      tray.querySelectorAll('.chat-x').forEach(function (b) { b.disabled = sending || readOnly; });
       setText($('chat-link'), linked ? '' : t('connecting'));
       $('chat-new').disabled = $('chat-manage').disabled = sending;
       $('chat-model').disabled = $('chat-level').disabled = busy && !demo || sending || readOnly;
@@ -283,7 +287,8 @@
     var duration = durationDialog('chat', setSessionInfo, function () { signOut(label('expired')); });
     $('chat-session').onclick = $('chat-session-card').onclick = duration.open;
     [manager, picker].forEach(closable);
-    function clearChat() {
+    function clearChat(keep) {
+      if (!keep) forgetFiles(false);
       current = '';
       busy = sending = yolo = false;
       retry = null;
@@ -297,7 +302,7 @@
     // Wechsel zu einer anderen CLI, sie können Sessions nicht voneinander übernehmen.
     function leaveChat(keep) {
       var draft = keep ? input.value : '';
-      clearChat();
+      clearChat(keep);
       remember('');
       send({ action: 'close' });
       input.value = draft;
@@ -325,7 +330,7 @@
         parts.set(p.id, node);
       }
       if (p.type === 'text') {
-        node.textContent = p.text || '';
+        setMessageText(node, p.text || '');
         return;
       }
       var s = p.state, title = el('div'), arg = s.input || {};
@@ -389,9 +394,12 @@
       var draft = same ? input.value : '', error = same ? $('chat-error').textContent : '';
       // Brach die Verbindung beim Senden ab, zeigt der Verlauf, ob die Nachricht noch ankam.
       var asked = d.messages.filter(function (m) { return m.info.role === 'user'; }).pop();
-      if (unsure && asked && textOf(asked) === draft) draft = '';
+      if (unsure && asked && textOf(asked) === draft) {
+        draft = '';
+        forgetFiles(true);
+      }
       unsure = false;
-      clearChat();
+      clearChat(same);
       // Ohne Antwort steht der Fehler nicht im Verlauf.
       if (!last || last.info.role === 'user') $('chat-error').textContent = error;
       current = d.id;
@@ -403,15 +411,17 @@
       d.messages.forEach(function (m, i) {
         var next = d.messages[i + 1], failed = m.info.error, hint = '';
         if (m.info.role === 'user') {
-          messages.append(el('div', 'chat-me', textOf(m)));
+          userMessage(textOf(m), m.files);
           return;
         }
         // Ein Auftrag kann aus mehreren Antworten bestehen. Nur die letzte darf nicht leer sein.
         if (failed) hint = failed.name === 'MessageAbortedError' ? 'aborted' : failed.reason || 'modelError';
-        else if (!m.parts.length && (!next || next.info.role === 'user')) hint = 'noAnswer';
-        if (!m.parts.length && !hint) return;
+        else if (!m.parts.length && !m.files && (!next || next.info.role === 'user')) hint = 'noAnswer';
+        if (!m.parts.length && !hint && !m.files && !m.fileError) return;
         var body = reply();
         m.parts.forEach(function (p) { renderPart(p, body); });
+        showFiles(body, m.files);
+        if (m.fileError) body.append(el('small', '', label('fileError')));
         if (hint) body.append(el('small', '', label(hint)));
         if (d.live && m === last) liveReply = body;
       });
@@ -435,6 +445,7 @@
           // Nach einem Neuverbinden bleibt die Auswahl, solange es das Modell noch gibt.
           var was = model && model.id, by = provider && provider.id;
           providers = d.providers;
+          if (d.limits) limits = d.limits;
           provider = providers.find(function (p) { return p.id === by; });
           model = provider && provider.models.find(function (m) { return m.id === was; });
           if (!model) {
@@ -456,7 +467,7 @@
           sessions = d.sort(function (a, b) { return b.metadata.pinned - a.metadata.pinned || b.time.updated - a.time.updated; });
           if (current && !selected()) { // vielleicht auf einem anderen Gerät gelöscht
             var draft = input.value;
-            clearChat();
+            clearChat(true);
             remember('');
             input.value = draft;
           }
@@ -490,6 +501,7 @@
         case 'started':
           // Kommt die Nachricht von einem anderen Gerät, bleibt der eigene Entwurf stehen.
           if (d.own) {
+            forgetFiles(true);
             current = d.id;
             remember(d.id);
             sending = input.readOnly = false;
@@ -498,7 +510,7 @@
           busy = true;
           yolo = !!d.yolo;
           retry = liveReply = null;
-          messages.append(el('div', 'chat-me', d.text));
+          userMessage(d.text, d.files);
           $('chat-error').textContent = '';
           controls();
           recent();
@@ -531,7 +543,7 @@
     input.oninput = function () {
       input.style.height = 'auto';
       input.style.height = input.scrollHeight + 'px';
-      $('chat-send').disabled = busy || sending || !linked || !model || !input.value.trim();
+      $('chat-send').disabled = !sendable();
     };
     input.onkeydown = function (e) {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !busy) {
@@ -542,7 +554,7 @@
     $('chat-send').onclick = function () {
       sending = input.readOnly = true;
       controls();
-      send({ action: 'send', id: current, text: input.value, provider: provider.id, model: model.id, variant: level, yolo: yolo });
+      send({ action: 'send', id: current, text: input.value, files: pending.map(function (d) { return d.file.id; }), provider: provider.id, model: model.id, variant: level, yolo: yolo });
     };
     $('chat-stop').onclick = function () { send({ action: 'abort' }); };
 

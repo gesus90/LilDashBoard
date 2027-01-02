@@ -201,3 +201,26 @@
     consoleBtn.onclick = function () {
       if (!socket) signIn('/api/chat/console', {});
     };
+    function fileURL(f, mode) { return '/api/chat/files/' + encodeURIComponent(f.id) + '/' + mode; }
+    async function previewText(f) {
+      if (!f.size) return '';
+      var res = await fetch(fileURL(f, 'preview'), { headers: { Range: 'bytes=0-4095' } });
+      if (!res.ok) throw new Error();
+      return await res.text() + (f.size > 4096 ? '\n…' : '');
+    }
+    function upload(d, file, progress, done) {
+      var xhr = d.upload = new XMLHttpRequest();
+      xhr.open('POST', '/api/chat/files');
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.setRequestHeader('X-LilChat-Name', encodeURIComponent(file.name));
+      xhr.responseType = 'json';
+      xhr.upload.onprogress = function (e) { progress.value = e.loaded; };
+      xhr.onloadend = function () {
+        done(xhr.status === 201 && xhr.response, xhr.status === 413 ? 'fileLimit' : 'fileError');
+      };
+      xhr.send(file);
+    }
+    function discard(d) {
+      if (d.file) fetch('/api/chat/files/' + d.file.id, { method: 'DELETE' }).catch(function () {});
+      else d.upload.abort();
+    }

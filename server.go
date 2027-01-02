@@ -85,6 +85,9 @@ func newHandler(c *collector, settings *settingsStore, types *typeCounter, termi
 		mux.HandleFunc("POST /api/chat/login", chat.handleLogin)
 		mux.HandleFunc("POST /api/chat/console", chat.handleConsole)
 		mux.HandleFunc("POST /api/devices/code", chat.handleCode)
+		mux.HandleFunc("POST "+chatFilePath, chat.handleFile)
+		mux.HandleFunc("DELETE "+chatFilePath+"/{id}", chat.handleFile)
+		mux.HandleFunc("GET "+chatFilePath+"/{id}/{mode}", chat.handleFile)
 		mux.Handle("GET /api/chat", chat)
 	}
 	if auth != nil {

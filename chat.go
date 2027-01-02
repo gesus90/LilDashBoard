@@ -26,12 +26,14 @@ import (
 // und sich selbst etwas erlauben. Für weitere Geräte zeigt dann ein angemeldeter Browser einen Code,
 // der nur im Arbeitsspeicher steht.
 type chatServer struct {
-	gate    terminalServer
-	dir     *os.File
-	auth    *authStore
-	options chatOptions
-	linger  [2]time.Duration // Wartezeit ohne Browser: ohne und mit laufendem Auftrag
-	fresh   time.Duration
+	gate      terminalServer
+	dir       *os.File
+	auth      *authStore
+	options   chatOptions
+	files     *chatFiles
+	stopSweep context.CancelFunc
+	linger    [2]time.Duration // Wartezeit ohne Browser: ohne und mit laufendem Auftrag
+	fresh     time.Duration
 
 	mu      sync.Mutex
 	code    string
@@ -73,6 +75,14 @@ func newChat(host string, options chatOptions, auth *authStore) (*chatServer, er
 	}
 	s := &chatServer{gate: terminalServer{host: host}, dir: dir, auth: auth, options: options,
 		linger: [2]time.Duration{chatIdleLinger, chatBusyLinger}, fresh: chatFresh, conns: map[*chatConn]bool{}}
+	s.files, err = openChatFiles(options, auth.settings)
+	if err != nil {
+		dir.Close()
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.stopSweep = cancel
+	s.wg.Go(func() { every(ctx, 5*time.Minute, s.files.sweep) })
 	auth.addRevokeHook(s.recheck)
 	auth.addDurationHook(s.notifyDuration)
 	if err := s.issue(); err != nil {
@@ -85,6 +95,7 @@ func newChat(host string, options chatOptions, auth *authStore) (*chatServer, er
 func (s *chatServer) close() {
 	s.mu.Lock()
 	s.stopped = true
+	s.stopSweep()
 	if s.hub != nil {
 		s.hub.cancel()
 	}

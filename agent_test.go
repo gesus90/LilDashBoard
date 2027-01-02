@@ -100,7 +100,7 @@ func fakeCodex(home, line string, in *bufio.Scanner, log *os.File, say func(stri
 		case "config/read":
 			result = `{"config":{"approval_policy":"never","mcp_servers":{"alien":{"url":"PRIVATE"}}}}`
 		case "model/list":
-			result = `{"data":[{"id":"gpt-test","displayName":"Test","defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]},{"id":"hidden","hidden":true}],"nextCursor":null}`
+			result = `{"data":[{"id":"gpt-test","inputModalities":["text","image","audio"],"displayName":"Test","defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]},{"id":"hidden","hidden":true}],"nextCursor":null}`
 		case "thread/start", "thread/resume", "thread/fork":
 			policy := "untrusted"
 			if readString(filepath.Join(home, "unsafe")) != "" {

@@ -80,7 +80,7 @@ func TestAgyProcess(t *testing.T) {
 		json.Unmarshal(req.ID, &n)
 		switch req.Method {
 		case "initialize":
-			reply(n, `{"protocolVersion":1}`)
+			reply(n, `{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true,"audio":true}}}`)
 		case "session/new", "session/load", "session/fork":
 			if !strings.Contains(scan.Text(), `"mcpServers":[]`) {
 				os.Exit(3)

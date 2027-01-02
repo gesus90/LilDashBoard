@@ -184,3 +184,29 @@ main[data-view=chat]{height:calc(100dvh - 56px);min-height:500px}
  #chat-choices{flex-flow:column}
  #chat-choices>small{flex-basis:auto}
 }
+
+/* Anhänge. Auch bei vielen Dateien bleibt das Eingabefeld erreichbar. */
+.chat-line{display:flex;align-items:flex-start;gap:7px;margin-bottom:9px}
+#chat .chat-line #chat-text{margin:0;flex:1}
+#chat #chat-attach{width:34px;height:34px;padding:0;flex:none;font-size:23px;color:var(--accent)}
+#chat-panel.drag .chat-input{outline:2px dashed var(--accent)}
+.chat-files{display:flex;gap:8px;flex-wrap:wrap;white-space:normal;font:15px/1.35 var(--font);min-width:0}
+.chat-me .chat-files{justify-content:flex-end;margin-top:5px}
+.chat-file,.chat-draft{min-width:0;max-width:100%;flex:1 1 232px}
+.chat-file{border:1px solid var(--line);border-radius:13px;background:var(--panel);padding:9px;overflow:hidden}
+.chat-file>div,.chat-draft{display:flex;align-items:center;gap:7px}
+.chat-file>div>div,.chat-upload{min-width:0;flex:1}
+.chat-file :is(b,small){display:block}
+#chat .chat-file :is(a,button){padding:6px 9px;color:var(--accent);flex:none}
+.chat-file :is(img,video,audio,iframe){display:block;width:100%;border:none;border-radius:8px;object-fit:contain}
+.chat-file :is(img,video){height:clamp(90px,18dvh,200px);margin-bottom:7px}
+.chat-file audio{height:40px;margin-bottom:7px}
+.chat-file iframe{height:45dvh;margin-top:8px}
+.chat-file pre{white-space:pre-wrap;max-height:180px;overflow:auto;margin-top:8px;font:13px/1.5 ui-monospace,monospace}
+#chat-files{max-height:21dvh;overflow:auto;overscroll-behavior:contain}
+#chat-files:not(:empty){margin-bottom:9px}
+#chat-files :is(img,video){height:64px}
+#chat-files iframe{height:130px}
+.chat-upload progress{display:block;width:100%;height:8px;accent-color:var(--accent)}
+.chat-upload small{display:block}
+#chat a.chat-url{display:inline;padding:0;border:none;text-decoration:underline;color:var(--accent);font:inherit}

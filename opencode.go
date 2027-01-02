@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -408,4 +409,41 @@ func (oc *openCode) events(ctx context.Context) (<-chan chatEvent, error) {
 		}
 	}()
 	return ch, nil
+}
+
+// Bei längeren Chats können allein die eingebetteten Medien größer als
+// openCodeLimit werden. Nachrichten einzeln lesen, die Kopien der Eingaben
+// sofort freigeben. Dateikennungen vergibt ausschließlich LilChat.
+func (c *chatSession) messages(id string) ([]chatMessage, error) {
+	ctx, cancel := context.WithTimeout(c.api.ctx, 25*time.Second)
+	defer cancel()
+	r, err := c.api.request(ctx, "GET", "/session/"+id+"/message", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	limit := int64(openCodeLimit)
+	if c.files != nil {
+		limit += 2 * c.files.limits.Session * mib
+	}
+	dec := json.NewDecoder(io.LimitReader(r, limit))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+		return nil, errOpenCode
+	}
+	list := []chatMessage{}
+	for dec.More() {
+		var m chatMessage
+		if err := lenient(dec.Decode(&m)); err != nil {
+			return nil, err
+		}
+		m.Files, m.FileError = nil, false
+		if m.Info.Role == "user" {
+			m.Parts = slices.DeleteFunc(m.Parts, func(p chatPart) bool { return !p.visible() })
+		}
+		list = append(list, m)
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim(']') {
+		return nil, errOpenCode
+	}
+	return list, nil
 }

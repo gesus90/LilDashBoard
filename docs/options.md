@@ -38,11 +38,12 @@ LilDashBoard creates these files as needed, except for the two keys:
 
 | Path | Content |
 |---|---|
-| `~/.config/lildashboard/settings.json` | Shared settings and session duration |
+| `~/.config/lildashboard/settings.json` | Shared settings, session duration and [attachment limits](lilchat.md#file-limits) |
 | `~/.config/lildashboard/zai.key`, `openrouter.key` | Your API keys |
 | `~/.local/share/lildashboard/auth/sessions.json` | [Signed-in devices](security.md#logins-and-devices) with the hashes of their tokens |
 | `~/.local/share/lildashboard/log/` | [Activity log](security.md#activity-log) |
 | `~/.local/share/lildashboard/chat/` | LilChat: single-use code and data per working directory |
+| `~/.local/share/lildashboard/attachments/` | Private uploads and copies of files in [LilChat](lilchat.md#files-and-media), grouped by working directory and chat |
 | `~/.cache/lildashboard/filetypes.json` | Last count of the file types |
 | `/run/lildashboard-smart/`, `/run/lildashboard-timings/`, `/run/lildashboard-spd/` | Readings of the optional root helpers |
 

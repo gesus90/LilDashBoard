@@ -102,8 +102,13 @@ func buildPage(o pageOptions) (page []byte, csp string) {
 	css = slimCSS(fill.Replace(css))
 	base := fill.Replace(insert.Replace(asset("web/page.html")))
 
+	media := ""
+	if o.chat == chatLive && !o.demo {
+		media = " 'self'; media-src 'self'"
+		frame = "; frame-src 'self'"
+	}
 	policy := func(connect, style, script string) string {
-		return "default-src 'none'; connect-src " + connect + "; img-src data:; font-src data:; style-src " + style +
+		return "default-src 'none'; connect-src " + connect + "; img-src data:" + media + "; font-src data:; style-src " + style +
 			"; script-src " + script + "; base-uri 'none'; form-action 'none'"
 	}
 	head := ""

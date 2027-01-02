@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -72,6 +73,7 @@ type codexChange struct {
 type codexItem struct {
 	Type, ID, Text, Command, Status, Tool, Server string
 	AggregatedOutput                              *string
+	Result, SavedPath                             string
 	Changes                                       []codexChange
 	Content                                       json.RawMessage
 }
@@ -173,6 +175,7 @@ func (c *codexAgent) init(o chatOptions) string {
 				ID, DisplayName           string
 				Hidden                    bool
 				DefaultReasoningEffort    string
+				InputModalities           []string
 				SupportedReasoningEfforts []struct{ ReasoningEffort string }
 			}
 			NextCursor string
@@ -189,6 +192,7 @@ func (c *codexAgent) init(o chatOptions) string {
 				continue
 			}
 			model := chatModel{ID: m.ID, Name: m.DisplayName, Variants: []string{}}
+			model.input = inputTypes{Image: slices.Contains(m.InputModalities, "image"), Audio: slices.Contains(m.InputModalities, "audio")}
 			for _, e := range m.SupportedReasoningEfforts {
 				model.Variants = append(model.Variants, e.ReasoningEffort)
 			}
@@ -281,7 +285,7 @@ func (c *codexAgent) prompt(cmd chatCommand) (string, error) {
 	c.turns[id] = turn
 	c.mu.Unlock()
 	params := chatFields{"threadId": id, "model": cmd.Model, "approvalPolicy": "untrusted", "approvalsReviewer": "user",
-		"input": []chatFields{{"type": "text", "text": cmd.Text}}}
+		"input": cmd.blocks()}
 	if effort != "" {
 		params["effort"] = effort
 	}
@@ -364,6 +368,13 @@ func (i codexItem) part() (chatPart, bool) {
 		status = "running"
 	}
 	switch i.Type {
+	case "imageGeneration":
+		if i.Result != "" {
+			return mediaPart("image.png", "image/png", i.Result), true
+		}
+		if i.SavedPath != "" {
+			return chatPart{Type: "file", media: []agentMedia{{URL: "file://" + i.SavedPath}}}, true
+		}
 	case "agentMessage":
 		return chatPart{ID: i.ID, Type: "text", Text: i.Text}, true
 	case "commandExecution":
@@ -630,7 +641,7 @@ func (c *codexAgent) notice(m codexMessage) {
 		if p.Item.Type == "fileChange" {
 			turn.changes[p.Item.ID] = p.Item.Changes
 		}
-		if part, ok := p.Item.part(); ok {
+		if part, ok := p.Item.part(); ok && part.visible() {
 			send = append(send, agentEvent{Kind: "part", Part: part})
 		}
 	case "item/agentMessage/delta":

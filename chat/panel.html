@@ -22,7 +22,12 @@
       <p id="chat-link" role="status"></p>
       <p id="chat-error" role="status"></p>
       <div class="chat-input">
-        <textarea id="chat-text" rows="1" maxlength="12000" data-t-label="chat.message"></textarea>
+        <input id="chat-choose" type="file" multiple hidden>
+        <div id="chat-files" class="chat-files" aria-live="polite"></div>
+        <div class="chat-line">
+          <button id="chat-attach" data-t-label="chat.attach">+</button>
+          <textarea id="chat-text" rows="1" maxlength="12000" data-t-label="chat.message"></textarea>
+        </div>
         <div class="chat-options">
           <button id="chat-model" aria-haspopup="dialog"></button>
           <button id="chat-level" aria-haspopup="dialog"></button>

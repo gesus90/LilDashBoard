@@ -120,12 +120,18 @@ type claudeContent struct {
 // Solche Texte schreibt die CLI selbst, etwa beim Fortsetzen nach einem Abbruch.
 func (c claudeContent) synthetic() bool { return c.Model == "<synthetic>" }
 
+type claudeSource struct {
+	MediaType string `json:"media_type"`
+	Data      string
+}
+
 type claudeBlocks []struct {
 	Type, Text, ID, Name string
+	Source               claudeSource
 	Input                map[string]any
 	ToolUseID            string `json:"tool_use_id"`
 	IsError              bool   `json:"is_error"`
-	Content              claudeText
+	Content              claudeResult
 }
 
 func (b *claudeBlocks) UnmarshalJSON(raw []byte) error {
@@ -138,19 +144,28 @@ func (b *claudeBlocks) UnmarshalJSON(raw []byte) error {
 	return json.Unmarshal(raw, (*plain)(b))
 }
 
-// Ausgabe eines Werkzeugs, ebenfalls Text oder Blöcke. Bilder entfallen.
-type claudeText string
+// Auch Werkzeuge können Text und eingebettete Dateien gemeinsam liefern.
+type claudeResult struct {
+	text  string
+	files []agentMedia
+}
 
-func (t *claudeText) UnmarshalJSON(raw []byte) error {
+func (t *claudeResult) UnmarshalJSON(raw []byte) error {
 	if len(raw) > 0 && raw[0] == '"' {
-		return json.Unmarshal(raw, (*string)(t))
+		return json.Unmarshal(raw, &t.text)
 	}
-	var blocks []struct{ Text string }
+	var blocks []struct {
+		Text, Name string
+		Source     claudeSource
+	}
 	if json.Unmarshal(raw, &blocks) != nil {
 		return nil
 	}
 	for _, b := range blocks {
-		*t += claudeText(b.Text)
+		t.text += b.Text
+		if b.Source.Data != "" {
+			t.files = append(t.files, agentMedia{b.Name, "data:" + b.Source.MediaType + ";base64," + b.Source.Data})
+		}
 	}
 	return nil
 }
@@ -227,7 +242,7 @@ func (c *claudeAgent) models() bool {
 		if v.Disabled || id == "" || slices.ContainsFunc(c.provider.Models, func(m chatModel) bool { return m.ID == id }) {
 			continue
 		}
-		c.provider.Models = append(c.provider.Models, chatModel{ID: id, Name: v.DisplayName, Variants: append([]string{}, v.SupportedEffortLevels...)})
+		c.provider.Models = append(c.provider.Models, chatModel{input: inputTypes{Image: true, PDF: true}, ID: id, Name: v.DisplayName, Variants: append([]string{}, v.SupportedEffortLevels...)})
 	}
 	return len(c.provider.Models) > 0
 }
@@ -280,8 +295,12 @@ func (c *claudeAgent) prompt(cmd chatCommand) (string, error) {
 	c.runs[run.id] = run
 	c.mu.Unlock()
 	close(ready)
+	var content any = cmd.Text
+	if len(cmd.inputs) > 0 {
+		content = cmd.blocks()
+	}
 	err = errors.Join(run.process.send(claudeControl("init", "initialize")),
-		run.process.send(chatFields{"type": "user", "message": chatFields{"role": "user", "content": cmd.Text}, "parent_tool_use_id": nil, "session_id": ""}))
+		run.process.send(chatFields{"type": "user", "message": chatFields{"role": "user", "content": content}, "parent_tool_use_id": nil, "session_id": ""}))
 	if err != nil {
 		go c.finish(run) // meldet das Ende wie einen Abbruch der CLI
 	}
@@ -352,7 +371,7 @@ func (c *claudeAgent) receive(run *claudeRun, line []byte) {
 	case "user":
 		for _, b := range m.Message.Content {
 			if p, ok := run.tools[b.ToolUseID]; ok && b.Type == "tool_result" {
-				p = p.result(string(b.Content), b.IsError)
+				p = p.result(b.Content, b.IsError)
 				send = append(send, agentEvent{Kind: "part", Part: p})
 			}
 		}
@@ -404,7 +423,8 @@ const claudeRejected = "The user rejected this tool call."
 // So meldet Claude Code ein Werkzeug, das beim Abbrechen noch auf Erlaubnis wartete.
 const claudeStopped = "The user doesn't want to proceed with this tool use."
 
-func (p chatPart) result(output string, failed bool) chatPart {
+func (p chatPart) result(content claudeResult, failed bool) chatPart {
+	output := content.text
 	status := "completed"
 	if failed {
 		status = "error"
@@ -412,7 +432,9 @@ func (p chatPart) result(output string, failed bool) chatPart {
 	if failed && (output == claudeRejected || strings.HasPrefix(output, claudeStopped)) {
 		status, output = "rejected", ""
 	}
-	return agentPart(p.ID, p.Tool, status, p.State.Input.Command, p.State.Input.File, output)
+	part := agentPart(p.ID, p.Tool, status, p.State.Input.Command, p.State.Input.File, output)
+	part.State.media = content.files
+	return part
 }
 
 // claudeRequest zeigt alles, was erlaubt würde, nicht nur das erste Feld.
@@ -551,6 +573,8 @@ func (c *claudeAgent) history(id string) ([]chatMessage, error) {
 				a := last()
 				if b.Type == "text" {
 					a.Parts = append(a.Parts, chatPart{ID: fmt.Sprintf("%s:%d", m.UUID, i), Type: "text", Text: b.Text})
+				} else if (b.Type == "image" || b.Type == "document") && b.Source.Data != "" {
+					a.Parts = append(a.Parts, mediaPart(b.Name, b.Source.MediaType, b.Source.Data))
 				} else if b.Type == "tool_use" && b.Name != claudeQuestion {
 					a.Parts = append(a.Parts, claudePart(b.ID, b.Name, b.Input))
 				}
@@ -563,7 +587,7 @@ func (c *claudeAgent) history(id string) ([]chatMessage, error) {
 					a := last()
 					for j, p := range a.Parts {
 						if p.ID == b.ToolUseID {
-							a.Parts[j] = p.result(string(b.Content), b.IsError)
+							a.Parts[j] = p.result(b.Content, b.IsError)
 						}
 					}
 				case strings.HasPrefix(b.Text, "[Request interrupted by user"):

@@ -27,6 +27,7 @@ type agyRun struct {
 	id       string
 	seq      int
 	live     bool
+	input    inputTypes
 	messages []chatMessage
 	tools    map[string]agyPosition
 	serial   int
@@ -39,6 +40,7 @@ type agyRun struct {
 
 type acpResult struct {
 	ProtocolVersion       int
+	AgentCapabilities     struct{ PromptCapabilities struct{ Image, Audio bool } }
 	SessionID, StopReason string
 	Modes                 struct{ CurrentModeID string }
 	ConfigOptions         []struct{ ID, CurrentValue string }
@@ -79,6 +81,8 @@ func (a *agyAgent) open(method, id string) (*agyRun, error) {
 		r.close()
 		return nil, errAgent
 	}
+	caps := init.AgentCapabilities.PromptCapabilities
+	r.input = inputTypes{Image: caps.Image, Audio: caps.Audio, otherAudio: caps.Audio}
 	params := chatFields{"cwd": a.o.cwd, "mcpServers": []any{}}
 	if id != "" {
 		params["sessionId"] = id
@@ -162,17 +166,24 @@ func (a *agyAgent) prompt(cmd chatCommand) (string, error) {
 		}
 		return "", errAgent
 	}
-	r.text("user", cmd.Text)
+	if err := cmd.readInputs(r.input); err != nil {
+		r.close()
+		if cmd.ID == "" {
+			a.remove(r.id)
+		}
+		return "", err
+	}
+	r.text("user", cmd.promptText())
 	r.live = true
 	a.mu.Lock()
 	a.runs[r.id] = r
 	a.mu.Unlock()
-	go r.turn(cmd.Text)
+	go r.turn(cmd.blocks())
 	return r.id, nil
 }
 
-func (r *agyRun) turn(text string) {
-	result, err := r.call("session/prompt", chatFields{"sessionId": r.id, "prompt": []chatFields{{"type": "text", "text": text}}})
+func (r *agyRun) turn(blocks []chatFields) {
+	result, err := r.call("session/prompt", chatFields{"sessionId": r.id, "prompt": blocks})
 	r.mu.Lock()
 	aborted := r.cancelled || result.StopReason == "cancelled"
 	r.asks = nil
@@ -284,6 +295,27 @@ func (a *agyAgent) stop() {
 type agyAsk struct {
 	id                  json.RawMessage // ursprüngliche RPC-ID, kann auch eine Zeichenkette sein
 	tool, allow, reject string
+}
+
+// Medienteile einer ACP-Antwort oder eines abgeschlossenen Werkzeugs.
+type acpContent struct {
+	Type, Text, MimeType, Data, Name, URI string
+	Resource                              struct{ URI, MimeType, Blob string }
+}
+
+func (c acpContent) media() (agentMedia, bool) {
+	switch c.Type {
+	case "image", "audio":
+		return agentMedia{c.Name, "data:" + c.MimeType + ";base64," + c.Data}, true
+	case "resource":
+		if c.Resource.Blob != "" {
+			return agentMedia{c.Name, "data:" + c.Resource.MimeType + ";base64," + c.Resource.Blob}, true
+		}
+		return agentMedia{URL: c.Resource.URI}, true
+	case "resource_link":
+		return agentMedia{URL: c.URI}, true
+	}
+	return agentMedia{}, false
 }
 
 type acpTool struct {
@@ -474,8 +506,15 @@ func (r *agyRun) update(raw json.RawMessage) error {
 			}
 		}
 	case "user_message_chunk", "agent_message_chunk":
-		var c struct{ Type, Text string }
-		if json.Unmarshal(u.Content, &c) != nil || c.Type != "text" {
+		var c acpContent
+		if json.Unmarshal(u.Content, &c) != nil {
+			break
+		}
+		if c.Type != "text" {
+			if media, ok := c.media(); ok && u.SessionUpdate == "agent_message_chunk" {
+				m := r.message("assistant")
+				m.Parts = append(m.Parts, chatPart{Type: "file", media: []agentMedia{media}})
+			}
 			break
 		}
 		if u.SessionUpdate == "agent_message_chunk" {
@@ -533,13 +572,16 @@ func (r *agyRun) tool(t acpTool) {
 	}
 	var blocks []struct {
 		Type, Path, NewText string
-		Content             struct{ Type, Text string }
+		Content             acpContent
 	}
 	if json.Unmarshal(t.Content, &blocks) == nil && len(blocks) > 0 {
 		var out []string
 		for _, b := range blocks {
 			if b.Type == "content" && b.Content.Type == "text" {
 				out = append(out, b.Content.Text)
+			}
+			if file, ok := b.Content.media(); ok && b.Type == "content" {
+				state.media = append(state.media, file)
 			}
 			if b.Type == "diff" {
 				out = append(out, b.Path, b.NewText)

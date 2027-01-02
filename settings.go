@@ -117,9 +117,10 @@ func decodeSettingsPatch(body []byte) (uiSettings, bool) {
 }
 
 type parsedSettings struct {
-	raw  map[string]json.RawMessage
-	ui   uiSettings
-	days *int // Sitzungsdauer
+	raw   map[string]json.RawMessage
+	ui    uiSettings
+	days  *int // Sitzungsdauer
+	files *fileLimits
 }
 
 // put übernimmt einen Wert, falls er neu ist. old ist der bisherige oder nil.
@@ -157,7 +158,9 @@ func readSettingsFile(path string) (cur parsedSettings, exists bool, err error) 
 	version, ok1 := field(cur.raw, "version", strictValue[int])
 	ui, ok2 := decodeUI(cur.raw)
 	days, ok3 := field(cur.raw, "sessionDays", decodeSessionDays)
-	if !ok1 || !ok2 || !ok3 || version != nil && *version != settingsFileVersion {
+	limits, ok4 := field(cur.raw, "chatFiles", decodeFileLimits)
+	cur.files = limits
+	if !ok1 || !ok2 || !ok3 || !ok4 || version != nil && *version != settingsFileVersion {
 		return cur, true, errInvalidSettings
 	}
 	cur.ui, cur.days = ui, days

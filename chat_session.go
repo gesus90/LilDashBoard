@@ -17,7 +17,10 @@ import (
 type chatCommand struct {
 	Action, ID, Text, Provider, Model, Variant string
 	Session                                    string // zu welchem Chat eine Antwort auf eine Rückfrage gehört
-	IDs                                        []string
+	IDs, Files                                 []string
+	inputs                                     []chatInputFile
+	tools                                      *bool
+	committed                                  bool
 	Yolo                                       bool
 	Answers                                    [][]string
 }
@@ -28,6 +31,7 @@ type chatCommand struct {
 // auf eine Rückfrage immer genau die erste.
 type chatSession struct {
 	options   chatOptions
+	files     *chatFiles
 	api       *openCode // nil, wenn OpenCode fehlt
 	offline   string    // Grund dafür
 	agents    map[string]chatAgent
@@ -46,6 +50,7 @@ type chatSession struct {
 
 // chatView ist ein verbundener Browser.
 type chatView struct {
+	device  string
 	write   func([]byte)
 	allowed func() bool // das Gerät ist noch angemeldet
 	current string      // angezeigte Session, leer bei einem neuen Chat
@@ -60,6 +65,7 @@ type chatJob struct {
 	yolo        bool
 	before      []chatMessage // Verlauf vor der Nachricht
 	text        string        // die Nachricht
+	files       []chatFile
 	parts       []*livePart   // bisherige Antwort, so wie sie im Browser steht
 	asks        []chatRequest // offene Rückfragen
 	retry       chatFields
@@ -94,7 +100,9 @@ type chatModel struct {
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`
 	Variants []string `json:"variants"`
-	Free     bool     `json:"-"`
+	input    inputTypes
+	tools    *bool
+	Free     bool `json:"-"`
 }
 
 type chatSummary struct {
@@ -117,6 +125,7 @@ type chatSelection struct {
 }
 
 type chatPart struct {
+	media     []agentMedia
 	ID        string         `json:"id"`
 	SessionID string         `json:"sessionID"`
 	MessageID string         `json:"messageID"`
@@ -128,6 +137,7 @@ type chatPart struct {
 }
 
 type chatToolState struct {
+	media  []agentMedia
 	Status string `json:"status"`
 	Title  string `json:"title"`
 	Input  struct {
@@ -143,9 +153,14 @@ type chatToolState struct {
 // Verlauf sperren. Eine Ablehnung meldet OpenCode als Fehler des Werkzeugs.
 func (s *chatToolState) UnmarshalJSON(raw []byte) error {
 	type plain chatToolState
-	if err := decode(raw, (*plain)(s)); err != nil {
+	v := struct {
+		*plain
+		Attachments []agentMedia
+	}{plain: (*plain)(s)}
+	if err := decode(raw, &v); err != nil {
 		return err
 	}
+	s.media = v.Attachments
 	if s.Status == "error" && strings.HasPrefix(s.Error, "The user rejected permission to use this") {
 		s.Status, s.Error = "rejected", ""
 	}
@@ -157,7 +172,9 @@ func (p chatPart) visible() bool {
 }
 
 type chatMessage struct {
-	Info struct {
+	Files     []chatFile `json:"files,omitempty"`
+	FileError bool       `json:"fileError,omitempty"`
+	Info      struct {
 		ID    string     `json:"id"`
 		Role  string     `json:"role"`
 		Error *chatError `json:"error,omitempty"`
@@ -222,6 +239,8 @@ func providerReason(name string, status int, text string) string {
 		return "tooLong"
 	case name == "ContentFilterError" || has("moderation", "content filter", "content_filter"):
 		return "filtered"
+	case has("file part media type", "unsupported media", "unsupported image", "unsupported audio format"):
+		return "fileError"
 	case has("support tool use"):
 		return "noTools"
 	case status == 402 || has("creditserror", "insufficient credit", "insufficient balance", "insufficient_quota"):
@@ -303,7 +322,7 @@ func (c *chatSession) watching(id string) (list []*chatView) {
 
 func (c *chatSession) fail(v *chatView, err error) {
 	why := "request"
-	for code, known := range map[string]error{"agySlash": errAgySlash, "forked": errForked, "busy": errBusy, "jobs": errJobs, "stale": errStale} {
+	for code, known := range map[string]error{"fileError": errChatFile, "fileLimit": errFileLimit, "agySlash": errAgySlash, "forked": errForked, "busy": errBusy, "jobs": errJobs, "stale": errStale} {
 		if errors.Is(err, known) {
 			why = code
 		}
@@ -314,7 +333,11 @@ func (c *chatSession) fail(v *chatView, err error) {
 // join begrüßt einen Browser. Seine Session öffnet er selbst.
 func (c *chatSession) join(v *chatView) {
 	c.views = append(c.views, v)
-	c.send([]*chatView{v}, "ready", "", chatFields{"providers": c.providers, "folder": c.options.folder()})
+	data := chatFields{"providers": c.providers, "folder": c.options.folder()}
+	if c.files != nil {
+		data["limits"] = c.files.limits
+	}
+	c.send([]*chatView{v}, "ready", "", data)
 	c.send([]*chatView{v}, "sessions", "", c.list())
 }
 
@@ -374,8 +397,14 @@ func (c *chatSession) init() error {
 			ID     string
 			Models map[string]struct {
 				Name, Status string
-				Variants     map[string]json.RawMessage
-				Cost         struct{ Input, Output *float64 }
+				API          struct{ NPM string }
+				Capabilities struct {
+					Attachment bool
+					Input      inputTypes
+					Toolcall   *bool
+				}
+				Variants map[string]json.RawMessage
+				Cost     struct{ Input, Output *float64 }
 			}
 		}
 	}
@@ -404,6 +433,10 @@ func (c *chatSession) init() error {
 					if id == "openrouter" && !strings.HasSuffix(key, ":free") && key != "openrouter/free" {
 						model.Free = false
 					}
+					if m.Capabilities.Attachment {
+						model.input = openCodeInput(m.API.NPM, m.Capabilities.Input)
+					}
+					model.tools = m.Capabilities.Toolcall
 					for v := range m.Variants {
 						model.Variants = append(model.Variants, v)
 					}
@@ -431,7 +464,7 @@ func (c *chatSession) init() error {
 
 var compareVariants = inOrder("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
-func (c *chatSession) validModel(cmd chatCommand) bool {
+func (c *chatSession) modelFor(cmd chatCommand) (chatModel, bool) {
 	for _, p := range c.providers {
 		if p.ID != cmd.Provider {
 			continue
@@ -441,14 +474,14 @@ func (c *chatSession) validModel(cmd chatCommand) bool {
 				continue
 			}
 			if p.ID == "agy" && len(m.Variants) > 0 {
-				return slices.Contains(m.Variants, cmd.Variant)
+				return m, slices.Contains(m.Variants, cmd.Variant)
 			}
 			if cmd.Variant == "" || slices.Contains(m.Variants, cmd.Variant) {
-				return true
+				return m, true
 			}
 		}
 	}
-	return false
+	return chatModel{}, false
 }
 
 var chatID = regexp.MustCompile(`^(ses|per|que)_[a-zA-Z0-9_-]{1,128}$`)
@@ -591,6 +624,7 @@ func (c *chatSession) background(work, finish func()) {
 
 func (c *chatSession) show(id string, list []chatMessage, to []*chatView) {
 	s, model := c.sessions[id], chatSelection{}
+	c.attachments(id, list)
 	for i, m := range list {
 		list[i].Parts = slices.DeleteFunc(m.Parts, func(p chatPart) bool { return !p.visible() })
 		if m.Info.Model.Provider != "" {
@@ -603,7 +637,7 @@ func (c *chatSession) show(id string, list []chatMessage, to []*chatView) {
 		c.send(c.views, "sessionModel", "", chatFields{"id": s.ID, "model": model})
 	}
 	// OpenCode fasst lange Verläufe mit eigenen Nachrichten ohne sichtbaren Text zusammen.
-	list = slices.DeleteFunc(list, func(m chatMessage) bool { return m.Info.Role == "user" && len(m.Parts) == 0 })
+	list = slices.DeleteFunc(list, func(m chatMessage) bool { return m.Info.Role == "user" && len(m.Parts) == 0 && len(m.Files) == 0 })
 	if len(to) == 0 {
 		return
 	}
@@ -612,11 +646,6 @@ func (c *chatSession) show(id string, list []chatMessage, to []*chatView) {
 	}
 	c.shown[id] = list
 	c.send(to, "history", "", chatFields{"id": id, "messages": list})
-}
-
-func (c *chatSession) messages(id string) (list []chatMessage, err error) {
-	err = c.api.call("GET", "/session/"+id+"/message", nil, &list)
-	return list, err
 }
 
 // settle wartet bis zu einer Sekunde auf die abgeschlossene Nachricht. Nach einem Fehler
@@ -699,6 +728,9 @@ func (c *chatSession) command(v *chatView, cmd chatCommand) error {
 		if err := c.reload(); err != nil {
 			return err
 		}
+		if err := c.files.fork(cmd.ID, fork.ID); err != nil {
+			return err
+		}
 		return c.command(v, chatCommand{Action: "open", ID: fork.ID})
 	}
 	method := "PATCH"
@@ -739,6 +771,9 @@ func (c *chatSession) command(v *chatView, cmd chatCommand) error {
 		} else {
 			foreign = true
 			err = c.api.call(method, "/session/"+id, patch, nil)
+		}
+		if err == nil && cmd.Action == "delete" {
+			err = c.files.remove(id)
 		}
 		if err != nil {
 			if len(ids) > 1 {
@@ -784,7 +819,11 @@ func (c *chatSession) forkAgent(v *chatView, agent chatAgent, s chatSummary) err
 		return errAgent
 	}
 	var err error
+	from := s.ID
 	if s.ID, err = agent.fork(s.ID); err != nil {
+		return err
+	}
+	if err := c.files.fork(from, s.ID); err != nil {
 		return err
 	}
 	s.Title = strings.TrimSuffix(s.Title, " (2)") + " (2)"
@@ -806,7 +845,7 @@ func (c *chatSession) title(text string) string {
 	return string(title[:min(64, len(title))])
 }
 
-func (c *chatSession) promptAgent(v *chatView, cmd chatCommand, before []chatMessage) error {
+func (c *chatSession) promptAgent(v *chatView, cmd *chatCommand, before []chatMessage) error {
 	agent, s := c.agent(cmd.ID)
 	if cmd.ID == "" {
 		agent = c.agents[cmd.Provider]
@@ -816,7 +855,7 @@ func (c *chatSession) promptAgent(v *chatView, cmd chatCommand, before []chatMes
 	if agent == nil {
 		return errAgent
 	}
-	id, err := agent.prompt(cmd)
+	id, err := agent.prompt(*cmd)
 	if err != nil {
 		return err
 	}
@@ -828,7 +867,8 @@ func (c *chatSession) promptAgent(v *chatView, cmd chatCommand, before []chatMes
 	}
 	s.Time.Updated = time.Now().UnixMilli()
 	s.Model = chatSelection{ID: cmd.Model, Provider: cmd.Provider, Variant: cmd.Variant}
-	err = c.store.save()
+	job.files = cmd.fileList()
+	err = errors.Join(c.store.save(), c.files.commit(cmd, id))
 	c.publish()
 	if err != nil {
 		agent.abort(id)
@@ -851,7 +891,7 @@ func (c *chatSession) begin(id, text string, yolo bool, before []chatMessage) *c
 // started meldet den Beginn. Wer die Session auch gerade zeigt, sieht die Nachricht des anderen
 // Geräts und behält seinen eigenen Entwurf.
 func (c *chatSession) started(v *chatView, job *chatJob) {
-	data := chatFields{"id": job.id, "text": job.text, "yolo": job.yolo}
+	data := chatFields{"id": job.id, "text": job.text, "yolo": job.yolo, "files": job.files}
 	c.send(without(c.watching(job.id), v), "started", "", data)
 	v.ticket++
 	v.current, v.opening = job.id, ""
@@ -866,7 +906,8 @@ func (c *chatSession) started(v *chatView, job *chatJob) {
 }
 
 func (c *chatSession) prompt(v *chatView, cmd chatCommand) error {
-	if strings.TrimSpace(cmd.Text) == "" || !c.validModel(cmd) {
+	modelInfo, ok := c.modelFor(cmd)
+	if (strings.TrimSpace(cmd.Text) == "" && len(cmd.Files) == 0) || !ok {
 		return errOpenCode
 	}
 	if cmd.ID != "" && c.sessions[cmd.ID] == nil {
@@ -884,13 +925,20 @@ func (c *chatSession) prompt(v *chatView, cmd chatCommand) error {
 		load, err := c.loader(cmd.ID)
 		if err == nil {
 			before, err = load()
+			if err == nil {
+				c.attachments(cmd.ID, before)
+			}
 		}
 		if err != nil {
 			return err
 		}
 	}
+	defer c.files.rollback(&cmd, v.device)
+	if err := c.files.prepare(&cmd, v.device, modelInfo); err != nil {
+		return err
+	}
 	if isAgent(cmd.Provider) {
-		return c.promptAgent(v, cmd, before)
+		return c.promptAgent(v, &cmd, before)
 	}
 	if cmd.ID == "" {
 		var s chatSummary
@@ -910,7 +958,7 @@ func (c *chatSession) prompt(v *chatView, cmd chatCommand) error {
 		return errOpenCode
 	}
 	model := chatFields{"modelID": cmd.Model, "providerID": cmd.Provider}
-	body := chatFields{"agent": "build", "model": model, "parts": []chatFields{{"type": "text", "text": cmd.Text}}}
+	body := chatFields{"agent": "build", "model": model, "parts": cmd.blocks()}
 	if cmd.Variant != "" {
 		body["variant"] = cmd.Variant
 	}
@@ -918,6 +966,12 @@ func (c *chatSession) prompt(v *chatView, cmd chatCommand) error {
 		return err
 	}
 	job := c.begin(cmd.ID, cmd.Text, cmd.Yolo, before)
+	job.files = cmd.fileList()
+	if err := c.files.commit(&cmd, job.id); err != nil {
+		job.yolo = false
+		c.api.call("POST", "/session/"+job.id+"/abort", nil, nil)
+		return err
+	}
 	c.announce(job.id)
 	c.started(v, job)
 	return nil
@@ -1041,6 +1095,7 @@ func (c *chatSession) retry(job *chatJob, retry chatFields) {
 func (j *chatJob) messages() []chatMessage {
 	list := slices.Clone(j.before)
 	user, reply := newMessage("user"), newMessage("assistant")
+	user.Files = j.files
 	user.Parts = []chatPart{{Type: "text", Text: j.text}}
 	for _, l := range j.parts {
 		p := l.part

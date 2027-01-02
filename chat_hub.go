@@ -44,6 +44,7 @@ type chatConn struct {
 func newChatConn(parent context.Context, ws *websocket.Conn, rec sessionRecord) *chatConn {
 	c := &chatConn{device: rec.ID, hash: rec.Hash, ws: ws, joined: make(chan struct{}), days: make(chan struct{}, 1), wake: make(chan struct{}, 1)}
 	c.ctx, c.cancel = context.WithCancel(parent)
+	c.view.device = rec.ID
 	c.view.write = c.write
 	return c
 }
@@ -170,7 +171,7 @@ func newChatHub(s *chatServer) *chatHub {
 	h := &chatHub{server: s, join: make(chan *chatConn), leave: make(chan *chatConn), inbox: make(chan chatInput),
 		finish: make(chan func()), done: make(chan struct{})}
 	h.ctx, h.cancel = context.WithCancel(context.Background())
-	h.chat = &chatSession{options: s.options, later: h.later}
+	h.chat = &chatSession{options: s.options, files: s.files, later: h.later}
 	return h
 }
 

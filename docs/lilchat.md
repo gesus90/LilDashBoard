@@ -1,6 +1,6 @@
 # LilChat
 
-[Documentation](README.md) · [Start](#start) · [As a service](#as-a-service) · [Chat](#chat) · [Several devices](#several-devices) · [Agents](#agents) · [Sessions](#sessions)
+[Documentation](README.md) · [Start](#start) · [As a service](#as-a-service) · [Chat](#chat) · [Files and media](#files-and-media) · [Several devices](#several-devices) · [Agents](#agents) · [Sessions](#sessions)
 
 ![LilChat with a session list, a tool call waiting for approval and AI usage](images/chat.png)
 
@@ -53,6 +53,47 @@ Requests in different chats can run at the same time, up to four. You can leave 
 Running requests stop 30 seconds after the last browser has left LilChat, and at once when the last device logs out. Reloading the page does not stop them.
 
 The agents read their models and logins when they start. After signing in to a CLI or adding a key, reload the page or choose **Refresh** in the model list. Both take effect only while no request is running.
+
+## Files and media
+
+Use **+**, drop files into LilChat or paste them into the message box. You can add several files, check the previews and remove any with **×**. Send once the uploads finish. The message text is optional. You can also paste an HTTP or HTTPS address as a link. LilChat never fetches a link for a preview.
+
+Files go to the server as soon as you add them. Only your signed-in device can use the draft. Sending shares the files with all your LilChat devices. Each file in your message shows how it reached the agent.
+
+- **Direct input** means LilChat included the contents in the prompt. It sends small UTF-8 text files as text. For other files it checks the agent and the model. A provider can still refuse a request or fail to interpret the contents.
+- **Path for tools** means the agent gets a path on the server. This also works for archives, binaries and saved websites. A suitable tool and your approval may be needed. If the model reports that it cannot use tools, the card warns you.
+- Only send files you trust. Direct inputs can go to the provider without a tool prompt. Check the command before approving it, especially when handling untrusted files. LilChat stores uploads without execute permission. An approved shell command still runs with the agent's permissions.
+
+| Agent | How LilChat selects direct input |
+|---|---|
+| OpenCode, including OpenRouter and Z.AI | The model's attachment and input capabilities in `/config/providers` and the provider adapter. With OpenCode 1.19.5, video goes directly through the OpenRouter adapter only when the model accepts it. The two OpenAI adapters used by Zen and Z.AI cannot pass video. |
+| Codex | Image and audio when listed in `model/list` under `inputModalities` |
+| Claude Code | Image and PDF blocks in the user message |
+| agy | Image and audio when advertised by the running ACP agent in `promptCapabilities` |
+
+For a file you want back, ask the agent to save it **in the working directory** and name it in the reply. A relative path in backticks works well, including for names with spaces. LilChat also looks for files in completed tool calls and supports embedded media in replies. It does not scan the whole working directory. Files outside it, hidden paths, links, special files and known login files are excluded.
+
+The chat keeps a copy when it finds a file. Pictures, video and audio have inline previews where the browser supports the format. **Preview** opens a PDF in the browser's viewer or shows the first 4 KiB of a text file. Use **↓** for the full file. HTML and SVG are downloads only. The static demo uses sample attachments and stays offline.
+
+Deleting a session removes its attachments. Forks keep shared files until the last reference is deleted. Originals in the working directory are left alone. Agent histories and the provider's own retention rules also apply.
+
+### File limits
+
+To change the defaults, add `chatFiles` to `~/.config/lildashboard/settings.json` and restart LilDashBoard. Keep any existing settings. All three values are optional positive integers.
+
+```json
+{
+  "chatFiles": {
+    "fileMiB": 64,
+    "sessionMiB": 512,
+    "perMessage": 12
+  }
+}
+```
+
+- `fileMiB` limits each upload or saved reply file. It must fit within `sessionMiB`, which covers uploads and copies together per chat and separately limits the pool of drafts. The maximum is 1 TiB. Unsent drafts expire after one hour or on restart.
+- `perMessage` limits the number of files per message, up to 64.
+- To keep agent requests bounded, direct inputs have a separate budget of 12 MiB per message, including at most 32 KiB of text files. Larger files use the tool path. Provider limits may be lower.
 
 ## Several devices
 

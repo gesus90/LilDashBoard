@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · **[Documentation](docs/README.md)**
 
-![Version: v1.8.9](https://img.shields.io/badge/Version-v1.8.9-178260?style=flat)
+![Version: v1.9.0](https://img.shields.io/badge/Version-v1.9.0-178260?style=flat)
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Go dependencies: 2](https://img.shields.io/badge/Go_dependencies-2-2ed573?style=flat)
@@ -25,7 +25,7 @@ LilDashBoard is a small dashboard for your Linux server. It is a single program 
 - **[Drives](docs/dashboard.md#drives):** Linux RAID, SMART health, temperature, wear and space per file type
 - **[AI usage](docs/dashboard.md#ai-usage):** limits and spending of Codex, Claude, Gemini, Z.AI and OpenRouter
 - **[Web terminal](docs/terminal.md)** (optional): local SSH login in the browser
-- **[LilChat](docs/lilchat.md)** (optional): chat with OpenCode, Codex, Claude Code and Antigravity (agy), with approval for tool calls
+- **[LilChat](docs/lilchat.md)** (optional): chat and exchange files with OpenCode, Codex, Claude Code and Antigravity (agy), with tool approvals
 - Chats and terminal sessions shared live between all your [signed-in devices](docs/security.md#logins-and-devices)
 - Light and dark theme, eight languages
 
