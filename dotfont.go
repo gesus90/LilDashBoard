@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/binary"
 	"math/bits"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -112,14 +113,30 @@ func dotFont(family, note string, glyphs map[rune]*dotGlyph) []byte {
 	outline := func(g *dotGlyph) {
 		loca = put32(loca, len(glyf))
 		most, widest = max(most, len(g.dots)), max(widest, (g.width+1)*pitch)
-		var ends, xs, ys []byte
+		var ends, flags, xs, ys []byte
+		// Ein Schritt auf einer Achse. Kurze brauchen nur ein Byte, keiner gar keines.
+		move := func(list []byte, d int, short, sign byte) ([]byte, byte) {
+			switch {
+			case d == 0:
+				return list, sign
+			case d > 0 && d < 256:
+				return append(list, byte(d)), short | sign
+			case d < 0 && d > -256:
+				return append(list, byte(-d)), short
+			}
+			return put(list, d), 0
+		}
 		left, bottom, right, top, px, py := em, em, -em, -em, 0, 0
 		for i, d := range g.dots {
 			x, y := d[0]*pitch, (6-d[1])*pitch
 			left, bottom, right, top = min(left, x), min(bottom, y), max(right, x+size), max(top, y+size)
 			ends = put(ends, 4*i+3)
-			xs = put(xs, x-px, 0, size, 0)
-			ys = put(ys, y-py, size, 0, -size)
+			for _, step := range [][2]int{{x - px, y - py}, {0, size}, {size, 0}, {0, -size}} {
+				var h, v byte
+				xs, h = move(xs, step[0], 2, 16)
+				ys, v = move(ys, step[1], 4, 32)
+				flags = append(flags, 1|h|v) // lauter Eckpunkte
+			}
 			px, py = x+size, y
 		}
 		if len(g.dots) == 0 {
@@ -128,8 +145,7 @@ func dotFont(family, note string, glyphs map[rune]*dotGlyph) []byte {
 		}
 		hmtx = put(hmtx, (g.width+1)*pitch, left)
 		glyf = put(append(put(glyf, len(g.dots), left, bottom, right, top), ends...), 0)
-		glyf = append(glyf, bytes.Repeat([]byte{1}, 4*len(g.dots))...) // lauter Eckpunkte
-		glyf = pad(append(append(glyf, xs...), ys...))
+		glyf = pad(slices.Concat(glyf, flags, xs, ys))
 	}
 	var chars []rune
 	for c := range glyphs {
@@ -218,7 +234,7 @@ func dotFont(family, note string, glyphs map[rune]*dotGlyph) []byte {
 	var index, body []byte
 	for i, t := range tables {
 		var z bytes.Buffer
-		w := zlib.NewWriter(&z)
+		w, _ := zlib.NewWriterLevel(&z, zlib.BestCompression)
 		w.Write(t.data)
 		w.Close()
 		packed := z.Bytes()
