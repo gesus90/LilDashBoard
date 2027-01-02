@@ -10,9 +10,15 @@
       led.className = 'led' + (!linked ? ' wait' : waiting ? ' delayed' : available ? '' : ' off');
       led.title = state;
       led.setAttribute('aria-label', state);
-      setText($('chat-name'), name);
+      var sync = root.dataset.design === 'synchro';
+      setText($('chat-name'), sync ? t('chat') : name);
       $('chat-title').title = title;
-      setText($('chat-choice'), info ? modelCompact(provider, info, info.id) : label('selection'));
+      setText($('chat-choice'), (sync ? name + ' · ' : '') + (info ? modelCompact(provider, info, info.id) : label('selection')));
+      if (sync) {
+        var caption = $('chat-caption');
+        setText(caption.firstChild, viewing ? label('systemRead') : [model && model.variants.length && (level || label('default')), yoloText()].filter(Boolean).join(' · '));
+        setText(caption.lastChild, demo ? 'Demo' : host || '');
+      }
       setText($('chat-effort'), !viewing && model && model.variants.length ? ' · ' + (level || label('default')) : '');
       setText($('chat-mode'), viewing ? '' : ' · ' + yoloText());
     }

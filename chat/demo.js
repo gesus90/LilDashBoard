@@ -34,8 +34,8 @@
       records.set(s.id, s);
       return s;
     }
-    function entry(role, text, files, model) {
-      return { files: files, info: { role: role, model: model }, parts: [{ type: 'text', id: String(++serial), text: text }] };
+    function entry(role, text, files, model, at) {
+      return { files: files, info: { role: role, model: model, time: { created: at || Date.now() } }, parts: [{ type: 'text', id: String(++serial), text: text }] };
     }
     function listing() {
       records.forEach(function (s) { s.state = s.ask ? 'waiting' : s.state; });
@@ -162,24 +162,42 @@
     setSessionInfo(demo.session(5));
     receive('ready', { providers: samples, folder: '~/Repo/LilDashBoard' });
     var first = sample(label('example'), { id: 'demo-zen-spark-free', providerID: 'opencode' }, 60000);
-    first.history = [entry('user', label('example'), [sampleFile], first.model), entry('assistant', label('check'), [sampleImage])];
+    first.history = [entry('user', label('example'), [sampleFile], first.model, first.time.updated - 60000), entry('assistant', label('check'), [sampleImage], null, first.time.updated)];
     first.history[1].parts.push({ type: 'tool', id: 'demo', tool: 'bash', state: {
       input: { command: 'hostname' }, status: 'completed', output: data && data.host || 'demo' } });
     first.ask = ['bash', 'systemctl --user is-active lildashboard'];
     // Dieselben erfundenen Füllstände wie in der Speicherplatzkarte.
     var space = sample(t('storage'), first.model, 0);
     var bars = 'Media   ▮▮▮▮▮▮▮▱▱▱ 66%\nBackup  ▮▮▮▱▱▱▱▱▱▱ 31%\nSSD     ▮▮▮▮▱▱▱▱▱▱ 42%';
-    space.history = [entry('user', label('space'), null, space.model), entry('assistant', label('spaceReply') + '\n\n```\n' + bars + '\n```')];
+    space.history = [entry('user', label('space'), null, space.model, space.time.updated - 60000), entry('assistant', label('spaceReply') + '\n\n```\n' + bars + '\n```')];
     // Nur die Beispielbalken bekommen Masken. Kopieren liefert immer den Originaltext.
-    var exampleCode;
+    var example;
     space.history[1].parts[0].decorate = function (node) {
-      exampleCode = node.querySelector('pre code');
+      example = node;
       drawExample();
     };
     function drawExample() {
-      if (!exampleCode || exampleCode.dataset.look === design) return;
-      exampleCode.dataset.look = design;
-      if (design === 'classic') { exampleCode.textContent = bars; return; }
+      if (!example || !example.isConnected || example.dataset.look === design + lang) return;
+      example.dataset.look = design + lang;
+      var question = example.closest('.chat-turn').previousElementSibling.querySelector('.chat-markdown');
+      markdown(question, label('space'));
+      markdown(example, label('spaceReply') + '\n\n```\n' + bars + '\n```');
+      var exampleCode = example.querySelector('pre code');
+      if (design === 'classic') return;
+      if (design === 'synchro') {
+        var words = label('spaceReply').split(/(5[.,]1 T[Bo])/);
+        if (words.length === 3) example.firstChild.replaceChildren(words[0], el('strong', '', words[1]), words[2]);
+        exampleCode.replaceChildren();
+        bars.split('\n').forEach(function (line) {
+          var fields = line.split(/ +/), share = parseInt(fields[2], 10) / 100;
+          var row = el('span', 'demo-meter'), meter = el('i');
+          row.style.setProperty('--level', share >= .65 ? 'var(--g1)' : 'var(--g0)');
+          meter.style.setProperty('--on', lit(share, 20) * 5 + '%');
+          row.append(el('span', '', fields[0]), meter, el('b', '', fields[2]));
+          exampleCode.append(row);
+        });
+        return;
+      }
       exampleCode.replaceChildren.apply(exampleCode, bars.split(/(▮+|▱+)/).map(function (run) {
         if (run[0] === '▮') return el('span', 'demo-on', run);
         if (run[0] === '▱') return el('span', 'demo-off', run);
@@ -190,7 +208,7 @@
     ['drives', 'usage', 'processes', 'system', 'uptime'].forEach(function (key, i) {
       var p = samples[(i + 1) % samples.length];
       var s = sample(t(key), { id: p.models[0].id, providerID: p.id }, (i + 1) * 27000000);
-      s.history.push(entry('user', t(key), null, s.model), entry('assistant', label('demo')));
+      s.history.push(entry('user', t(key), null, s.model, s.time.updated - 60000), entry('assistant', label('demo'), null, null, s.time.updated));
       s.ask = waiting[p.id];
     });
     stored('claude', t('processes'), '~/Repo/LilDashBoard', 0, 2411724, { locked: 'open', agents: 2 });

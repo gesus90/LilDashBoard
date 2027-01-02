@@ -8,6 +8,8 @@ Everything is read without root. What your server does not report shows as `—`
 
 The first view shows CPU, RAM, disks, temperature, network, disk I/O, storage, uptime, load, containers, [your services](installation.md#add-your-services) and the [AI usage](#ai-usage) of the week. Values refresh every two seconds. The history covers up to one hour, lives in memory and starts again after a restart.
 
+In [Synchro](#settings), choose **5 min**, **15 min** or **1 h** on the CPU and RAM chart. Both curves use the same percentage scale. Green shows CPU load and orange shows RAM use. If the server has only been running for a few minutes, the chart shows when recording began and leaves the earlier part blank. Point at the chart or focus it and use the arrow keys to inspect a reading. The range starts at five minutes each time you load the page. Classic and Gravity keep their automatic time range.
+
 - A warning at the top links to [Drives](#drives) when a disk or array needs attention.
 - Containers are counted if your user may access the Docker or Podman socket.
 
@@ -85,9 +87,9 @@ Choose **Light**, **Dark** or **System** under **Appearance**. System follows th
 |---|---|
 | Classic | The original dot pattern and rounded outlines. This is the default. |
 | Gravity | A blue to violet gradient, plus signs in the charts, soft corners and gradient chat bubbles |
-| Synchro | A violet honeycomb grid, green and orange accents, hexagonal markers, cut corners and warning stripes |
+| Synchro | Violet panels with colored corner marks, segmented dials, dotted numbers and three rows of dots for storage use |
 
-Each theme works with any appearance setting. In LilChat on a phone, tap **⋯** to change either setting without leaving the conversation. The [offline demo](development.md#demo) lets you try all six combinations and resets them when you reload.
+Each theme works with any appearance setting. In Synchro the sun or moon in the header switches between Light and Dark. Choose System in Settings to follow your device again. In LilChat on a phone, tap **⋯** to change either setting without leaving the conversation. The [offline demo](development.md#demo) lets you try all six combinations and resets them when you reload.
 
 Available languages are English, German, Chinese (simplified), Japanese, Spanish, French, Portuguese and Italian. By default the page follows the browser language and falls back to English.
 

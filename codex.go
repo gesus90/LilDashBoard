@@ -322,8 +322,9 @@ func (c *codexAgent) history(id string) ([]chatMessage, error) {
 	for cursor := ""; ; {
 		var page struct {
 			Data []struct {
-				Items  []codexItem
-				Status string
+				Items                  []codexItem
+				Status                 string
+				StartedAt, CompletedAt int64
 			}
 			NextCursor string
 		}
@@ -340,12 +341,15 @@ func (c *codexAgent) history(id string) ([]chatMessage, error) {
 				if reply == nil {
 					list = append(list, newMessage("assistant"))
 					reply = &list[len(list)-1]
+					reply.Info.Time.Completed = turn.CompletedAt * 1000
 				}
 				return reply
 			}
 			for _, item := range turn.Items {
 				if item.Type == "userMessage" {
-					list = append(list, item.user())
+					user := item.user()
+					user.Info.Time.Created = turn.StartedAt * 1000
+					list = append(list, user)
 					reply = nil
 				} else if p, ok := item.part(); ok {
 					m := answer()

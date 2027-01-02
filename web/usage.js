@@ -133,7 +133,11 @@ function drawWindows(card, p) {
     setText(text.lastChild, isOver(w) ? t('next') : has(share) ? t('ofall', { all: pct(100) }) : say(w.note) || '\u00a0');
     setReset(win.lastChild, 'reset', w.reset, has(w.used) ? say('unreported') : '');
     var on = lit(share, 40);
-    paint(win.cv, [on, color].join(), function (pen, wd) {
+    paint(win.cv, [share, color].join(), function (pen, wd, ht) {
+      if (design === 'synchro') {
+        syncDial(pen.ctx, wd / 2, ht / 2, Math.min(wd, ht), share, color, 'usage');
+        return;
+      }
       var s = (wd - 4) / 114;
       ring(pen, wd / 2, 32.5 * s + 2, s, 40, on, color, -1);
     });

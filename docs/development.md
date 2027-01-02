@@ -31,7 +31,9 @@ At startup, `page.go` puts the page together from `web/`, `chat/` and `terminal/
 
 The existing `theme` setting selects `light`, `dark` or `system`. The independent `design` setting selects `classic`, `gravity` or `synchro`. Older settings files open in Classic. The direct page includes the saved choices on the HTML element so the browser can apply them before the first paint. The static demo uses the same controls and keeps changes in memory.
 
-`web/themes.css` defines the palettes, patterns, masks and corners. `DESIGNS` in `web/base.js` ties the names to the canvas drawing functions in `web/draw.js`. Charts, previews and the terminal read their colors from CSS. When checking Classic against an earlier build, use the same demo time, language, viewport and device pixel ratio.
+`web/themes.css` contains the shared theme controls and Gravity styles. `web/synchro.css` and `web/synchro.js` define the Synchro layout, icons, gauges and charts. `DESIGNS` in `web/base.js` ties the names to the canvas drawing functions in `web/draw.js`. Charts, previews and the terminal read their colors from CSS. When comparing Classic or Gravity with an earlier build, use the same demo time, language, viewport and device pixel ratio.
+
+The Synchro time selector reads the existing `history` in `/api/status`. The client selects server buckets by timestamp and averages the available values in each display column. Empty columns break the curve. The highlighted endpoint shows the latest reading from the same snapshot as the legend. `TestSynchroHistory` checks the chart code against `buildHistory` output when Node.js is available.
 
 ## Checks
 
@@ -39,6 +41,7 @@ The existing `theme` setting selects `light`, `dark` or `system`. The independen
 gofmt -l .
 go vet ./...
 go test ./...
+go test -race ./...
 go build -o lildashboard .
 ```
 
@@ -66,7 +69,7 @@ go run fonts/update.go <folder>
 ./lildashboard -demo demo
 ```
 
-This writes a static demo to the folder `demo`. It runs on any web host, or directly from the disk, and loops an invented three-minute recording. The [live demo](https://lildashboard-demo.pages.dev/) is made this way.
+This writes a static demo to the folder `demo`. It runs on any web host, or directly from the disk, and loops an invented three-minute recording. The three Synchro ranges replay that same recording up to the current frame. The [live demo](https://lildashboard-demo.pages.dev/) is made this way.
 
 Type `help` in the simulated terminal to see its nine commands. LilChat simulates conversations, attachments and tool requests of all agents. Its attachment button uses a sample file. Everything runs in the browser. The demo reads no server data, opens no connections and saves no preferences.
 

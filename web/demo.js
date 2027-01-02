@@ -247,7 +247,13 @@
       entry(26, 'chat.login_failed', { outcome: 'failed', reason: 'invalid_code' })
     ];
   }
-  window.lilDemo = { status: status, drives: drives, log: logEntries, devices: signedIn, session: session, code: inviteCode, processes: function () {
+  // Für die Zeitwahl dieselbe Aufnahme wie in status() ab dem gewählten Beginn abspielen.
+  function historyFor(now, span) {
+    var step = STEP * 1000, end = Math.floor(now / step), start = end - span / step;
+    function past(list) { return Array.from({ length: end - start + 1 }, function (_, k) { return list[loop(start + k)]; }); }
+    return { now: now, start: start * step, step: step, cpu: past(tape.cpu), ram: past(tape.ram) };
+  }
+  window.lilDemo = { historyFor: historyFor, status: status, drives: drives, log: logEntries, devices: signedIn, session: session, code: inviteCode, processes: function () {
     var now = Date.now(), i = loop(Math.floor(now / 1000 / STEP));
     return processes(now, i, memory(tape.ram[i] / 100));
   } };

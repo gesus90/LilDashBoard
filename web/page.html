@@ -12,8 +12,11 @@
 <header>
 <img class="logo light" src="/*LOGO-LIGHT*/" alt="">
 <img class="logo dark" src="/*LOGO-DARK*/" alt="">
+<canvas id="sync-logo" width="126" height="126" aria-hidden="true"></canvas>
 <strong class="brand">LilDashBoard</strong>
+<span class="visor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3H4L1 8m15-5h4l3 5M1 16l3 5h4m8 0h4l3-5M6 12l6-6 6 6-6 6Z"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>SYNCHRO</span>
 <span class="conn" id="conn"><span role="status"><i class="led wait"></i><span></span></span> <span id="age"></span></span>
+<button type="button" class="sync-theme"></button>
 </header>
 <nav data-t-label="views">
 <a href="#dashboard" data-t-tip="dashboard"><i class="ic" aria-hidden="true">/*gauge*/</i><span data-t="dashboard"></span></a>
@@ -25,7 +28,7 @@
 <!--TERMINAL-NAV--><a href="#settings" data-t-tip="settings"><i class="ic" aria-hidden="true">/*gear*/</i><span data-t="settings"></span></a>
 </nav>
 <main id="main">
-<div class="head"><h1></h1><span id="host"><span></span><span></span><span id="version">&nbsp;· v/*VERSION*/</span></span><div class="scale" role="img" data-t-label="scale"><span></span><i></i><span></span></div></div>
+<div class="head"><h1></h1><span class="bridge" aria-hidden="true"><i></i></span><span class="visor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3H4L1 8m15-5h4l3 5M1 16l3 5h4m8 0h4l3-5M6 12l6-6 6 6-6 6Z"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>SYNCHRO</span><span id="host"><span></span><span></span><span id="version">&nbsp;· v/*VERSION*/</span></span><div class="scale" role="img" data-t-label="scale"><span></span><i></i><span></span></div></div>
 <noscript>/*NOSCRIPT*/</noscript>
 <div class="row machine" id="system" hidden>
 <div class="col">
@@ -92,7 +95,14 @@
 <section class="card gauge" id="temp"><canvas class="plot" aria-hidden="true"></canvas><h2><i class="ic" aria-hidden="true">/*temp*/</i><span data-t="temp"></span></h2><p class="value">—</p><p class="sub"></p><p class="more"></p></section>
 </div>
 <div class="row charts">
-<section class="card" id="history"><div class="bar"><h2><i class="ic" aria-hidden="true">/*chart*/</i><span data-t="cpuram"></span></h2><p class="meta" data-t="layers"></p></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
+<section class="card" id="history"><div class="bar"><h2><i class="ic" aria-hidden="true">/*chart*/</i><span data-t="cpuram"></span></h2><p class="meta" data-t="layers"></p>
+<div id="history-range" role="group" data-t-label="history.range">
+<button type="button" data-min="5" aria-pressed="true"></button>
+<button type="button" data-min="15" aria-pressed="false"></button>
+<button type="button" data-min="60" aria-pressed="false" data-t="history.hour"></button>
+</div></div>
+<div id="history-legend"><span><span data-t="cpu"></span> <b></b></span><span><span data-t="ram"></span> <b></b></span><small></small></div>
+<canvas class="plot" role="img" tabindex="0"></canvas></section>
 <section class="card rate" id="network"><div class="bar"><h2><i class="ic" aria-hidden="true">/*net*/</i><span></span></h2><p class="meta"></p></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
 <section class="card rate" id="diskio"><div class="bar"><h2><i class="ic" aria-hidden="true">/*diskio*/</i><span></span></h2><p class="meta"></p></div><canvas class="plot" role="img" tabindex="0"></canvas></section>
 </div>
@@ -103,6 +113,7 @@
 <div class="services" id="services"></div>
 </div>
 <a class="card brief" id="brief" href="#usage" hidden><div class="bar"><h2><i class="ic" aria-hidden="true">/*usage*/</i><span data-t="usage"></span></h2><p class="meta"><span><span data-t="details"></span> <i class="ic" aria-hidden="true">→</i></span></p></div><div class="cells"></div></a>
+<p id="sync-demo">v/*VERSION*/ &nbsp; / &nbsp; <span data-t="demo"></span></p>
 </div>
 </main>
 <div id="cursor" hidden></div>

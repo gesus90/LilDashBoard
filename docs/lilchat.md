@@ -44,7 +44,9 @@ OpenCode is only found through `PATH`. For the other agents LilDashBoard also lo
 
 Your messages appear on the right. Replies appear on the left with the model name at the top. In the default [Classic theme](dashboard.md#settings), your bubbles are green and replies are purple. For older conversations where the agent only reports a model for the whole session, LilChat uses that name for each reply. Three small symbols move while the agent works. They stay still if you prefer reduced motion on your device.
 
-The message box and both sides of the conversation use LilDots. Your device supplies emoji and any characters missing from the bundled fonts. LilChat formats Markdown headings, lists, quotes, tables, bold text, links and code. Code uses a fixed-width version of LilDots. Scroll sideways inside a wide table or code block to see the rest.
+Synchro shows the sender and model above the message bubbles. It groups dated messages by day and shows the time when available. Some agents only record when a reply finished. Messages without timing information have no timestamp. On a phone the top bar shows the provider and model. The effort level and YOLO setting appear below the input.
+
+Classic and Gravity use LilDots for the message box and conversation. Synchro uses the regular text and monospace fonts on your device. Your device supplies emoji and any characters missing from the bundled fonts. LilChat formats Markdown headings, lists, quotes, tables, bold text, links and code. Code uses a fixed-width font. Scroll sideways inside a wide table or code block to see the rest.
 
 Select the whole message text to copy the original Markdown. Select code to copy it with its spacing and indentation. HTML stays plain text, and Markdown images never load automatically.
 

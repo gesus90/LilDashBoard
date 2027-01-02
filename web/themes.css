@@ -21,30 +21,6 @@
  --g0:#68d6ff;--g1:#79aeff;--g2:#b59aff;--g3:#f0a2da;--g4:#ffab5e;--g5:#ff6e87;
  --shadow:0 5px 16px #03061c38;--entry:#0a1236ed;--reply:#0a1236db;--code:#050a1f
 }
-[data-design=synchro]{
- --grid:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='42' height='24'><path d='M0 12L7 0H21L28 12L21 24H7ZM28 12H42' fill='none' stroke='%239b6bff' stroke-opacity='.2'/></svg>");
- --mark:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><path d='M0 4L2 .5H6L8 4 6 7.5H2Z'/></svg>");
- --empty:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><path d='M.5 4L2.25 1H5.75L7.5 4 5.75 7H2.25Z' fill='none' stroke='black' stroke-width='.9'/></svg>");
- --hex:polygon(25% 0,75% 0,100% 50%,75% 100%,25% 100%,0 50%);
- --radius:0px;--button:0px;--corner:polygon(0 0,calc(100% - 8px) 0,100% 8px,100% 100%,8px 100%,0 calc(100% - 8px));
- --cut:polygon(0 0,calc(100% - 18px) 0,100% 18px,100% 100%,18px 100%,0 calc(100% - 18px));
- --stripe:repeating-linear-gradient(135deg,#ff7a1a 0 12px,#100819 12px 24px);
- --sky:linear-gradient(180deg,#eee4ff,#dbceef);
- --bg:#f4eeff;--panel:#fdfaff;--line:#bda4de;--text:#1e0a39;--muted:#50386d;--free:#b59bcf;
- --accent:#346401;--on-accent:#ffffff;--nav:#dbf6bb;--system:#9d3e00;--led:#3d7700;
- --s0:#336900;--s1:#7932b2;--s2:#a33e00;--s3:#44660d;
- --g0:#276800;--g1:#3b7000;--g2:#636500;--g3:#9d4b00;--g4:#b13c00;--g5:#b80042;
- --shadow:0 0 0 transparent;--entry:#fdfaffea;--reply:#efe3ff;--bubble:#e3f7cd;--code:#fafff6
-}
-[data-design=synchro][data-theme=dark]{
- --sky:linear-gradient(180deg,#1a0b33,#0b0614);
- --bg:#10091d;--panel:#21103e;--line:#623b91;--text:#f5efff;--muted:#d0b9f1;--free:#704d9e;
- --accent:#9dff3c;--on-accent:#0c1501;--nav:#253911;--system:#ff7a1a;--led:#9dff3c;
- --s0:#9dff3c;--s1:#c7a2ff;--s2:#ff8b38;--s3:#d4ff84;
- --g0:#9dff3c;--g1:#b7fb47;--g2:#ddf24e;--g3:#ffb632;--g4:#ff7a1a;--g5:#ff5d83;
- --shadow:0 0 0 transparent;--entry:#10091db8;--reply:#2a1352;--bubble:#14260a;--code:#030105
-}
-
 /* Die Auswahl zeigt auch vor dem Umschalten die Form und den Hintergrund. */
 .presets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;clear:both;padding-top:17px}
 .designs button{display:grid;gap:12px;padding:8px 8px 14px;cursor:pointer;font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:12px}
@@ -69,17 +45,12 @@
 }
 :root:not([data-design=classic]) body{background:none}
 :root:not([data-design=classic]) header{background:linear-gradient(100deg,var(--bg) 26%,transparent),var(--grid),var(--bg)}
-:root[data-design=synchro] header{box-shadow:inset 0 -3px var(--system)}
-:root[data-design=synchro] nav{background:var(--stripe) top/100% 6px no-repeat var(--panel)}
-:root[data-design=synchro] .card{box-shadow:inset 3px 0 var(--system),inset 0 0 0 1px var(--line)}
-:root[data-design=synchro] :is(.svc,.brief,#drive-alerts):hover{box-shadow:inset 0 0 0 2px var(--accent)}
 :root[data-design=gravity] :is(.settings-note:not(:empty),footer,#drive-hint,#types-hint),
 :root[data-design=gravity] #settings .hint{background:var(--panel);border-radius:10px;padding:4px 8px}
 @media(min-width:700px){
  :root[data-design=gravity] #settings .hint{padding:0}
 }
 @media(max-width:699px){
- :root[data-design=synchro] #settings .card:not(.audit){clip-path:none;box-shadow:none}
  :root[data-design=gravity] #settings .audit{padding:10px;background:var(--panel)}
  :root[data-design=gravity] #settings h2{background:var(--panel);padding:6px 12px;border-radius:12px;align-self:start}
 }
@@ -94,11 +65,6 @@
  #chat #chat-session-card,#chat-list>div,#terminal :is(button,input),#term-warning){
  border-radius:var(--button);clip-path:var(--corner)
 }
-:root[data-design=synchro] :is(button,input,a,summary,.plot):focus-visible{outline-offset:-3px}
-:root[data-design=synchro] #chat :is(button,input,a):focus-visible{box-shadow:inset 0 0 0 2px currentColor}
-:root[data-design=synchro] :is(.chat-free,.chat-login code,.log-scope,#term-font span,nav,#tip){border-radius:0}
-:root[data-design=synchro] :is(.chat-login,#term-login,#term-session){border-top:6px solid transparent;border-image:var(--stripe) 6}
-:root[data-design=synchro].term-full #term-session{clip-path:none}
 
 /* Dieselbe Silhouette für Status, Legende, Auslastungsbalken und Terminal. */
 :root:not([data-design=classic]) :is(.led,.log-dot,#tip i,#chat-thinking i),
@@ -142,16 +108,6 @@
 :root[data-design=gravity] .chat-input{border:1px solid var(--free);border-radius:18px}
 :root[data-design=gravity] #chat #chat-send{background:var(--bubble);border-color:transparent;color:white}
 :root[data-design=gravity] #chat :is(#chat-bar a,#chat-more,#chat-attach){background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)}
-:root[data-design=synchro] #chat-bar{border-bottom:3px solid var(--system)}
-:root[data-design=synchro] :is(.chat-reply,#chat-thinking){border:0;border-left:5px solid var(--accent)}
-:root[data-design=synchro] #chat .chat-me{border:0;border-right:5px solid var(--system)}
-:root[data-design=synchro] .chat-markdown :is(pre,code){border-radius:0}
-:root[data-design=synchro] #chat-compose::before{content:"";display:block;height:10px;background:var(--stripe);margin-bottom:12px}
-:root[data-design=synchro] .chat-input{
- border-color:var(--accent);border-radius:0;
- clip-path:polygon(14px 0,100% 0,100% calc(100% - 14px),calc(100% - 14px) 100%,0 100%,0 14px)
-}
-:root[data-design=synchro] #chat :is(#chat-bar a,#chat-more,#chat-attach){clip-path:var(--hex);border:0;color:var(--system);background:color-mix(in srgb,var(--system) 14%,transparent)}
 @media(min-width:700px){
  :root:not([data-design=classic]) #chat #chat-center{border-radius:var(--radius);clip-path:var(--cut)}
  :root:not([data-design=classic]) #chat-messages{gap:20px}
@@ -161,6 +117,4 @@
  :root:not([data-design=classic]) #chat-compose{padding:8px 14px max(14px,env(safe-area-inset-bottom))}
  :root:not([data-design=classic]) :is(.chat-me,.chat-reply,#chat-thinking){padding:13px 14px}
  :root[data-design=gravity] #chat #chat-send{background:var(--send);color:#050a1f}
- :root[data-design=synchro] #chat #chat-entry :is(#chat-stop,#chat-send){clip-path:var(--hex)}
- :root[data-design=synchro] #chat #chat-stop{background:var(--g5);color:var(--panel);border:0}
 }

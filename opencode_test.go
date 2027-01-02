@@ -324,7 +324,7 @@ func TestOpenCodeHistory(t *testing.T) {
 	if len(c.jobs) != 0 || loads != 2 || strings.Count(got, `"role":"user"`) != 1 || strings.Count(got, `"role":"assistant"`) != 2 || strings.Contains(got, "PRIVATE") {
 		t.Fatal(loads, got)
 	}
-	for _, want := range []string{`"error":"invalid"`, `"status":"rejected"`, `"reason":"gone"`, `"error":"Tool execution aborted"`} {
+	for _, want := range []string{`"time":{"created":1,"completed":2}`, `"error":"invalid"`, `"status":"rejected"`, `"reason":"gone"`, `"error":"Tool execution aborted"`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %s in %s", want, got)
 		}

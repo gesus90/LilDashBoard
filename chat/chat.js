@@ -59,7 +59,7 @@
       var choice = info ? [modelLabel(info, rawID), modelSub(info)].filter(Boolean).join(' · ') : label('model');
       var free = !!(info && info.free);
       var title = name + ' · ' + (rawID || label('model'));
-      if (phone.matches) phoneHeader(name, title, info);
+      if (phone.matches || root.dataset.design === 'synchro') phoneHeader(name, title, info);
       var key = title + '|' + choice + '|' + free + '|' + lang;
       headers.forEach(function (head) {
         if (head.dataset.key === key) return;
@@ -395,22 +395,50 @@
     /*SYSTEM*/
     // Chattext, Werkzeugausgabe und Fragen sind nicht vertrauenswürdig.
     /*MARKDOWN*/
-    function userMessage(text, list) {
+    // Die Hülle bleibt beim Designwechsel erhalten, ebenso Anhänge und laufende Antworten.
+    function appendMessage(body, time) {
+      var turn = el('div', 'chat-turn');
+      turn.at = time && (time.created || time.completed);
+      turn.append(body);
+      messages.append(turn);
+      if (root.dataset.design === 'synchro') stamp(turn);
+    }
+    function stamp(turn) {
+      var body = turn.lastChild, mine = body.className === 'chat-me', at = turn.at;
+      var head = el('div', 'chat-stamp'), date = new Date(at);
+      if (mine) head.append(el('b', '', label('you')));
+      else {
+        var author = body.firstChild;
+        head.append(el('i'), el('b', '', author.textContent));
+        head.title = author.title || '';
+      }
+      while (turn.firstChild !== body) turn.firstChild.remove();
+      turn.prepend(head);
+      if (!(at > 0) || !Number.isFinite(date.getTime())) return;
+      var prev = turn.previousElementSibling;
+      if (!prev || new Date(prev.at).toDateString() !== date.toDateString()) {
+        turn.prepend(el('div', 'chat-day', date.toDateString() === new Date().toDateString() ? t('today') : date.toLocaleDateString(LOCALE)));
+      }
+      var when = el('time', '', clock(at));
+      when.dateTime = date.toISOString();
+      head.append(when);
+    }
+    function userMessage(text, list, time) {
       var body = el('div', 'chat-me');
       if (text) {
         var node = el('div');
         markdown(node, text);
         body.append(node);
       }
-      messages.append(body);
+      appendMessage(body, time);
       showFiles(body, list);
     }
-    function reply() {
+    function reply(time) {
       var body = el('div', 'chat-reply');
       var name = el('div', 'chat-author', modelLabel(liveModel, label('unknown')));
       if (liveModel) name.title = liveModel.id;
       body.append(name);
-      messages.append(body);
+      appendMessage(body, time);
       return body;
     }
     function renderPart(p, body) {
@@ -508,6 +536,7 @@
       showMessages(d.messages, s, null, d.live);
       fileGroups.clear();
       previous.forEach(function (row) { forgetImages(row); row.remove(); });
+      if (same && root.dataset.design === 'synchro' && messages.firstChild) stamp(messages.firstChild);
       // Hier wird gerade gearbeitet, vielleicht auf einem anderen Gerät begonnen.
       if (d.live) {
         busy = true;
@@ -525,14 +554,14 @@
         var next = list[i + 1], failed = m.info.error, hint = '';
         if (m.info.role === 'user') {
           liveModel = sessionModelView(s, m.info.model) || name;
-          userMessage(textOf(m), m.files);
+          userMessage(textOf(m), m.files, m.info.time);
           return;
         }
         // Ein Auftrag kann aus mehreren Antworten bestehen. Nur die letzte darf nicht leer sein.
         if (failed) hint = failed.name === 'MessageAbortedError' ? 'aborted' : failed.reason || 'modelError';
         else if (!m.parts.length && !m.files && (!next || next.info.role === 'user')) hint = 'noAnswer';
         if (!m.parts.length && !hint && !m.files && !m.fileError) return;
-        var body = reply();
+        var body = reply(m.info.time);
         if (live && !next) liveReply = body;
         m.parts.forEach(function (p) { renderPart(p, body); });
         showFiles(body, m.files);
@@ -621,7 +650,7 @@
           parts.clear();
           retry = liveReply = null;
           liveModel = sessionModelView(selected(), d.model) || model;
-          userMessage(d.text, d.files);
+          userMessage(d.text, d.files, { created: d.created || Date.now() });
           $('chat-error').textContent = '';
           controls();
           recent();
@@ -629,7 +658,7 @@
           break;
         case 'part':
           if (retry) { retry = null; controls(); }
-          if (!liveReply) liveReply = reply();
+          if (!liveReply) liveReply = reply({ created: Date.now() });
           renderPart(d, liveReply);
           break;
         case 'delta':
@@ -713,6 +742,7 @@
         box.append(wrap);
       });
     }
+    var lastDesign;
     function draw() {
       if (demo) drawExample();
       else checkSession(false);
@@ -721,7 +751,9 @@
         return;
       }
       var nextHost = data && data.host || '—';
-      if (locale !== lang || host !== nextHost) {
+      if (locale !== lang || host !== nextHost || lastDesign !== root.dataset.design) {
+        lastDesign = root.dataset.design;
+        if (lastDesign === 'synchro') messages.querySelectorAll('.chat-turn').forEach(stamp);
         locale = lang;
         host = nextHost;
         setText($('chat-machine'), host);

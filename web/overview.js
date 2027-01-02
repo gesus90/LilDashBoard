@@ -92,6 +92,10 @@ function drawHistory(d) {
   var ramNow = d.mem.total && has(d.mem.used) ? 100 * d.mem.used / d.mem.total : null;
   cv.setAttribute('aria-label', t('history', { cpu: pct(d.cpu.pct), ram: pct(ramNow) }));
 
+  if (design === 'synchro') {
+    syncHistory(d, ramNow);
+    return;
+  }
   var head = headOf(card);
   paint(cv, [h.now, head], function (pen, w, ht) {
     var phone = m === 'm', k = ht / 352, i, j, x, y;
@@ -258,12 +262,22 @@ function rates(id, h, va, vb, now, marks, names) {
   var known = has(now[0]) && has(now[1]), p = known ? ratePair(now[0], now[1]) : null, m = $(id).querySelector('.meta');
   var text = known ? [marks[0] + ' ' + p[0], marks[1] + ' ' + p[1] + ' ' + p[2]] : ['—', ''];
   if (m.children.length !== 2) m.replaceChildren(el('span', 'a'), el('span', 'b'));
-  setText(m.children[0], text[0]);
-  setText(m.children[1], text[1]);
+  for (var i = 0; i < 2; i++) {
+    var part = m.children[i];
+    if (known && design === 'synchro') {
+      if (!part.children.length) part.replaceChildren(el('b'), el('small'));
+      setText(part.firstChild, marks[i] + ' ' + p[i]);
+      setText(part.lastChild, ' ' + p[2]);
+    } else if (part.children.length || part.textContent !== text[i]) part.textContent = text[i];
+  }
   setText($(id).querySelector('h2 span'), names[2]);
   $(id).querySelector('.plot').setAttribute('aria-label',
     names[2] + ', ' + (known ? names[0] + ' ' + rate(now[0]) + ', ' + names[1] + ' ' + rate(now[1]) : t('nodata')));
-  weave(id, h, va, vb, names, known);
+  if (design === 'synchro') {
+    syncPlot($(id), h, h.window, [
+      [va, id === 'network' ? C.g0 : C.g1, names[0], rate], [vb, C.g2, names[1], rate]
+    ], true);
+  } else weave(id, h, va, vb, names, known);
 }
 
 // ---- Speicher als Punktzylinder
@@ -284,7 +298,11 @@ function placeStorage(list, count) {
 }
 function drawStorage(d) {
   var list = $('storage').querySelector('.fslist'), max = 0;
-  placeStorage(list, (d.fs || []).length);
+  if (design === 'synchro') {
+    fsKey = '';
+    list.classList.add('lines');
+    $('bottom').classList.remove('broad');
+  } else placeStorage(list, (d.fs || []).length);
   if (!d.fs || !d.fs.length) {
     var empty = el('p');
     dots(empty, '—', 2, list.clientWidth - 28);
@@ -307,11 +325,18 @@ function drawStorage(d) {
     max = Math.max(max, share);
     var name = cell.children[2].firstChild;
     dots(cell.children[0], fs.used > 0 && share < 0.005 ? '<1%' : percent(share * 100), mode() === 'm' ? 1.5 : 2, lines ? cell.children[0].clientWidth : cell.clientWidth);
-    setText(name, (fs.kind ? fs.kind + ' (' : '') + (fs.label.normalize() || t('root')) + (fs.kind ? ')' : ''));
+    var caption = fs.label.normalize() || t('root');
+    setText(name, fs.kind && design !== 'synchro' ? fs.kind + ' (' + caption + ')' : caption);
     name.classList.toggle('own', !!fs.label);
     setText(cell.children[2].lastChild, usage(fs.used, fs.total));
     cell.dataset.tip = fs.mount.normalize();
+    if (design === 'synchro') {
+      cell.tabIndex = 0;
+      cell.style.setProperty('--level', heat(share));
+      cell.dataset.tip += (fs.kind ? ' · ' + fs.kind : '') + ' · ' + cell.children[2].lastChild.textContent;
+    } else cell.removeAttribute('tabindex');
     paint(cell.cv, Math.round(share * 200) + (fs.used > 0 ? 'x' : '') + lines, function (pen, w, h) {
+      if (design === 'synchro') { syncMeter(pen, w, h, share); return; }
       (lines ? tube : cylinder)(pen, w, h, share, fs.used > 0);
     });
   });

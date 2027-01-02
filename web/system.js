@@ -57,6 +57,10 @@ function drawMachine(d) {
   drawModules(d.modules || [], d.board || {});
 
   var h = d.history, warm = has(d.temp.now) || known(h.temp).length > 0;
+  if (design === 'synchro') {
+    syncTrends(d, share, warm);
+    return;
+  }
   setText($('sys-cputrend').querySelector('.meta'), warm ? t('trend.layers') : items(t('load.now'), t('temp') + ' —'));
   trend('sys-cputrend', h, { name: t('load.now'), vals: h.cpu, now: d.cpu.pct, text: percent(d.cpu.pct), say: function (v) { return pct(v, 1); } },
     warm ? { name: t('temp'), vals: h.temp, now: d.temp.now, text: degrees(d.temp.now), say: function (v) { return has(v) ? dec(v, 1) + ' °C' : '—'; } } : null);

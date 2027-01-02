@@ -49,6 +49,7 @@ function columnsOf(glyphs) {
   return glyphs.reduce(function (n, g) { return n + g[0].length + 1; }, -1);
 }
 function dots(node, s, p, max, least, like) {
+  if (design === 'synchro') { syncNumber(node, s); return; }
   var glyphs = matrix(s), cols = columnsOf(glyphs), dpr = devicePixelRatio || 1;
   var most = like ? Math.max(cols, columnsOf(matrix(like))) : cols;
   var k = Math.min(Math.max(2, Math.round(p * dpr)), Math.floor(max * dpr / (2 * most)));
@@ -96,6 +97,15 @@ function dots(node, s, p, max, least, like) {
 }
 function title() {
   var brand = document.querySelector('.brand'), conn = $('conn'), phone = mode() === 'm';
+  if (design === 'synchro') {
+    var nav = document.querySelector('nav');
+    nav.fitKey = '';
+    nav.classList.remove('tight');
+    brand.dotKey = '';
+    brand.style.fontSize = brand.style.lineHeight = '';
+    if (brand.firstElementChild) brand.textContent = 'LilDashBoard';
+    return;
+  }
   if (phone && !conn.offsetWidth) return; // Vollbild: Navigation erst wieder messen, wenn sie sichtbar ist.
   var max = (phone ? conn.offsetLeft - 6 : innerWidth - conn.offsetWidth - 40) - brand.offsetLeft;
   dots(brand, 'LilDashBoard', phone ? 1.5 : 3, max, 1);
@@ -135,17 +145,6 @@ function plusMark(ctx, x, y, r) {
   ctx.rect(x - a, y - r, 2 * a, 2 * r);
   ctx.rect(x - r, y - a, 2 * r, 2 * a);
 }
-function hexMark(ctx, x, y, r) {
-  var a = r * .55, h = r * .95;
-  ctx.moveTo(x - a, y - h);
-  ctx.lineTo(x + a, y - h);
-  ctx.lineTo(x + 2 * a, y);
-  ctx.lineTo(x + a, y + h);
-  ctx.lineTo(x - a, y + h);
-  ctx.lineTo(x - 2 * a, y);
-  ctx.closePath();
-}
-
 // Pen sammelt Punkte gleicher Farbe und füllt sie gemeinsam. flush() beendet
 // eine Tiefenschicht: Was danach kommt, liegt davor.
 function Pen(ctx, dpr) { this.ctx = ctx; this.dpr = dpr; this.sets = new Map(); }
@@ -197,8 +196,7 @@ function framePath(ctx, x, y, w, h, corner) {
   ctx.lineTo(x + w - corner, y);
   ctx.lineTo(x + w, y + corner);
   ctx.lineTo(x + w, y + h);
-  ctx.lineTo(x + corner, y + h);
-  ctx.lineTo(x, y + h - corner);
+  ctx.lineTo(x, y + h);
   ctx.closePath();
 }
 // Werte wie "CPU 24 %" in einem Rahmen, rechts am Punkt x ausgerichtet.
@@ -331,6 +329,7 @@ function bindHover(cv) {
 var GAP = 14, MIDDLE = 61; // MIDDLE ist die gemeinsame Mittelachse von Zahl und Ring
 // Mit last ist es die große Fassung der Ansicht "System" mit drei Zeilen darunter.
 function gauge(id, share, value, sub, more, last) {
+  if (design === 'synchro') { syncGauge($(id), share, value, sub, more, last); return; }
   var card = $(id), color = has(share) ? heat(share) : C.free, tiny = innerWidth < 360, dpr = devicePixelRatio || 1;
   card.style.setProperty('--c', color);
   var hero = last !== undefined, middle = !hero ? MIDDLE : mode() === 'm' ? 68 : 66, drop = hero && mode() !== 'm' ? 20 : 0;

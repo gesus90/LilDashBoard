@@ -110,7 +110,7 @@ function drawTasks(d) {
 
 // Breite des längsten der Texte.
 function need() {
-  ruler.font = 10 * P + 'px ' + FONT;
+  ruler.font = design === 'synchro' ? '14px ' + getComputedStyle($('task-table')).fontFamily : 10 * P + 'px ' + FONT;
   return Math.ceil(Math.max.apply(null, Array.from(arguments, function (s) { return ruler.measureText(s).width; })));
 }
 // Breite der Spalten nach dem breitesten möglichen Inhalt, nicht nach dem gerade
@@ -123,7 +123,7 @@ function planTable() {
     else h.removeAttribute('aria-sort');
   });
   $('processes').style.setProperty('--tools', document.querySelector('.tools').offsetHeight + 'px');
-  var key = [table.clientWidth, P, m, lang, fontsReady].join();
+  var key = [design, table.clientWidth, P, m, lang, fontsReady].join();
   if (key === tableKey) return;
   tableKey = key;
   function head(id) { return columnName(id) + ' ↓'; }

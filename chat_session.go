@@ -72,6 +72,8 @@ type chatView struct {
 
 // chatJob ist ein laufender Auftrag mit allem, was ein später dazukommendes Gerät braucht.
 type chatJob struct {
+	startedAt   int64  // Beginn der Nachricht in ms
+	repliedAt   int64  // erster Teil der Antwort in ms
 	id          string // Session
 	yolo        bool
 	before      []chatMessage // Verlauf vor der Nachricht
@@ -200,7 +202,8 @@ type chatMessage struct {
 		Role  string     `json:"role"`
 		Error *chatError `json:"error,omitempty"`
 		Time  struct {
-			Completed int64 `json:"completed"`
+			Created   int64 `json:"created,omitempty"`
+			Completed int64 `json:"completed,omitempty"`
 		} `json:"time,omitzero"`
 		Model chatMessageModel `json:"model,omitzero"` // nur in Nachrichten des Benutzers
 	} `json:"info"`
@@ -910,7 +913,7 @@ func (c *chatSession) promptAgent(v *chatView, cmd *chatCommand, before []chatMe
 }
 
 func (c *chatSession) begin(id, text string, yolo bool, before []chatMessage) *chatJob {
-	job := &chatJob{id: id, text: text, yolo: yolo, before: before, tails: map[string]string{}, pending: map[string]string{}, commands: map[string]string{}}
+	job := &chatJob{startedAt: time.Now().UnixMilli(), id: id, text: text, yolo: yolo, before: before, tails: map[string]string{}, pending: map[string]string{}, commands: map[string]string{}}
 	if c.jobs == nil {
 		c.jobs, c.changes = map[string]*chatJob{}, map[string]int{}
 	}
@@ -922,7 +925,7 @@ func (c *chatSession) begin(id, text string, yolo bool, before []chatMessage) *c
 // started meldet den Beginn. Wer die Session auch gerade zeigt, sieht die Nachricht des anderen
 // Geräts und behält seinen eigenen Entwurf.
 func (c *chatSession) started(v *chatView, job *chatJob) {
-	data := chatFields{"id": job.id, "text": job.text, "model": job.model, "yolo": job.yolo, "files": job.files}
+	data := chatFields{"id": job.id, "created": job.startedAt, "text": job.text, "model": job.model, "yolo": job.yolo, "files": job.files}
 	c.send(without(c.watching(job.id), v), "started", "", data)
 	v.ticket++
 	v.current, v.opening = job.id, ""
@@ -1093,6 +1096,9 @@ func (c *chatSession) ask(job *chatJob, kind string, e chatEvent) {
 
 // part ergänzt die Antwort und zeigt sie allen, die zusehen.
 func (c *chatSession) part(job *chatJob, p chatPart) {
+	if job.repliedAt == 0 {
+		job.repliedAt = time.Now().UnixMilli()
+	}
 	if p.Type == "text" {
 		p.Text = c.stream(job, p.ID, p.Text)
 	}
@@ -1127,6 +1133,7 @@ func (c *chatSession) retry(job *chatJob, retry chatFields) {
 func (j *chatJob) messages() []chatMessage {
 	list := slices.Clone(j.before)
 	user, reply := newMessage("user"), newMessage("assistant")
+	user.Info.Time.Created, reply.Info.Time.Created = j.startedAt, j.repliedAt
 	user.Info.Model = chatMessageModel(j.model)
 	user.Files = j.files
 	user.Parts = []chatPart{{Type: "text", Text: j.text}}

@@ -114,7 +114,7 @@ func fakeCodex(home, line string, in *bufio.Scanner, log *os.File, say func(stri
 			}
 			result = fmt.Sprintf(`{"thread":{"id":%q,"threadSource":%q}}`, testThread, source)
 		case "thread/turns/list":
-			result = fmt.Sprintf(`{"data":[{"status":"interrupted","items":[{"type":"userMessage","id":"u","content":[{"type":"text","text":"test"}]},{"type":"reasoning","id":"r","content":["PRIVATE"]},{"type":"commandExecution","id":"c","command":"cat auth","status":"completed","aggregatedOutput":%q}]}]}`, testToken)
+			result = fmt.Sprintf(`{"data":[{"status":"interrupted","startedAt":1767225600,"completedAt":1767225612,"items":[{"type":"userMessage","id":"u","content":[{"type":"text","text":"test"}]},{"type":"reasoning","id":"r","content":["PRIVATE"]},{"type":"commandExecution","id":"c","command":"cat auth","status":"completed","aggregatedOutput":%q}]}]}`, testToken)
 		case "thread/list":
 			var p struct{ Archived bool }
 			json.Unmarshal(m.Params, &p)
@@ -218,9 +218,9 @@ func fakeClaude(home, line string, in *bufio.Scanner, log *os.File, say func(str
 			if id != "" {
 				os.MkdirAll(dir, 0700)
 				os.WriteFile(filepath.Join(dir, id+".jsonl"), fmt.Appendf(nil, `{"type":"attachment","message":"PRIVATE"}
-{"type":"user","sessionId":%q,"message":{"role":"user","content":"test"}}
+{"type":"user","timestamp":"2026-01-01T00:00:00.123Z","sessionId":%q,"message":{"role":"user","content":"test"}}
 {"type":"user","isMeta":true,"message":{"role":"user","content":"PRIVATE"}}
-{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"PRIVATE"},{"type":"tool_use","id":"t","name":"Bash","input":{"command":"ls"}}]}}
+{"type":"assistant","timestamp":"2026-01-01T01:00:01+01:00","message":{"role":"assistant","content":[{"type":"thinking","thinking":"PRIVATE"},{"type":"tool_use","id":"t","name":"Bash","input":{"command":"ls"}}]}}
 {"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","is_error":true,"content":%q}]}}
 {"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}
 `, id, claudeRejected), 0600)
@@ -417,7 +417,8 @@ func TestChatAgents(t *testing.T) {
 	a.read("error")
 	a.ws.WriteJSON(chatCommand{Action: "reject", ID: asked(t, ask), Session: testThread})
 	a.read("resolved", "sessions")
-	if history := a.read("history"); !strings.Contains(history, "MessageAbortedError") || !strings.Contains(history, "cat auth") {
+	if history := a.read("history"); !strings.Contains(history, "MessageAbortedError") || !strings.Contains(history, "cat auth") ||
+		!strings.Contains(history, `"created":1767225600000`) || !strings.Contains(history, `"completed":1767225612000`) {
 		t.Error("history ", history)
 	}
 	a.ws.WriteJSON(claude)
@@ -429,7 +430,8 @@ func TestChatAgents(t *testing.T) {
 	}
 	a.ws.WriteJSON(chatCommand{Action: "reject", ID: asked(t, ask), Session: started})
 	a.read("resolved", "sessions")
-	if history := a.read("history"); !strings.Contains(history, `"status":"rejected"`) || !strings.Contains(history, "MessageAbortedError") {
+	if history := a.read("history"); !strings.Contains(history, `"status":"rejected"`) || !strings.Contains(history, "MessageAbortedError") ||
+		!strings.Contains(history, `"created":1767225600123`) || !strings.Contains(history, `"created":1767225601000`) {
 		t.Error("history ", history)
 	}
 	a.gone("claude")

@@ -41,6 +41,7 @@ function say(code) {
 }
 function applyLang() {
   chooseLang();
+  syncLabels();
   document.querySelectorAll('[data-t]').forEach(function (n) { n.textContent = t(n.dataset.t); });
   document.querySelectorAll('[data-t-label]').forEach(function (n) { n.setAttribute('aria-label', t(n.dataset.tLabel)); });
   document.querySelectorAll('[data-t-tip]').forEach(function (n) { n.dataset.tip = t(n.dataset.tTip); });
@@ -66,7 +67,7 @@ var prefersDark = matchMedia('(prefers-color-scheme: dark)');
 var DESIGNS = {
   classic: { name: 'Classic', mark: circleMark },
   gravity: { name: 'Gravity', mark: plusMark },
-  synchro: { name: 'Synchro', mark: hexMark }
+  synchro: { name: 'Synchro', mark: circleMark }
 };
 var choice = 'system', design = 'classic';
 var C = {}, RAMP = [];
@@ -86,16 +87,21 @@ function applyTheme() {
   icon.dataset.light = icon.dataset.light || icon.href;
   icon.href = icon.dataset[root.dataset.theme];
   readColors(root);
+  if (line && design === 'synchro') { syncLabels(); syncLogo(); }
   draw();
 }
 function readColors(node) {
   var css = getComputedStyle(node);
   C = { look: design + node.dataset.theme };
   RAMP = [];
-  ['bg', 'panel', 'accent', 'on-accent', 'nav', 'text', 'muted', 'free', 's0', 's1', 's2', 's3', 'g0', 'g1', 'g2', 'g3', 'g4', 'g5',
+  ['bg', 'line', 'tick', 'panel', 'accent', 'on-accent', 'nav', 'text', 'muted', 'free', 's0', 's1', 's2', 's3', 'g0', 'g1', 'g2', 'g3', 'g4', 'g5',
     't0', 't1', 't2', 't3', 't4', 't5', 't6'].forEach(function (n) {
     C[n] = css.getPropertyValue('--' + n).trim();
   });
+  if (design === 'synchro') {
+    for (var load = 0; load <= 100; load++) RAMP.push(load > 90 ? C.g5 : load >= 65 ? C.g1 : C.g0);
+    return;
+  }
   var stops = [0, 15, 35, 55, 75, 95, 100];
   var rgb = [C.g0, C.g1, C.g2, C.g3, C.g4, C.g5, C.g5].map(function (hex) {
     return [1, 3, 5].map(function (i) { return parseInt(hex.slice(i, i + 2), 16); });
@@ -106,7 +112,7 @@ function readColors(node) {
     RAMP[v] = 'rgb(' + rgb[k].map(function (c, i) { return Math.round(c + t * (rgb[k + 1][i] - c)); }).join(',') + ')';
   }
 }
-// Stufenlose Auslastungsfarbe für einen Anteil von 0 bis 1.
+// Auslastungsfarbe für einen Anteil von 0 bis 1.
 function heat(share) { return RAMP[Math.round(clamp(share) * 100)]; }
 function clamp(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 

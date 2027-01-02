@@ -77,6 +77,7 @@ func claudeArgs(extra ...string) []string {
 }
 
 type claudeMessage struct {
+	Timestamp       string
 	Type, Subtype   string
 	RequestID       string `json:"request_id"`
 	ParentToolUseID string `json:"parent_tool_use_id"`
@@ -569,12 +570,16 @@ func claudeHistory(raw []byte) []chatMessage {
 		if decode(line, &m) != nil || m.IsSidechain || m.IsMeta || m.IsCompactSummary {
 			continue
 		}
+		at, _ := time.Parse(time.RFC3339Nano, m.Timestamp)
 		switch {
 		case m.Type == "assistant" && m.IsAPIErrorMessage:
 			last().fail("APIError")
 		case m.Type == "assistant" && !m.Message.synthetic():
 			for i, b := range m.Message.Content {
 				a := last()
+				if a.Info.Time.Created == 0 && !at.IsZero() {
+					a.Info.Time.Created = at.UnixMilli()
+				}
 				if b.Type == "text" {
 					a.Parts = append(a.Parts, chatPart{ID: fmt.Sprintf("%s:%d", m.UUID, i), Type: "text", Text: b.Text})
 				} else if (b.Type == "image" || b.Type == "document") && b.Source.Data != "" {
@@ -585,6 +590,9 @@ func claudeHistory(raw []byte) []chatMessage {
 			}
 		case m.Type == "user":
 			user := newMessage("user")
+			if !at.IsZero() {
+				user.Info.Time.Created = at.UnixMilli()
+			}
 			for i, b := range m.Message.Content {
 				switch {
 				case b.Type == "tool_result":

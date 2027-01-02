@@ -96,17 +96,47 @@ type snapshot struct {
 
 // history enthält gleich breite Zeitabschnitte (Mittelwerte), älteste zuerst.
 type history struct {
-	Now    int64 `json:"now"`    // Serverzeit in ms
-	Start  int64 `json:"start"`  // Beginn des ersten Abschnitts in ms
-	Step   int64 `json:"step"`   // Abschnittsbreite in ms
-	Window int64 `json:"window"` // dargestellter Zeitraum in ms
-	CPU    []num `json:"cpu"`
-	RAM    []num `json:"ram"`
-	Temp   []num `json:"temp"`
-	Rx     []num `json:"rx"`
-	Tx     []num `json:"tx"`
-	R      []num `json:"r"`
-	W      []num `json:"w"`
+	Now    int64       `json:"now"`    // Serverzeit in ms
+	Start  int64       `json:"start"`  // Beginn des ersten Abschnitts in ms
+	Step   int64       `json:"step"`   // Abschnittsbreite in ms
+	Window int64       `json:"window"` // dargestellter Zeitraum in ms
+	CPU    []num       `json:"cpu"`
+	RAM    []num       `json:"ram"`
+	Temp   []num       `json:"temp"`
+	Rx     []num       `json:"rx"`
+	Tx     []num       `json:"tx"`
+	R      []num       `json:"r"`
+	W      []num       `json:"w"`
+	Recent fineHistory `json:"recent"`
+}
+
+// fineHistory sind CPU und RAM der letzten fünf Minuten in feineren Abschnitten,
+// weil die Abschnitte oben mit dem Fenster gröber werden.
+type fineHistory struct {
+	Start int64 `json:"start"`
+	Step  int64 `json:"step"`
+	CPU   []num `json:"cpu"`
+	RAM   []num `json:"ram"`
+}
+
+const recentSpan, recentStep = 5 * time.Minute, 2 * sampleEvery
+
+func buildRecent(samples []sample, now time.Time) fineHistory {
+	step := recentStep.Milliseconds()
+	n := recentSpan.Milliseconds()/step + 1
+	r := fineHistory{Start: (now.UnixMilli()/step - n + 1) * step, Step: step, CPU: make([]num, n), RAM: make([]num, n)}
+	buckets := make([][2]mean, n)
+	for _, s := range samples {
+		ms := s.t.UnixMilli()
+		if k := (ms - r.Start) / step; ms >= r.Start && k < n {
+			buckets[k][0].add(s.cpu)
+			buckets[k][1].add(s.ram)
+		}
+	}
+	for k, b := range buckets {
+		r.CPU[k], r.RAM[k] = b[0].value(), b[1].value()
+	}
+	return r
 }
 
 // highest und lowest übergehen fehlende Werte.
@@ -181,6 +211,7 @@ func buildHistory(samples []sample, now time.Time) history {
 			(*dst)[k] = v
 		}
 	}
+	h.Recent = buildRecent(samples, now)
 	return h
 }
 

@@ -330,6 +330,10 @@ function preview(pen, w, h) {
       });
       x += (rows[0].length + 1) * k;
     });
+    if (design === 'synchro') {
+      syncDial(ctx, g[2] + half - 42 * s, edge + tall / 2, tall * .85, g[1], g[2] === edge ? C.g0 : C.g1, g[2] === edge ? 'cpu' : 'ram');
+      return;
+    }
     for (i = 0; i < n; i++) {
       var a = 2 * Math.PI * i / n;
       pen.dot(g[2] + half - 47 * s - 31 * s * Math.cos(a), edge + tall / 2 + 13 * s * Math.sin(a), 2.3 * s, i < on ? heat(g[1]) : C.free);

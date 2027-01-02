@@ -38,7 +38,7 @@ function draw() {
     items(t('min') + ' ' + round(temp.min), t('avg') + ' ' + round(temp.avg)), items(t('max') + ' ' + round(temp.max) + (has(temp.max) ? ' °C' : '')));
   drawHistory(d);
   var marks = [t('read.mark'), t('write.mark')];
-  stackRates([['↓', '↑', t('network')], marks.concat(t('diskio'))]);
+  if (design !== 'synchro') stackRates([['↓', '↑', t('network')], marks.concat(t('diskio'))]);
   rates('network', d.history, d.history.rx, d.history.tx, [d.net.rx, d.net.tx], ['↓', '↑'], [t('down'), t('up'), t('network')]);
   rates('diskio', d.history, d.history.r, d.history.w, [d.io.r, d.io.w], marks, [t('read'), t('write'), t('diskio')]);
   drawServer(d);
@@ -178,7 +178,7 @@ function switchView() {
   setText(document.querySelector('h1'), t(view));
   // Der Name des Servers steht in einem eigenen Feld, er folgt nicht der Sprache.
   var live = view === 'system' || view === 'processes', own = !demo && view !== 'usage' && view !== 'settings', rest = '';
-  if (demo) rest = t('demo');
+  if (demo) rest = design === 'synchro' ? data && data.host || 'demo' : t('demo');
   else if (live && data) rest = '\u00a0· ' + t('asof', { time: moment(data.history.now) });
   else if (view === 'usage') rest = t('asof', { time: usageTime() });
   $('host').classList.toggle('full', own || !!rest);
@@ -215,6 +215,7 @@ document.addEventListener('DOMContentLoaded', function () {
   buildTasks();
   buildLog();
   buildAppearance();
+  buildSynchro();
   $('device-add').onclick = addDevice;
   drawSettingsNote();
   if ($('chat-panel')) {
