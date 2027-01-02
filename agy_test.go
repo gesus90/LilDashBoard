@@ -46,6 +46,8 @@ func TestAgyProcess(t *testing.T) {
 		fmt.Println("gem-test-high\tGem (High)\ngem-test-low\tGem (Low)\ngem-test-low\tGem (Low)\nplain\tSimple\n--unsafe\tbad")
 		os.Exit(0)
 	case "--log-file /dev/null conversations clean --yes " + agyTestID, "--log-file /dev/null conversations clean --yes " + agyForkID:
+		// Wie die echte CLI lässt sie den Verlauf in brain liegen.
+		os.Remove(filepath.Join(dir, "conversations", args[len(args)-36:]+".db"))
 		os.Exit(0)
 	case "acp --stdio --disable-telemetry --include-default-customizations=false --log-file /dev/null":
 	default:
@@ -227,9 +229,17 @@ func TestChatAgy(t *testing.T) {
 	if got := a.read("sessions", "history"); !strings.Contains(got, agyForkID) || !strings.Contains(got, `"status":"rejected"`) {
 		t.Fatal(got)
 	}
+	data := filepath.Join(home, agyConfig)
+	for _, id := range []string{agyTestID, agyForkID} {
+		putFile(t, filepath.Join(data, "conversations", id+".db"), "")
+		putFile(t, filepath.Join(data, "brain", id, agyLogs, "transcript.jsonl"), "{}")
+	}
 	a.ws.WriteJSON(chatCommand{Action: "delete", IDs: []string{agyTestID, agyForkID}})
 	if got := a.read("sessions"); !strings.Contains(got, `"data":[]`) {
 		t.Fatal(got)
+	}
+	if left, _ := filepath.Glob(filepath.Join(data, "*", "af*")); len(left) != 0 {
+		t.Fatal("left behind ", left)
 	}
 	log := readString(filepath.Join(home, "calls"))
 	if strings.Count(log, `"optionId":"single"`) != 2 || strings.Count(log, `"optionId":"deny"`) != 1 || strings.Count(log, `"outcome":"cancelled"`) != 4 || strings.Contains(log, "forever") || strings.Contains(log, testAlien) || !strings.Contains(log, "-32601") || !strings.Contains(log, "session/cancel") || strings.Count(log, "conversations clean --yes") != 2 {

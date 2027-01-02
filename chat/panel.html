@@ -21,7 +21,8 @@
     <div id="chat-compose">
       <p id="chat-link" role="status"></p>
       <p id="chat-error" role="status"></p>
-      <div class="chat-input">
+      <div id="chat-viewer" class="chat-actions" hidden></div>
+      <div id="chat-entry" class="chat-input">
         <input id="chat-choose" type="file" multiple hidden>
         <div id="chat-files" class="chat-files" aria-live="polite"></div>
         <div class="chat-line">
@@ -50,7 +51,10 @@
         <button class="chat-on" id="chat-create" data-t="chat.new"></button>
         <button data-t-label="chat.close" class="chat-x">×</button>
       </div>
-      <div class="chat-search"><input type="search" id="chat-filter" data-t-label="search"><button id="chat-active"></button><button id="chat-archive"></button></div>
+      <div class="chat-filter" role="group"><button type="button" id="chat-mine">LilChat</button><button type="button" id="chat-system" data-t="chat.system"></button></div>
+      <div class="chat-search"><input type="search" id="chat-filter" data-t-label="search"><button id="chat-active"></button><button id="chat-archive"></button><button id="chat-scan" data-t="log.refresh" hidden></button></div>
+      <div id="chat-origins" class="chat-filter" role="group" data-t-label="chat.system" hidden></div>
+      <div id="chat-outcome" role="status" hidden></div>
       <div id="chat-list"></div>
       <div id="chat-bulk" class="chat-actions"></div>
     </dialog>

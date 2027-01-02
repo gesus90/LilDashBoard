@@ -115,7 +115,24 @@ func fakeCodex(home, line string, in *bufio.Scanner, log *os.File, say func(stri
 			result = fmt.Sprintf(`{"thread":{"id":%q,"threadSource":%q}}`, testThread, source)
 		case "thread/turns/list":
 			result = fmt.Sprintf(`{"data":[{"status":"interrupted","items":[{"type":"userMessage","id":"u","content":[{"type":"text","text":"test"}]},{"type":"reasoning","id":"r","content":["PRIVATE"]},{"type":"commandExecution","id":"c","command":"cat auth","status":"completed","aggregatedOutput":%q}]}]}`, testToken)
+		case "thread/list":
+			var p struct{ Archived bool }
+			json.Unmarshal(m.Params, &p)
+			data := []map[string]any{}
+			for _, thread := range fakeThreads(home) {
+				if thread["archived"] == p.Archived {
+					data = append(data, thread)
+				}
+			}
+			raw, _ := json.Marshal(map[string]any{"data": data, "nextCursor": nil})
+			result = string(raw)
 		case "thread/delete":
+			var p struct{ ThreadID string }
+			json.Unmarshal(m.Params, &p)
+			if why := fakeDelete(home, p.ThreadID); why != "" {
+				say(`{"id":%d,"error":{"code":-32600,"message":%q}}`, m.ID, why)
+				continue
+			}
 			if readString(filepath.Join(home, "forked")) != "" {
 				say(`{"id":%d,"error":{"code":-32600,"message":"cannot delete thread: forked history still references it"}}`, m.ID)
 				continue
@@ -141,6 +158,34 @@ func fakeCodex(home, line string, in *bufio.Scanner, log *os.File, say func(stri
 		}
 	}
 	fmt.Fprintln(log, "eof")
+}
+
+// fakeThreads liest die Threads aus $HOME/threads. Ohne diese Datei gibt es keine.
+func fakeThreads(home string) (list []map[string]any) {
+	json.Unmarshal([]byte(readString(filepath.Join(home, "threads"))), &list)
+	return list
+}
+
+// fakeDelete lehnt ab wie codex 0.180.0.
+func fakeDelete(home, id string) string {
+	list := fakeThreads(home)
+	if list == nil {
+		return ""
+	}
+	at := slices.IndexFunc(list, func(t map[string]any) bool { return t["id"] == id })
+	if at < 0 {
+		return "no rollout found for thread id " + id
+	}
+	if list[at]["busy"] == true {
+		return "thread already has an active writer"
+	}
+	if slices.ContainsFunc(list, func(t map[string]any) bool { return t["fork"] == id }) {
+		return "cannot delete thread: forked history still references it"
+	}
+	os.Remove(list[at]["path"].(string))
+	raw, _ := json.Marshal(slices.Delete(list, at, at+1))
+	os.WriteFile(filepath.Join(home, "threads"), raw, 0600)
+	return ""
 }
 
 func fakeClaude(home, line string, in *bufio.Scanner, log *os.File, say func(string, ...any)) {

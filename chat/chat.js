@@ -53,9 +53,9 @@
     function providerHeader(session) {
       // Auch nicht mehr angebotene Modelle in alten Sessions benennen.
       var saved = session && session.model;
-      var id = provider ? provider.id : saved && saved.providerID;
-      var info = model || sessionModelView(session);
-      var name = providerName(id), rawID = model ? model.id : saved && saved.id;
+      var id = viewing ? viewing.s.provider : provider ? provider.id : saved && saved.providerID;
+      var info = viewing ? { name: label('systemRead') } : model || sessionModelView(session);
+      var name = viewing ? agent(id) : providerName(id), rawID = viewing ? label('systemRead') : model ? model.id : saved && saved.id;
       var choice = info ? [modelLabel(info, rawID), modelSub(info)].filter(Boolean).join(' · ') : label('model');
       var free = !!(info && info.free);
       var title = name + ' · ' + (rawID || label('model'));
@@ -73,8 +73,9 @@
     }
     /*FILES*/
     function controls() {
-      var session = selected(), readOnly = !!(session && session.time.archived);
+      var session = selected(), readOnly = !!viewing || !!(session && session.time.archived);
       providerHeader(session);
+      viewer();
       $('chat-send').hidden = busy;
       $('chat-stop').hidden = !busy;
       input.disabled = readOnly;
@@ -266,6 +267,15 @@
       }, 'chat-danger'));
     }
     function manage() {
+      $('chat-mine').setAttribute('aria-pressed', String(!everything));
+      $('chat-system').setAttribute('aria-pressed', String(everything));
+      $('chat-active').hidden = $('chat-archive').hidden = everything;
+      $('chat-scan').hidden = $('chat-origins').hidden = !everything;
+      $('chat-outcome').hidden = !everything || !outcome;
+      if (everything) {
+        drawSystem();
+        return;
+      }
       var list = $('chat-list'), query = $('chat-filter').value.toLowerCase();
       // Ändert sich die Liste auf einem anderen Gerät, bleiben Auswahl und offene Aktionen.
       var marked = Array.from(list.querySelectorAll('input:checked'), function (box) { return box.value; });
@@ -312,13 +322,8 @@
       if (!list.childElementCount) list.append(el('small', '', t('task.none')));
       bulk();
     }
-    $('chat-manage').onclick = function () {
-      archive = false;
-      $('chat-filter').value = '';
-      manage();
-      manager.showModal();
-    };
-    $('chat-filter').oninput = manage;
+    $('chat-manage').onclick = function () { showSessions(!!viewing, !!viewing); };
+    $('chat-filter').oninput = function () { if (everything) sift(); else manage(); };
     $('chat-archive').onclick = function () { archive = true; manage(); };
     $('chat-active').onclick = function () { archive = false; manage(); };
     $('chat-info').onclick = function () { info.classList.toggle('open'); };
@@ -343,7 +348,7 @@
       if (!keep) forgetFiles(false);
       current = '';
       busy = sending = yolo = false;
-      retry = liveReply = liveModel = null;
+      retry = liveReply = liveModel = viewing = null;
       parts.clear();
       if (!reuse) {
         forgetImages(messages);
@@ -370,6 +375,7 @@
       input.focus();
     };
 
+    /*SYSTEM*/
     // Chattext, Werkzeugausgabe und Fragen sind nicht vertrauenswürdig.
     /*MARKDOWN*/
     function userMessage(text, list) {
@@ -481,25 +487,7 @@
       provider = saved && providers.find(function (p) { return p.id === saved.providerID; });
       model = provider && provider.models.find(function (m) { return m.id === saved.id; });
       level = model && model.variants.includes(saved.variant) ? saved.variant : initialLevel(provider, model);
-      liveModel = sessionModelView(s);
-      d.messages.forEach(function (m, i) {
-        var next = d.messages[i + 1], failed = m.info.error, hint = '';
-        if (m.info.role === 'user') {
-          liveModel = sessionModelView(s, m.info.model);
-          userMessage(textOf(m), m.files);
-          return;
-        }
-        // Ein Auftrag kann aus mehreren Antworten bestehen. Nur die letzte darf nicht leer sein.
-        if (failed) hint = failed.name === 'MessageAbortedError' ? 'aborted' : failed.reason || 'modelError';
-        else if (!m.parts.length && !m.files && (!next || next.info.role === 'user')) hint = 'noAnswer';
-        if (!m.parts.length && !hint && !m.files && !m.fileError) return;
-        var body = reply();
-        if (d.live && m === last) liveReply = body;
-        m.parts.forEach(function (p) { renderPart(p, body); });
-        showFiles(body, m.files);
-        if (m.fileError) body.append(el('small', '', label('fileError')));
-        if (hint) body.append(el('small', '', label(hint)));
-      });
+      showMessages(d.messages, s, null, d.live);
       fileGroups.clear();
       previous.forEach(function (row) { forgetImages(row); row.remove(); });
       // Hier wird gerade gearbeitet, vielleicht auf einem anderen Gerät begonnen.
@@ -511,6 +499,28 @@
       }
       controls();
       recent();
+    }
+    // name steht über den Antworten, solange der Verlauf kein Modell nennt.
+    function showMessages(list, s, name, live) {
+      liveModel = sessionModelView(s) || name;
+      list.forEach(function (m, i) {
+        var next = list[i + 1], failed = m.info.error, hint = '';
+        if (m.info.role === 'user') {
+          liveModel = sessionModelView(s, m.info.model) || name;
+          userMessage(textOf(m), m.files);
+          return;
+        }
+        // Ein Auftrag kann aus mehreren Antworten bestehen. Nur die letzte darf nicht leer sein.
+        if (failed) hint = failed.name === 'MessageAbortedError' ? 'aborted' : failed.reason || 'modelError';
+        else if (!m.parts.length && !m.files && (!next || next.info.role === 'user')) hint = 'noAnswer';
+        if (!m.parts.length && !hint && !m.files && !m.fileError) return;
+        var body = reply();
+        if (live && !next) liveReply = body;
+        m.parts.forEach(function (p) { renderPart(p, body); });
+        showFiles(body, m.files);
+        if (m.fileError) body.append(el('small', '', label('fileError')));
+        if (hint) body.append(el('small', '', label(hint)));
+      });
     }
     function textOf(m) { return m.parts.map(function (p) { return p.text; }).join('\n'); }
     var liveReply, liveModel, unsure = false;
@@ -536,6 +546,7 @@
           panel.hidden = false;
           draw();
           controls();
+          resumeSystem();
           break;
         case 'session':
           setSessionInfo(d);
@@ -615,11 +626,13 @@
         case 'retry': retry = d; controls(); break;
         case 'error':
           sending = input.readOnly = false;
+          removing = null;
           lock(false);
           $('chat-error').textContent = label(d === 'model' ? 'modelError' : d === 'request' ? 'error' : d);
           manager.close();
           controls();
           break;
+        default: receiveSystem(type, d); return;
       }
       if (bottom) feed.scrollTop = feed.scrollHeight;
     }

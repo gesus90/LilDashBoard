@@ -127,7 +127,7 @@ func (c *chatConn) writer() {
 
 func (c *chatConn) reader(commands chan<- chatCommand) {
 	defer c.cancel()
-	c.ws.SetReadLimit(64 << 10)
+	c.ws.SetReadLimit(1 << 20) // reicht für das Löschen von mehreren zehntausend Sessions
 	alive := func(string) error { return c.ws.SetReadDeadline(time.Now().Add(90 * time.Second)) }
 	alive("")
 	c.ws.SetPongHandler(alive)
@@ -171,7 +171,10 @@ func newChatHub(s *chatServer) *chatHub {
 	h := &chatHub{server: s, join: make(chan *chatConn), leave: make(chan *chatConn), inbox: make(chan chatInput),
 		finish: make(chan func()), done: make(chan struct{})}
 	h.ctx, h.cancel = context.WithCancel(context.Background())
-	h.chat = &chatSession{options: s.options, files: s.files, later: h.later}
+	h.chat = &chatSession{options: s.options, files: s.files, later: h.later, ctx: h.ctx}
+	h.chat.audit = func(deleted map[string]string) {
+		s.auth.audit.record(auditEvent{Event: "chat.deleted", Scope: "chat", Outcome: "ok", Changes: deleted})
+	}
 	return h
 }
 
@@ -193,6 +196,9 @@ func (h *chatHub) run() {
 	}
 	h.chat.stop()
 	h.work.Wait() // erst ohne jeden Agenten gibt es wieder einen Code
+	if h.chat.cleaned != nil {
+		h.chat.cleaned() // was schon gelöscht ist, auch aus der eigenen Liste nehmen
+	}
 	h.server.ended(h)
 }
 
@@ -213,7 +219,7 @@ func (h *chatHub) serve() (code int) {
 	idle := time.NewTimer(chatIdleLinger) // der erste Browser wartet schon
 	defer idle.Stop()
 	for {
-		busy := len(h.chat.jobs) > 0
+		busy := h.chat.busy()
 		select {
 		case <-h.ctx.Done():
 			return websocket.CloseGoingAway
@@ -264,7 +270,7 @@ func (h *chatHub) serve() (code int) {
 				}
 			}
 		}
-		if busy && len(h.chat.jobs) == 0 && len(h.conns) == 0 {
+		if busy && !h.chat.busy() && len(h.conns) == 0 {
 			idle.Reset(linger[0]) // fertig, und niemand sieht zu
 		}
 	}

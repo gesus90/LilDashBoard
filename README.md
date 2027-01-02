@@ -4,7 +4,7 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · **[Documentation](docs/README.md)**
 
-![Version: v1.9.3](https://img.shields.io/badge/Version-v1.9.3-178260?style=flat)
+![Version: v1.9.4](https://img.shields.io/badge/Version-v1.9.4-178260?style=flat)
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
 ![Go dependencies: 3](https://img.shields.io/badge/Go_dependencies-3-2ed573?style=flat)

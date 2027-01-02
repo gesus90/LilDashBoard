@@ -119,7 +119,10 @@ func openChatFiles(o chatOptions, settings *settingsStore) (*chatFiles, error) {
 	if err := privateDir(dir, "attachments"); err != nil {
 		return nil, err
 	}
-	f := &chatFiles{dir: dir, index: filepath.Join(dir, "index.json"), limits: defaultFileLimits, drafts: map[string]draftFile{}, sessions: map[string][]savedFile{}}
+	f, err := loadChatFiles(dir)
+	if err != nil {
+		return nil, err
+	}
 	if settings != nil {
 		settings.mu.Lock()
 		if l := settings.state.files; l != nil {
@@ -127,6 +130,15 @@ func openChatFiles(o chatOptions, settings *settingsStore) (*chatFiles, error) {
 		}
 		settings.mu.Unlock()
 	}
+	// Nach einem Neustart kann kein Browser mehr einen alten Entwurf senden.
+	if err = os.RemoveAll(filepath.Join(dir, "draft")); err != nil {
+		return nil, err
+	}
+	return f, os.Mkdir(filepath.Join(dir, "draft"), 0700)
+}
+
+func loadChatFiles(dir string) (*chatFiles, error) {
+	f := &chatFiles{dir: dir, index: filepath.Join(dir, "index.json"), limits: defaultFileLimits, drafts: map[string]draftFile{}, sessions: map[string][]savedFile{}}
 	raw, err := os.ReadFile(f.index)
 	if err == nil {
 		if json.Unmarshal(raw, &f.sessions) != nil || f.sessions == nil {
@@ -142,11 +154,7 @@ func openChatFiles(o chatOptions, settings *settingsStore) (*chatFiles, error) {
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	// Nach einem Neustart kann kein Browser mehr einen alten Entwurf senden.
-	if err = os.RemoveAll(filepath.Join(dir, "draft")); err != nil {
-		return nil, err
-	}
-	return f, os.Mkdir(filepath.Join(dir, "draft"), 0700)
+	return f, nil
 }
 
 func safeFileName(name string) string {
@@ -170,6 +178,13 @@ func safeFileName(name string) string {
 // Kein Folgen von Links, auch nicht im letzten Moment oder innerhalb des
 // Arbeitsordners in versteckte Verzeichnisse. O_NONBLOCK schützt vor FIFOs.
 func regularFile(base, rel string) (*os.File, error) {
+	if strings.HasPrefix(rel, ".") || strings.Contains(rel, "/.") {
+		return nil, errChatFile
+	}
+	return plainFile(base, rel)
+}
+
+func plainFile(base, rel string) (*os.File, error) {
 	if !filepath.IsLocal(rel) || filepath.Clean(rel) != rel {
 		return nil, errChatFile
 	}
@@ -178,10 +193,6 @@ func regularFile(base, rel string) (*os.File, error) {
 		return nil, err
 	}
 	for part := range strings.SplitSeq(rel, "/") {
-		if strings.HasPrefix(part, ".") {
-			syscall.Close(fd)
-			return nil, errChatFile
-		}
 		next, err := syscall.Openat(fd, part, syscall.O_CLOEXEC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
 		syscall.Close(fd)
 		if err != nil {

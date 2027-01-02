@@ -291,6 +291,94 @@ const chat = (0, eval)('(function () {\n' + require('node:fs').readFileSync(proc
   $('chat-filter').oninput();
   assert.equal($('chat-list').children.length, 1, 'history filter matches readable name');
 
+  // ---- Alle auf dem System
+  const other = function (id, provider, more) { return Object.assign({ id, provider, title: 'T' + id, folder: '~/' + provider, updated: 1, size: 2048 }, more); };
+  const stored = [other('a', 'codex'), other('b', 'codex', { locked: 'open' }), other('c', 'claude'), other('d', 'codex'), other('e', 'agy', { lilchat: true })];
+  const list = () => $('chat-list').children.filter((n) => n.className === 'chat-found' && !n.hidden);
+  const titles = () => list().map((n) => n.children[1].children[1].children[0].textContent);
+  const inBulk = (tag) => $('chat-bulk').querySelectorAll(tag);
+  const chip = (name) => $('chat-origins').children.find((n) => n.textContent.startsWith(name));
+  let asked = [], answer = true;
+  globalThis.confirm = (text) => { asked.push(text); return answer; };
+  $('chat-manager').showModal = function () { this.open = true; };
+  $('chat-manager').close = function () { this.open = false; };
+  $('chat-text').value = 'draft';
+  sent();
+  $('chat-system').onclick();
+  assert.deepEqual(sent(), [{ action: 'system' }]);
+  $('chat-scan').onclick();
+  assert.deepEqual(sent(), [], 'one listing at a time');
+  receive('system', { sessions: stored, reasons: { opencode: 'nocli' } });
+  assert.deepEqual(titles(), ['Ta', 'Tb', 'Tc', 'Td', 'Te']);
+  assert.ok($('chat-origins').textContent.includes('Codex 3') && $('chat-origins').textContent.includes('OpenCode · chat.nocli'));
+  assert.deepEqual(list().map((n) => n.children[0].disabled), [false, true, false, false, false], 'an open session has no checkbox');
+  assert.equal(list()[1].children[2].disabled, true);
+  assert.ok(list()[1].textContent.includes('chat.open') && list()[4].textContent.includes('LilChat'));
+  $('chat-filter').value = '~/CLAUDE';
+  $('chat-filter').oninput();
+  assert.deepEqual(titles(), ['Tc'], 'search in the folder');
+  inBulk('input')[0].checked = true;
+  inBulk('input')[0].onchange();
+  $('chat-filter').value = '';
+  $('chat-filter').oninput();
+  assert.deepEqual(list().map((n) => !!n.children[0].checked), [false, false, true, false, false], 'all visible');
+  chip('Codex').onclick();
+  assert.deepEqual(titles(), ['Ta', 'Tb', 'Td']);
+  chip('chat.all').onclick();
+  assert.deepEqual(list().map((n) => !!n.children[0].checked), [false, false, false, false, false], 'hidden rows lose their mark');
+
+  // Alle eines Anbieters: erst die Rückfrage, dann nur was frei ist, und jedes Ergebnis einzeln.
+  words['chat.systemAsk'] = 'delete {n}?';
+  chip('Codex').onclick();
+  answer = false;
+  inBulk('button')[0].onclick();
+  assert.deepEqual(sent(), []);
+  assert.ok(asked[0].includes('delete 2?') && asked[0].includes('Codex: 2') && asked[0].includes('chat.systemFinal') && asked[0].includes('chat.systemKept'), asked[0]);
+  answer = true;
+  inBulk('button')[0].onclick();
+  assert.deepEqual(sent(), [{ action: 'systemDelete', ids: ['a', 'd'] }]);
+  receive('systemProgress', { done: 1, total: 2 });
+  assert.ok($('chat-bulk').textContent.includes('1 / 2'));
+  assert.ok(list().every((n) => n.children[0].disabled));
+  receive('systemDeleted', [{ id: 'a', outcome: 'deleted' }, { id: 'd', outcome: 'failed', reason: 'forked' }]);
+  assert.deepEqual(titles(), ['Tb', 'Td']);
+  const told = $('chat-outcome').textContent;
+  assert.ok(told.includes('Tdchat.failed · chat.forked') && told.includes('Tbchat.skipped · chat.open') && !told.includes('Ta'), told);
+
+  // Nur lesen: kein Eingabefeld. Danach geht es im eigenen Chat mit dem Entwurf weiter.
+  sent();
+  receive('sessions', [session('ses_old')]);
+  receive('history', { id: 'ses_old', messages: [message('user', 'mine')] });
+  $('chat-text').value = 'draft';
+  list()[1].children[1].onclick();
+  assert.deepEqual(sent(), [{ action: 'systemOpen', id: 'd' }]);
+  receive('systemHistory', { id: 'other', messages: [message('user', 'late')] });
+  assert.deepEqual(shown(), ['connecting …'], 'an answer for another session comes too late');
+  receive('systemHistory', { id: 'd', messages: [message('user', 'q'), message('assistant', 'r')], more: 3 });
+  assert.deepEqual(shown(), ['chat.systemMore', 'q', 'Codexr']);
+  assert.deepEqual([$('chat-entry').hidden, $('chat-viewer').hidden, $('chat-send').disabled, $('chat-text').disabled], [true, false, true, true]);
+  assert.equal(store['lildashboard-chat-session'], 'ses_old', 'a reload opens the own chat again');
+  receive('part', { id: 'x', type: 'text', text: 'foreign' }, 'ses_old');
+  assert.equal(shown().length, 3);
+  $('chat-viewer').children.at(-1).onclick();
+  assert.deepEqual(sent(), [{ action: 'open', id: 'ses_old' }]);
+  receive('history', { id: 'ses_old', messages: [message('user', 'mine')] });
+  assert.deepEqual([shown(), $('chat-text').value, $('chat-entry').hidden], [['mine'], 'draft', false]);
+
+  // Ein anderes Gerät hat die gezeigte Session gelöscht.
+  $('chat-system').onclick();
+  receive('system', { sessions: stored, reasons: {} });
+  list()[2].children[1].onclick();
+  receive('systemHistory', { id: 'c', error: 'systemUnread' });
+  assert.deepEqual(shown(), ['chat.systemUnread']);
+  assert.equal($('chat-viewer').children[3].disabled, false);
+  $('chat-manage').onclick();
+  receive('system', { sessions: stored.map((s) => s.id === 'c' ? other('c', 'claude', { locked: 'recent' }) : s), reasons: {} });
+  assert.equal($('chat-viewer').children[3].disabled, true, 'the lock of the shown session follows the listing');
+  sent();
+  receive('systemGone', ['c']);
+  assert.deepEqual([sent(), $('chat-viewer').hidden], [[{ action: 'open', id: 'ses_old' }], true]);
+
   // Erst sichtbare Bildkarten abrufen. Auch nach dem Abgleich bleibt
   // der laufende Player im DOM. Alle anderen Karten warten auf einen Klick.
   const media = message('user', 'files');
@@ -320,4 +408,5 @@ const chat = (0, eval)('(function () {\n' + require('node:fs').readFileSync(proc
   assert.equal($('chat-panel').hidden, true);
   assert.equal($('chat-notice').textContent, 'devices.revoked');
   assert.deepEqual([shown(), $('chat-recent').children, $('chat-text').value, store], [[], [], '', {}]);
+  assert.deepEqual([$('chat-origins').children, $('chat-list').children, $('chat-outcome').children], [[], [], []]);
 })().catch(function (e) { console.error(e); process.exit(1); });

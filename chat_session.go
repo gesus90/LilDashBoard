@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -46,7 +47,16 @@ type chatSession struct {
 	changes   map[string]int           // zählt Beginn und Ende der Aufträge je Session
 	// later erledigt work nebenher und finish danach wieder in der Goroutine des Chats.
 	later func(work, finish func())
+
+	// Ansicht "Alle auf dem System", siehe chat_system.go.
+	ctx      context.Context
+	audit    func(deleted map[string]string)
+	system   map[string]*systemSession // zuletzt aufgelistet, nach Kennung
+	removing map[string]bool           // werden gerade gelöscht
+	cleaned  func()                    // Abschluss eines laufenden Löschens
 }
+
+func (c *chatSession) busy() bool { return len(c.jobs) > 0 || c.cleaned != nil }
 
 // chatView ist ein verbundener Browser.
 type chatView struct {
@@ -57,6 +67,7 @@ type chatView struct {
 	opening string      // soll als Nächstes erscheinen
 	loading bool        // ein Verlauf wird gelesen, höchstens einer je Browser
 	ticket  int
+	listing bool // die Sessions des Systems werden gelesen
 }
 
 // chatJob ist ein laufender Auftrag mit allem, was ein später dazukommendes Gerät braucht.
@@ -328,7 +339,7 @@ func (c *chatSession) watching(id string) (list []*chatView) {
 
 func (c *chatSession) fail(v *chatView, err error) {
 	why := "request"
-	for code, known := range map[string]error{"fileError": errChatFile, "fileLimit": errFileLimit, "agySlash": errAgySlash, "forked": errForked, "busy": errBusy, "jobs": errJobs, "stale": errStale} {
+	for code, known := range map[string]error{"fileError": errChatFile, "fileLimit": errFileLimit, "agySlash": errAgySlash, "forked": errForked, "open": errOpenSession, "busy": errBusy, "jobs": errJobs, "stale": errStale} {
 		if errors.Is(err, known) {
 			why = code
 		}
@@ -704,10 +715,18 @@ func (c *chatSession) command(v *chatView, cmd chatCommand) error {
 		c.forget()
 		return nil
 	case "refresh":
-		if len(c.jobs) > 0 {
+		if c.busy() {
 			return errJobs
 		}
 		return errRefresh
+	case "system":
+		c.listSystem(v)
+		return nil
+	case "systemOpen":
+		c.openSystem(v, cmd.ID)
+		return nil
+	case "systemDelete":
+		return c.deleteSystem(v, cmd.IDs)
 	}
 	ids := cmd.IDs
 	if len(ids) == 0 {
@@ -725,7 +744,7 @@ func (c *chatSession) command(v *chatView, cmd chatCommand) error {
 	if cmd.Action == "open" {
 		return c.open(v, cmd.ID)
 	}
-	if slices.ContainsFunc(ids, func(id string) bool { return c.jobs[id] != nil }) {
+	if slices.ContainsFunc(ids, func(id string) bool { return c.jobs[id] != nil || c.removing[id] }) {
 		return errBusy
 	}
 	if cmd.Action == "fork" {
@@ -925,7 +944,7 @@ func (c *chatSession) prompt(v *chatView, cmd chatCommand) error {
 	if cmd.ID != "" && c.sessions[cmd.ID] == nil {
 		return errOpenCode
 	}
-	if c.jobs[cmd.ID] != nil {
+	if c.jobs[cmd.ID] != nil || c.removing[cmd.ID] {
 		return errBusy
 	}
 	if len(c.jobs) >= maxChatJobs {

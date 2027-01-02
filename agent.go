@@ -77,6 +77,8 @@ var (
 	errAgent = errors.New("agent request failed")
 	// Bei Codex verweist eine Verzweigung auf den Verlauf der ursprünglichen Session.
 	errForked = errors.New("session still has forks")
+	// Ein anderes Programm arbeitet gerade damit.
+	errOpenSession = errors.New("session is open elsewhere")
 )
 
 // Länger ist keine Ausgabe im Browser, der vollständige Text bleibt bei der CLI.

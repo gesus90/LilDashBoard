@@ -169,8 +169,31 @@ LilChat starts every agent with its own strict settings, so your normal configur
 You can pin, rename, fork, archive and delete sessions. Opening a session restores its model. If that model is no longer available, choose another one before sending.
 
 - A session stays with its agent. Picking a model of another agent starts a new chat.
-- LilChat only lists, changes and deletes sessions it created itself, separately for each working directory.
+- The normal list only contains sessions LilChat created itself, separately for each working directory. Only these can be continued, renamed, forked or archived here. Everything else is under [All on this system](#all-sessions-on-this-system).
 - Titles, pins and the archive for Codex, Claude and agy exist only in LilChat. Codex sessions are stored with your other Codex sessions.
 - Codex keeps a session until its forks are deleted.
 
-Tested with OpenCode 1.19.5, Codex 0.180.0, Claude Code 2.1.322 and agy 1.6.7. After updating an agent, check with a harmless command that it still asks.
+### All sessions on this system
+
+**Sessions → All on this system** lists every saved session of Codex, Claude Code, OpenCode and agy that belongs to the user running LilDashBoard. This includes sessions from a terminal or an editor and from all working directories of LilChat. Each entry shows the agent, title, project folder, size and date. Sessions of subagents count as part of the session that started them.
+
+- Search by title or folder, or filter by agent. Select a session to read it. You cannot continue it there. Long conversations show the latest 200 messages, at most 4 MiB, and attachments are left out.
+- Delete a single session, the ones you ticked, **All visible**, or all sessions of one agent. LilChat asks first and shows the number per agent. **Deleting is permanent.**
+- Sessions in use are locked. LilChat checks this again right before it deletes each session, and bulk deletion skips them. The result names every session that was skipped or failed, with the reason.
+- Logins, settings, rules, memory and project files are never deleted.
+
+| Agent | Locked while | How it is deleted |
+|---|---|---|
+| Codex | A process has the session open or was started with its ID | By Codex, together with its subagents. A session with forks can only go together with them or after them. |
+| Claude Code | Claude Code lists it as running, a process was started with its ID, or it changed in the last five minutes. A Claude Code process that is not listed locks all sessions of its project. | Claude Code can only delete whole projects, including memory. LilChat removes the files of the one session: transcript, subagents, file history, tasks, debug log, pasted images and its entries in the prompt history. |
+| OpenCode | Another program has the OpenCode database open. It does not show which session is in use, so all of them are locked. | By OpenCode, together with child sessions |
+| agy | A process has the session open, or it changed in the last five minutes | By agy. LilChat then removes the transcript that agy leaves in its `brain` folder. |
+
+Good to know:
+
+- Codex keeps the text of your prompts in `~/.codex/history.jsonl`, also after a session is deleted.
+- LilChat looks in the usual folders, in `CODEX_HOME`, in `XDG_DATA_HOME` for OpenCode, next to the file given with `-claude` and in its own folders. Sessions of other Linux users, in containers or in private folders of other tools do not appear.
+- OpenCode and agy are needed to delete their sessions, and Codex and OpenCode also to list them. An agent turned off with `off` is not listed.
+- agy only stores the project folder in a database. It is shown if `sqlite3` is installed.
+
+Tested with OpenCode 1.19.5, Codex 0.180.0, Claude Code 2.1.322 and agy 1.6.7. After updating an agent, check with a harmless command that it still asks. The stored sessions of Claude Code were checked with version 2.1.358.

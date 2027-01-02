@@ -553,6 +553,10 @@ func (c *claudeAgent) history(id string) ([]chatMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	return claudeHistory(raw), nil
+}
+
+func claudeHistory(raw []byte) []chatMessage {
 	list := []chatMessage{}
 	last := func() *chatMessage {
 		if len(list) == 0 || list[len(list)-1].Info.Role != "assistant" {
@@ -609,7 +613,7 @@ func (c *claudeAgent) history(id string) ([]chatMessage, error) {
 			}
 		}
 	}
-	return list, nil
+	return list
 }
 
 // fork kopiert das Protokoll unter einer neuen ID, wie forkSession im Agent SDK.

@@ -42,6 +42,7 @@ The web terminal and LilChat share one login per browser. You can be signed in o
 - Every device signs in by itself and holds its own random token in a cookie (`HttpOnly`, `SameSite=Strict`, and `Secure` over HTTPS). The server stores only its SHA-256 hash, together with a coarse name such as “Firefox · Linux”, the times and the Linux user. No password is stored anywhere.
 - The terminal signs in a device only after SSH has accepted the password. Until then the device has access to nothing but its own password prompt, and other devices do not see it.
 - A device sees only devices and terminal sessions of its own Linux user. It can also type in them, so do not leave a root shell open.
+- A device signed in to LilChat can read and delete [all saved agent sessions](lilchat.md#all-sessions-on-this-system) of the user that runs LilDashBoard, including those from a terminal. The browser only gets IDs from the last listing, never paths, and the server does not follow symbolic links when it deletes.
 - A LilChat code stands for the user that runs LilDashBoard, because only that user can read it. A device signed in to LilChat therefore sees the terminal sessions of that user. This applies only if the terminal uses the SSH server of this machine, not one in a container. Terminal logins count only for the SSH server that checked the password. They end if you point the terminal to a different one.
 - Logins survive restarts of the browser and the service. They expire after five days without use. While signed in you can set 1 to 365 days, or `0` for unlimited. A shorter duration applies immediately to all devices.
 - Logging out revokes the token on the server and closes the connections of that device. A terminal session that no other device can reach ends with it.
@@ -53,7 +54,7 @@ If ten devices are signed in and you can reach none of them, stop LilDashBoard, 
 
 ## Activity log
 
-LilDashBoard records setting changes and, with `-chat` or `-terminal`, logins, codes for new devices, failed attempts, logouts and expirations. An entry contains the time, the event, the IP address of the browser if known and the changed values.
+LilDashBoard records setting changes and, with `-chat` or `-terminal`, logins, codes for new devices, failed attempts, logouts and expirations. It also records how many sessions were deleted per agent under **All on this system**. An entry contains the time, the event, the IP address of the browser if known and the changed values.
 
 Passwords, tokens, single-use codes, keys, usernames and the contents of chats or terminals are never logged.
 

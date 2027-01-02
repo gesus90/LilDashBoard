@@ -19,6 +19,7 @@
       drop();
       leave();
       clearChat();
+      forgetSystem();
       remember('');
       providers = sessions = [];
       provider = model = liveReply = null;
@@ -84,7 +85,7 @@
         if (msg.type === 'ready') { restore = true; retryDelay = 1000; }
         if (msg.type === 'sessions' && restore) {
           restore = false;
-          var last = current || lastChat.id;
+          var last = viewing ? '' : current || lastChat.id;
           receive(msg.type, msg.data);
           if (byID(last)) send({ action: 'open', id: last });
           return;

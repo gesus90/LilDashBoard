@@ -92,6 +92,23 @@ func startCodex(ctx context.Context, o chatOptions, events *agentQueue) (*codexA
 	if codexRules(o.codexHome()) {
 		return nil, "rules"
 	}
+	c, why := spawnCodex(ctx, o, events)
+	if why != "" {
+		return nil, why
+	}
+	if why := c.init(o); why != "" {
+		c.process.stop()
+		return nil, why
+	}
+	c.mu.Lock()
+	c.ready = true
+	c.mu.Unlock()
+	return c, ""
+}
+
+// spawnCodex startet nur den Prozess. Ohne Anmeldung und ohne Aufträge genügt er, um Threads
+// aufzulisten, zu lesen und zu löschen.
+func spawnCodex(ctx context.Context, o chatOptions, events *agentQueue) (*codexAgent, string) {
 	args := []string{"app-server"}
 	for _, name := range codexOff {
 		args = append(args, "--disable", name)
@@ -106,13 +123,11 @@ func startCodex(ctx context.Context, o chatOptions, events *agentQueue) (*codexA
 	if c.process, err = startAgent(cmd, c.receive, c.closed); err != nil {
 		return nil, "nostart"
 	}
-	if why := c.init(o); why != "" {
+	client := chatFields{"clientInfo": chatFields{"name": "lildashboard", "title": "LilChat", "version": version}}
+	if c.call("initialize", client, nil) != nil || c.process.send(chatFields{"method": "initialized"}) != nil {
 		c.process.stop()
-		return nil, why
+		return nil, "nostart"
 	}
-	c.mu.Lock()
-	c.ready = true
-	c.mu.Unlock()
 	return c, ""
 }
 
@@ -146,10 +161,6 @@ func codexRules(home string) bool {
 }
 
 func (c *codexAgent) init(o chatOptions) string {
-	client := chatFields{"clientInfo": chatFields{"name": "lildashboard", "title": "LilChat", "version": version}}
-	if c.call("initialize", client, nil) != nil || c.process.send(chatFields{"method": "initialized"}) != nil {
-		return "nostart"
-	}
 	var account struct {
 		Account            *struct{}
 		RequiresOpenaiAuth bool
@@ -261,16 +272,21 @@ func (c *codexAgent) open(method string, params chatFields) (string, error) {
 		r.Sandbox.Type != "workspaceWrite" || r.ActivePermissionProfile.ID != codexProfile {
 		return "", errAgent
 	}
+	c.mu.Lock()
 	c.loaded[r.Thread.ID] = true
+	c.mu.Unlock()
 	return r.Thread.ID, nil
 }
 
 func (c *codexAgent) prompt(cmd chatCommand) (string, error) {
 	id := cmd.ID
+	c.mu.Lock()
+	loaded := c.loaded[id]
+	c.mu.Unlock()
 	var err error
 	if id == "" {
 		id, err = c.open("thread/start", chatFields{"model": cmd.Model, "threadSource": codexSource})
-	} else if !c.loaded[id] {
+	} else if !loaded {
 		_, err = c.open("thread/resume", chatFields{"threadId": id, "model": cmd.Model, "excludeTurns": true})
 	}
 	if err != nil {
@@ -413,13 +429,28 @@ func (c *codexAgent) remove(id string) error {
 	if r.Thread.ThreadSource != codexSource {
 		return errAgent
 	}
-	err = c.call("thread/delete", chatFields{"threadId": id}, nil)
-	if e, ok := err.(*codexError); ok && strings.Contains(e.Message, "forked history") {
-		return errForked
-	} else if err == nil {
-		delete(c.loaded, id)
+	return c.delete(id)
+}
+
+// delete löscht jeden Thread samt seinen Unteragenten. Was nicht mehr da ist, gilt als gelöscht.
+func (c *codexAgent) delete(id string) error {
+	err := c.call("thread/delete", chatFields{"threadId": id}, nil)
+	if e, ok := err.(*codexError); ok {
+		switch {
+		case strings.Contains(e.Message, "forked history"):
+			return errForked
+		case strings.Contains(e.Message, "active writer"):
+			return errOpenSession
+		case !strings.Contains(e.Message, "no rollout found"):
+			return err
+		}
+	} else if err != nil {
+		return err
 	}
-	return err
+	c.mu.Lock()
+	delete(c.loaded, id)
+	c.mu.Unlock()
+	return nil
 }
 
 func (c *codexAgent) reply(id string, cmd chatCommand) error {

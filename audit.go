@@ -24,7 +24,7 @@ const (
 )
 
 var (
-	auditEvents = words("chat.login chat.login_failed chat.logout chat.expired chat.code terminal.start terminal.login " +
+	auditEvents = words("chat.login chat.login_failed chat.logout chat.expired chat.code chat.deleted terminal.start terminal.login " +
 		"terminal.login_failed terminal.logout terminal.expired settings.changed settings.migrated")
 	auditScopes   = words("chat terminal settings")
 	auditOutcomes = words("ok failed rate_limited expired")

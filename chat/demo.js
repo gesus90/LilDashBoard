@@ -42,7 +42,41 @@
       var asks = s.ask ? [{ id: s.id, permission: s.ask[0], patterns: [s.ask[1]] }] : [];
       receive('history', { id: s.id, messages: s.history, live: s.state ? { asks: asks } : null });
     }
+    // Alles auf dem System: die Chats von oben und erfundene Sessions aus dem Terminal.
+    var others = [];
+    function stored(provider, title, folder, hours, size, more) {
+      var s = { id: 'other' + others.length, provider: provider, title: title, folder: folder, updated: Date.now() - hours * 3600000, size: size };
+      others.push(Object.assign(s, more));
+    }
+    function onSystem() {
+      return Array.from(records.values(), function (s) {
+        var id = s.model.providerID, cli = origins.includes(id) ? id : 'opencode';
+        return { id: s.id, provider: cli, title: s.title, folder: '~/Repo/LilDashBoard', updated: s.time.updated, size: 4096 + 977 * s.id, lilchat: true, locked: s.state ? 'open' : '' };
+      }).concat(others).sort(function (a, b) { return b.updated - a.updated; });
+    }
+    function systemDemo(cmd) {
+      var all = onSystem();
+      if (cmd.action === 'system') setTimeout(function () { receive('system', { sessions: onSystem(), reasons: {} }); }, 200);
+      if (cmd.action === 'systemOpen') {
+        var s = all.find(function (o) { return o.id === cmd.id; }), own = records.get(cmd.id);
+        receive('systemHistory', { id: cmd.id, messages: own ? own.history : [entry('user', s.title), entry('assistant', label('demo'))], more: own ? 0 : s.more || 0 });
+      }
+      if (cmd.action !== 'systemDelete') return;
+      var results = cmd.ids.map(function (id) { return { id: id, outcome: 'deleted' }; });
+      (function step(done) {
+        receive('systemProgress', { done: done, total: results.length });
+        if (done < results.length) { setTimeout(step, 120, done + 1); return; }
+        cmd.ids.forEach(function (id) { records.delete(id); });
+        others = others.filter(function (o) { return !cmd.ids.includes(o.id); });
+        listing();
+        receive('systemDeleted', results);
+      })(0);
+    }
     function send(cmd) {
+      if (cmd.action.startsWith('system')) {
+        systemDemo(cmd);
+        return;
+      }
       if (cmd.ids) {
         cmd.ids.forEach(function (id) { send({ action: cmd.action, id: id }); });
         return;
@@ -140,5 +174,13 @@
       s.history.push(entry('user', t(key), null, s.model), entry('assistant', label('demo')));
       s.ask = waiting[p.id];
     });
+    stored('claude', t('processes'), '~/Repo/LilDashBoard', 0, 2411724, { locked: 'open', agents: 2 });
+    stored('codex', t('usage'), '~/Projects/weather', 0.04, 188416, { locked: 'recent' });
+    stored('codex', t('drives'), '~/Projects/weather', 20, 734003);
+    stored('codex', t('storage'), '/srv/media', 51, 96256, { agents: 1 });
+    stored('claude', t('cpuram'), '~/Repo/notes', 74, 5452595, { more: 340 });
+    stored('claude', t('uptime'), '~/Repo/notes', 99, 61440);
+    stored('opencode', t('types'), '~/Projects/photos', 120, 284672);
+    stored('agy', t('system'), '~/Projects/photos', 170, 43008);
     listing();
     open(space);

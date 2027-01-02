@@ -96,8 +96,12 @@ func (o chatOptions) agyReady() bool {
 }
 
 func (o chatOptions) agyCommand(ctx context.Context, args ...string) (*exec.Cmd, error) {
+	return o.agyCommandIn(ctx, o.agyHome(), args...)
+}
+
+func (o chatOptions) agyCommandIn(ctx context.Context, home string, args ...string) (*exec.Cmd, error) {
 	cli := o
-	cli.home = o.agyHome()
+	cli.home = home
 	return agentCommand(ctx, cli, o.agy, []string{"AGY_CLI_DISABLE_AUTO_UPDATE=true"}, args...)
 }
 
@@ -173,16 +177,17 @@ func (a *agyAgent) remove(id string) error {
 	if !agentSession.MatchString(id) || !a.o.agySafe() || a.o.prepareAgy() != nil {
 		return errAgent
 	}
-	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
-	defer cancel()
-	cmd, err := a.o.agyCommand(ctx, "--log-file", os.DevNull, "conversations", "clean", "--yes", id)
-	if err != nil || cmd.Run() != nil {
-		return errAgent
+	if err := removeAgy(a.ctx, a.o, a.o.agyHome(), id); err != nil {
+		return err
 	}
+	a.forget(id)
+	return nil
+}
+
+func (a *agyAgent) forget(id string) {
 	a.mu.Lock()
 	delete(a.runs, id)
 	a.mu.Unlock()
-	return nil
 }
 
 func (a *agyAgent) run(id string) *agyRun {

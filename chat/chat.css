@@ -124,7 +124,9 @@ main[data-view=chat]{height:calc(100dvh - 56px);min-height:500px}
 #chat-compose{padding:12px 15px;border-top:1px solid var(--line)}
 #chat-error,#chat-link{padding-bottom:8px}
 .chat-input{padding:10px 12px 12px;background:var(--bg);border:2px dotted var(--free);border-radius:24px}
+/* Der gepunktete Rahmen zeigt den Fokus, auch mit der Tastatur. Das Feld darin braucht keinen eigenen. */
 .chat-input:focus-within{border-color:var(--accent)}
+#chat #chat-text:focus-visible{outline:none}
 #chat #chat-text{display:block;resize:none;border:none;width:100%;padding:3px 4px;border-radius:6px;min-height:34px;max-height:min(16dvh,145px);font:var(--chat-size)/1.5 var(--chat-font);word-break:normal}
 #chat-text::placeholder{color:var(--muted)}
 #chat-model{max-width:min(100%,285px)}
@@ -174,9 +176,31 @@ main[data-view=chat]{height:calc(100dvh - 56px);min-height:500px}
 #chat-list .chat-session small .chat-date{display:inline-block}
 #chat-list .chat-session small .chat-date:before{content:" · ";white-space:pre}
 .chat-actions{gap:6px;grid-column:1/-1}
-#chat-list input{width:16px;height:16px;accent-color:var(--accent);cursor:pointer}
+:is(#chat-list,#chat-bulk) input{width:16px;height:16px;accent-color:var(--accent);cursor:pointer}
 #chat-list>div:has(:checked){border-color:var(--accent);background:var(--nav)}
 #chat-manager b[data-t]{font-size:20px;margin-right:8px}
+#chat #chat-manager{height:min(720px,88dvh)}
+#chat-list .chat-found{content-visibility:auto;contain-intrinsic-size:auto 66px}
+#chat-list .chat-found:has(.chat-locked){border-style:dashed}
+#chat :is(.chat-found,#chat-viewer) .chat-locked{color:var(--g3)}
+#chat .chat-found>.chat-danger{font-size:14px;padding:6px 10px}
+#chat .chat-found>.chat-danger:disabled{border-color:var(--line);color:var(--muted)}
+#chat-list>.chat-hint{display:block;padding:10px 4px}
+#chat-origins{gap:6px}
+#chat #chat-origins button{font-size:14px;padding:5px 11px}
+#chat-origins svg{width:18px;height:18px;flex:none}
+#chat-origins small{flex-basis:100%}
+#chat-outcome{border:1px dashed var(--accent);border-radius:14px;padding:8px 12px;max-height:30%;overflow:auto;scrollbar-width:thin;flex:none}
+#chat #chat-outcome .chat-x{width:28px;height:28px;padding:0}
+#chat-outcome p{display:flex;align-items:flex-start;gap:9px;margin-top:8px}
+#chat-outcome p span{min-width:0;flex:1}
+#chat-outcome small{display:block}
+#chat-outcome svg,#chat-viewer>svg{width:20px;height:20px;flex:none}
+.chat-every{display:flex;align-items:center;gap:8px;margin-right:auto;cursor:pointer}
+#chat-viewer>span{flex:1 1 220px;min-width:0}
+#chat-viewer :is(b,small){display:block}
+#chat-viewer b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#chat-messages>.chat-hint{align-self:center;text-align:center}
 #chat #chat-list .chat-menu{font-size:20px;padding:4px 10px}
 #chat-bulk:empty{display:none}
 #chat-bulk{padding-top:10px;border-top:1px solid var(--line)}
@@ -229,6 +253,15 @@ main[data-view=chat]{height:calc(100dvh - 56px);min-height:500px}
  #chat-model{max-width:100%}
  #chat .chat-search input{font-size:16px}
  #chat #chat-filter{flex-basis:100%}
+ #chat #chat-filter:has(~#chat-scan:not([hidden])){flex-basis:0}
+ /* Filter und Ergebnis brauchen hier viel Höhe, deshalb rollt alles zwischen Kopf und Löschleiste. */
+ #chat-manager:has(#chat-scan:not([hidden])){overflow:auto;overscroll-behavior:contain}
+ #chat-manager:has(#chat-scan:not([hidden]))>*{flex:none}
+ #chat-manager:has(#chat-scan:not([hidden]))>:is(:first-child,#chat-bulk){position:sticky;z-index:1;background:var(--panel);margin:-10px;padding:10px}
+ #chat-manager:has(#chat-scan:not([hidden]))>:first-child{top:-10px;margin-bottom:0}
+ #chat-manager:has(#chat-scan:not([hidden]))>#chat-bulk{bottom:-10px;margin-top:auto}
+ #chat-outcome{max-height:none}
+ #chat-viewer>span{flex-basis:calc(100% - 30px)}
  #chat .chat-request>div{flex-basis:100%}
  #chat .chat-actions button{font-size:13px}
  #chat-choices{flex-flow:column}
