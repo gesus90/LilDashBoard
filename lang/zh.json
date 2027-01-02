@@ -30,6 +30,7 @@
   "chat.attach": "添加附件",
   "chat.remove": "移除",
   "chat.download": "下载",
+  "chat.play": "播放",
   "chat.preview": "预览",
   "chat.noPreview": "无法预览。",
   "chat.native": "直接输入",

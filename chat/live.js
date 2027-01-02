@@ -203,6 +203,52 @@
     consoleBtn.onclick = function () {
       if (!socket) signIn('/api/chat/console', {});
     };
+    // Nur Rasterformate mit lesbarer Größe lokal öffnen. Weder Dateiendung
+    // noch der vom Betriebssystem gemeldete Typ garantieren den Inhalt.
+    function localImage(file) {
+      return !/\.(svgz?|html?|xhtml|mhtml|xml)$/i.test(file.name) &&
+        (/^image\/(jpeg|png|gif|webp|bmp)$/.test(file.type) || !file.type && /\.(jpe?g|png|gif|webp|bmp)$/i.test(file.name));
+    }
+    function rasterSize(b) {
+      var tag = function (at, n) { return String.fromCharCode.apply(null, new Uint8Array(b.buffer, at, n)); };
+      if (tag(0, 3) === 'GIF') return [b.getUint16(6, true), b.getUint16(8, true)];
+      if (tag(1, 3) === 'PNG') return [b.getUint32(16), b.getUint32(20)];
+      if (tag(0, 2) === 'BM') return [b.getInt32(18, true), Math.abs(b.getInt32(22, true))];
+      if (tag(0, 4) === 'RIFF' && tag(8, 4) === 'WEBP') {
+        switch (tag(12, 4)) {
+          case 'VP8 ': return [b.getUint16(26, true) & 16383, b.getUint16(28, true) & 16383];
+          case 'VP8L':
+            var bits = b.getUint32(21, true);
+            return [(bits & 16383) + 1, (bits >>> 14 & 16383) + 1];
+          case 'VP8X': return [(b.getUint32(24, true) & 16777215) + 1, (b.getUint32(27, true) & 16777215) + 1];
+        }
+      }
+      if (b.getUint16(0) === 0xffd8) {
+        for (var i = 2; i + 9 <= b.byteLength && b.getUint8(i) === 255;) {
+          var marker = b.getUint8(i + 1);
+          if (marker >= 192 && marker <= 195) return [b.getUint16(i + 7), b.getUint16(i + 5)];
+          if (marker === 218 || marker === 217) break;
+          i += 2 + b.getUint16(i + 2);
+        }
+      }
+      throw new Error();
+    }
+    async function localThumbnail(file) {
+      if (file.size > 64 * 1048576) throw new Error();
+      var size = rasterSize(new DataView(await file.slice(0, 131072).arrayBuffer()));
+      if (Math.min(...size) < 1 || Math.max(...size) > 32768 || size[0] * size[1] > 24000000) throw new Error();
+      var bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      var canvas = el('canvas');
+      try {
+        var scale = Math.min(1, 320 / Math.max(bitmap.width, bitmap.height));
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      } finally {
+        bitmap.close();
+      }
+      return canvas.toDataURL('image/webp', .75);
+    }
     function fileURL(f, mode) { return '/api/chat/files/' + encodeURIComponent(f.id) + '/' + mode; }
     async function previewText(f) {
       if (!f.size) return '';
@@ -210,7 +256,20 @@
       if (!res.ok) throw new Error();
       return await res.text() + (f.size > 4096 ? '\n…' : '');
     }
+    // Plätze für weitere Vorschauen und die übrigen Anfragen freihalten.
+    var uploading = 0;
+    function nextUpload() {
+      var d = pending.find(function (item) { return item.start; });
+      if (!d || uploading >= 2) return;
+      uploading++;
+      d.start();
+      d.start = null;
+    }
     function upload(d, file, progress, done) {
+      d.start = function () { transfer(d, file, progress, done); };
+      nextUpload();
+    }
+    function transfer(d, file, progress, done) {
       var xhr = d.upload = new XMLHttpRequest();
       xhr.open('POST', '/api/chat/files');
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
@@ -218,11 +277,13 @@
       xhr.responseType = 'json';
       xhr.upload.onprogress = function (e) { progress.value = e.loaded; };
       xhr.onloadend = function () {
+        uploading--;
+        nextUpload();
         done(xhr.status === 201 && xhr.response, xhr.status === 413 ? 'fileLimit' : 'fileError');
       };
       xhr.send(file);
     }
     function discard(d) {
       if (d.file) fetch('/api/chat/files/' + d.file.id, { method: 'DELETE' }).catch(function () {});
-      else d.upload.abort();
+      else if (d.upload) d.upload.abort();
     }

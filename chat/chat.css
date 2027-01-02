@@ -215,7 +215,8 @@ main[data-view=chat]{height:calc(100dvh - 56px);min-height:500px}
 .chat-file>div>div,.chat-upload{min-width:0;flex:1}
 .chat-file :is(b,small){display:block}
 #chat .chat-file :is(a,button){padding:6px 9px;color:var(--accent);flex:none}
-.chat-file :is(img,video,audio,iframe){display:block;width:100%;border:none;border-radius:8px;object-fit:contain}
+#chat .chat-file a.chat-picture{display:block;border:0;padding:0;border-radius:8px;cursor:zoom-in}
+.chat-upload img,.chat-file :is(img,video,audio,iframe){display:block;width:100%;border:none;border-radius:8px;object-fit:contain}
 .chat-file :is(img,video){height:clamp(90px,18dvh,200px);margin-bottom:7px}
 .chat-file audio{height:40px;margin-bottom:7px}
 .chat-file iframe{height:45dvh;margin-top:8px}

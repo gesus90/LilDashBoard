@@ -382,3 +382,12 @@ Improvements before release, still version 1.3.0:
 - Fixed along the way: `closable()` in `web/base.js` checked click coordinates without checking `e.target === dialog`, so keyboard activation (`Enter`/`Space`) or synthetic clicks on buttons inside a `<dialog>` could close it.
 - Checked: `gofmt`, `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`, `go build` (Go 1.27.5). Unit tests in `chat_models_test.go` and client tests in `testdata/chat.js` cover free rules, dynamic naming, unknown models, collisions and search/filtering. Verified in headless Chrome on free port `46191` with isolated `HOME` against live model lists of all six providers (399 models, 23 free, no chat messages sent) and the static offline demo across all eight languages at 320, 390, 834 and 1440 px in light and dark themes, with zero console errors and zero horizontal overflow. Global CLI configurations untouched.
 - Open: Firefox, Safari and physical mobile devices unchecked. Deployed to the test server, the NAS and the online demo, then released as tag v1.9.1.
+
+## 2027-01-02 – v1.9.2 Faster media previews in LilChat (Codex)
+
+- Visible draft pictures get a local preview while the original uploads. The chat requests small thumbnails on demand and reuses attachment cards on history updates. Tap an image for the original. Downloads and direct model inputs keep the original bytes.
+- The server checks file access before serving even a cached thumbnail. It limits image dimensions before decoding, handles one conversion at a time and stores up to 60 KB per thumbnail with the attachment. EXIF orientation, transparency, GIF and WebP stills, older messages, agent replies and fork cleanup are covered. Added golang.org/x/image v0.45.0 and its license.
+- Video and audio cards show metadata until Play, then support byte ranges. PDF and text open on demand. HTML and SVG stay download-only. Updated all eight languages and the dot font.
+- Measured with a synthetic 4,201,195-byte JPEG in headless Chromium at 8 Mbit/s and 80 ms latency. First view took 210 ms for 35,654 bytes, down from 4,359 ms. The local draft appeared in 81 ms, down from 8,632 ms.
+- Checked gofmt, go vet, go test, go test -race and go build with Go 1.27.5. Also ran focused tests with Go 1.25.0. Checked the chat, draft and offline demo at 390, 834 and 1440 px in both themes with simulated conversations and no provider calls.
+- Firefox, Safari, physical phones and a real VPN remain untested. Deployed to the test server, the NAS and the online demo, then released as tag v1.9.2.

@@ -4,10 +4,10 @@
 
 **[Live demo](https://lildashboard-demo.pages.dev/)** · **[Documentation](docs/README.md)**
 
-![Version: v1.9.1](https://img.shields.io/badge/Version-v1.9.1-178260?style=flat)
+![Version: v1.9.2](https://img.shields.io/badge/Version-v1.9.2-178260?style=flat)
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00add8?style=flat)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-0f5c43?style=flat)
-![Go dependencies: 2](https://img.shields.io/badge/Go_dependencies-2-2ed573?style=flat)
+![Go dependencies: 3](https://img.shields.io/badge/Go_dependencies-3-2ed573?style=flat)
 ![UI: 8 languages](https://img.shields.io/badge/UI-8_languages-4b5d86?style=flat)
 
 LilDashBoard is a small dashboard for your Linux server. It is a single program that serves one web page for desktop, tablet and phone. It runs without root.

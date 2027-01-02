@@ -75,9 +75,19 @@ Files go to the server as soon as you add them. Only your signed-in device can u
 
 For a file you want back, ask the agent to save it **in the working directory** and name it in the reply. A relative path in backticks works well, including for names with spaces. LilChat also looks for files in completed tool calls and supports embedded media in replies. It does not scan the whole working directory. Files outside it, hidden paths, links, special files and known login files are excluded.
 
-The chat keeps a copy when it finds a file. Pictures, video and audio have inline previews where the browser supports the format. **Preview** opens a PDF in the browser's viewer or shows the first 4 KiB of a text file. Use **↓** for the full file. HTML and SVG are downloads only. The static demo uses sample attachments and stays offline.
+### Previews
 
-Deleting a session removes its attachments. Forks keep shared files until the last reference is deleted. Originals in the working directory are left alone. Agent histories and the provider's own retention rules also apply.
+The chat keeps a copy when it finds a file. **↓** downloads the original. The agent also gets the original bytes when an image is sent directly. The static demo uses sample attachments and stays offline.
+
+- **Pictures** appear as you scroll to them. While an upload is in progress, the browser makes a small preview locally. Tap the picture after upload to open the full image in a new tab. Animated GIF and WebP previews show a still frame.
+- **Video and audio** show the file name, size and format. Press **Play** to load the media. Browsers can request just the byte ranges they need for playback and seeking.
+- **Preview** opens a PDF in the browser's viewer or reads the first 4 KiB of a text file. Other files, including HTML and SVG, are downloads only.
+
+For pictures in messages, including older chats and agent replies, the server creates a thumbnail on first view. It keeps a private copy alongside the attachment, up to 640 pixels on the longest side and 60 KB per picture. Detailed images may use fewer pixels to fit. Browser caches must check access again with the server. No external conversion program is needed.
+
+The server checks image dimensions before decoding and processes one picture at a time. Files above 64 MiB, images above 24 million pixels or 32,768 pixels on either side, and images the decoder cannot read remain available for download without a thumbnail.
+
+Deleting a session removes its attachments and thumbnails. Forks keep shared files until the last reference is deleted. Originals in the working directory are left alone. Agent histories and the provider's own retention rules also apply.
 
 ### File limits
 

@@ -17,7 +17,7 @@ LilDashBoard is one Go program without a separate frontend build. Everything the
 | `settings.go`, `auth.go`, `devices.go`, `audit.go` | Shared settings, logins, signed-in devices, activity log |
 | `terminal.go`, `terminal_session.go`, `terminal_ui.go`, `terminal/` | Web terminal with xterm.js, sessions shared between browsers |
 | `chat.go`, `chat_hub.go`, `chat_models.go`, `chat_session.go`, `chat_ui.go`, `chat/` | LilChat: logins, connected browsers, model formatting, chats and interface |
-| `chat_files.go`, `chat_input.go`, `chat_output.go` | Private storage, transfers, agent inputs and files in replies |
+| `chat_files.go`, `chat_thumbnail.go`, `chat_input.go`, `chat_output.go` | Private storage, transfers, agent inputs and files in replies |
 | `agent.go`, `opencode.go`, `codex.go`, `claude.go`, `agy.go`, `agy_acp.go` | LilChat agents |
 | `demo.go`, `web/demo.js` | Static demo |
 | `lang.go`, `lang/`, `fonts/` | Translations, dot characters, icons and provider logos |
@@ -74,6 +74,6 @@ The version is in `main.go` and in the badge of the [project page](../README.md)
 LilDashBoard is released under the [MIT License](../LICENSE). These parts keep their own licenses:
 
 - The Chinese and Japanese characters are a subset of [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font), licensed under the [SIL Open Font License 1.1](../fonts/OFL.txt).
-- The folder [licenses/](../licenses/) covers [creack/pty](https://github.com/creack/pty), [gorilla/websocket](https://github.com/gorilla/websocket) and the bundled [xterm.js](https://github.com/xtermjs/xterm.js) packages (`@xterm/xterm` 6.0.0 and `@xterm/addon-fit` 0.11.0).
+- The folder [licenses/](../licenses/) covers [creack/pty](https://github.com/creack/pty), [gorilla/websocket](https://github.com/gorilla/websocket), [golang.org/x/image](https://pkg.go.dev/golang.org/x/image) and the bundled [xterm.js](https://github.com/xtermjs/xterm.js) packages (`@xterm/xterm` 6.0.0 and `@xterm/addon-fit` 0.11.0).
 
 Include `licenses/` when you distribute binaries.

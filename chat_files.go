@@ -330,7 +330,7 @@ func (s *chatServer) handleFile(w http.ResponseWriter, r *http.Request) {
 		path += "/" + id
 	}
 	if mode != "" {
-		if mode != "preview" && mode != "download" {
+		if mode != "preview" && mode != "download" && mode != "thumbnail" {
 			http.NotFound(w, r)
 			return
 		}
@@ -413,6 +413,14 @@ func (f *chatFiles) serve(w http.ResponseWriter, r *http.Request, id, mode, devi
 	var head [512]byte
 	n, _ := file.ReadAt(head[:], 0)
 	typ := fileMIME(a.Name, head[:n])
+	if mode == "thumbnail" {
+		if typ != a.MIME || !strings.HasPrefix(typ, "image/") {
+			http.NotFound(w, r)
+			return
+		}
+		f.serveThumbnail(w, r, a, file, fi)
+		return
+	}
 	disp := "attachment"
 	csp := "default-src 'none'; sandbox; frame-ancestors 'none'"
 	if mode == "preview" && typ == a.MIME && typ != "application/octet-stream" {

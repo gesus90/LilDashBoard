@@ -30,6 +30,7 @@
   "chat.attach": "Attach files",
   "chat.remove": "Remove",
   "chat.download": "Download",
+  "chat.play": "Play",
   "chat.preview": "Preview",
   "chat.noPreview": "Preview unavailable.",
   "chat.native": "Direct input",

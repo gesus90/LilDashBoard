@@ -4,7 +4,7 @@
 
 ## Build
 
-You need Linux and [Go](https://go.dev/dl/) 1.25 or newer. Go downloads the two pinned libraries in `go.mod`. The browser assets are included in the repository.
+You need Linux and [Go](https://go.dev/dl/) 1.25 or newer. Go downloads the three pinned libraries in `go.mod`. The browser assets are included in the repository.
 
 ```bash
 git clone https://github.com/gesus90/LilDashBoard.git

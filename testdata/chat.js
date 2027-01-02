@@ -16,16 +16,27 @@ class Element {
   get firstChild() { return this.nodes[0]; }
   get lastChild() { return this.nodes[this.nodes.length - 1]; }
   append(...nodes) { nodes.forEach((n) => { if (n instanceof Element) n.parent = this; this.nodes.push(n); }); }
+  prepend(n) { n.parent = this; this.nodes.unshift(n); }
+  moveBefore(n) { n.remove(); this.append(n); }
+  get isConnected() { return this === page['chat-messages'] || !!this.parent?.isConnected; }
+  async decode() {}
+  async play() { this.playing = true; }
   appendChild(n) { this.append(n); return n; }
   replaceChildren(...nodes) { this.nodes = []; this.append(...nodes); }
   remove() { this.parent.nodes.splice(this.parent.nodes.indexOf(this), 1); }
   querySelector(name) { return (this.found = this.found || {})[name] = this.found[name] || new Element(name); }
-  querySelectorAll() { return []; }
+  querySelectorAll(selector) {
+    return this.children.flatMap(n => [
+      ...(n.tag === selector || '.' + n.className === selector ? [n] : []),
+      ...n.querySelectorAll(selector)
+    ]);
+  }
   getContext() { return { beginPath() {}, arc() {}, fill() {} }; }
   cloneNode() { return new Element(this.tag); }
 }
 for (const name of ['setAttribute', 'addEventListener', 'focus', 'select', 'showModal', 'close', 'scrollIntoView']) Element.prototype[name] = function () {};
 
+let intersect;
 const page = {}, sockets = [], store = { 'lildashboard-chat-session': 'ses_old' };
 const words = { 'chat.retryAt': 'next {time}' };
 Object.assign(globalThis, {
@@ -43,6 +54,8 @@ Object.assign(globalThis, {
   sessionStorage: { getItem: (k) => store[k] || null, setItem: (k, v) => { store[k] = v; }, removeItem: (k) => { delete store[k]; } },
   addEventListener: function () {}, dispatchEvent: function () {}, document: { addEventListener: function () {}, hidden: false },
   fetch: async function () { return { ok: true, json: async () => ({ authenticated: true, chat: true, days: 5 }) }; },
+  bytes: n => [n, "B"],
+  IntersectionObserver: class { constructor(cb) { intersect = cb; } observe() {} unobserve() {} },
   WebSocket: class { constructor() { this.readyState = 1; this.sent = []; sockets.push(this); } send(raw) { this.sent.push(JSON.parse(raw)); } close() {} },
 });
 WebSocket.OPEN = 1;
@@ -247,6 +260,30 @@ const chat = (0, eval)('(function () {\n' + require('node:fs').readFileSync(proc
   $('chat-filter').value = 'Gemma 4 31B';
   $('chat-filter').oninput();
   assert.equal($('chat-list').children.length, 1, 'history filter matches readable name');
+
+  // Erst sichtbare Bildkarten abrufen. Auch nach dem Abgleich bleibt
+  // der laufende Player im DOM. Alle anderen Karten warten auf einen Klick.
+  const media = message('user', 'files');
+  media.files = ['image/jpeg', 'video/mp4', 'audio/wav', 'application/pdf', 'text/plain', 'application/octet-stream']
+    .map((mime, i) => ({ id: String(i), name: 'file' + i, size: 10, mime }));
+  const files = () => receive('history', { id: 'ses_or', messages: [media] });
+  files();
+  const cards = $('chat-messages').querySelectorAll('.chat-file');
+  const img = cards[0].querySelectorAll('img')[0];
+  assert.equal(img.src, undefined);
+  intersect([{ target: img, isIntersecting: true, intersectionRatio: 1 }]);
+  assert.equal(img.src, '/api/chat/files/0/thumbnail');
+  assert.equal(img.parent.href, '/api/chat/files/0/preview');
+  for (const tag of ['audio', 'video', 'iframe', 'pre']) assert.equal($('chat-messages').querySelectorAll(tag).length, 0);
+  assert.equal(cards[5].querySelectorAll('button').length, 0);
+  assert.equal(cards[5].querySelectorAll('a')[0].href, '/api/chat/files/5/download');
+  cards[1].querySelectorAll('button')[0].onclick();
+  const video = cards[1].firstChild;
+  assert.equal(video.src, '/api/chat/files/1/preview');
+  assert.ok(video.playing);
+  files();
+  assert.equal($('chat-messages').querySelectorAll('img')[0], img);
+  assert.equal($('chat-messages').querySelectorAll('video')[0], video);
 
   // Von einem anderen Gerät abgemeldet: Nichts vom Chat bleibt auf der Seite.
   ws.onclose({ code: 4007 });

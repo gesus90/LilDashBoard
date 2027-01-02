@@ -5,24 +5,95 @@
       return !sending && linked && model && !input.disabled && (input.value.trim() || pending.length) &&
         pending.every(function (d) { return d.file; });
     }
+    // Erst bei Sichtbarkeit starten. Auch im Entwurf höchstens ein großes
+    // Bild auf einmal dekodieren, unabhängig von laufenden Übertragungen.
+    var imageJobs = new Map(), visibleImages = new Set(), loadingImages = 0, decoding = false;
+    var imageObserver = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        if (e.isIntersecting && e.intersectionRatio > 0 && imageJobs.has(e.target)) visibleImages.add(e.target);
+        else visibleImages.delete(e.target);
+      });
+      loadVisible();
+    }, { threshold: .001 });
+    function unwatch(img) {
+      imageObserver.unobserve(img);
+      imageJobs.delete(img);
+      visibleImages.delete(img);
+    }
+    function loadVisible() {
+      for (var img of visibleImages) {
+        var job = imageJobs.get(img);
+        if (!img.isConnected) { unwatch(img); continue; }
+        if (job.local ? decoding : loadingImages >= 2) continue;
+        unwatch(img);
+        loadImage(img, job);
+      }
+    }
+    async function loadImage(img, job) {
+      if (job.local) decoding = true;
+      else loadingImages++;
+      try {
+        var url = job.local ? await localThumbnail(job.local) : fileURL(job.file, 'thumbnail');
+        if (!img.isConnected) return;
+        img.src = url;
+        await img.decode();
+      } catch (_) {
+        if (job.local) {
+          // Ein Format, das dieser Browser nicht verkleinern kann, nach
+          // dem Upload einmal vom Server versuchen.
+          job.failed = true;
+          if (job.file && img.isConnected) watchImage(img, { file: job.file });
+        } else {
+          if (img.isConnected) img.parentElement.replaceWith(el('small', '', label('noPreview')));
+        }
+      } finally {
+        if (job.local) decoding = false;
+        else loadingImages--;
+        loadVisible();
+      }
+    }
+    function watchImage(img, job) {
+      imageJobs.set(img, job);
+      imageObserver.observe(img);
+    }
+    function picture(name) {
+      var img = el('img');
+      img.alt = name;
+      img.decoding = 'async';
+      return img;
+    }
+    function forgetImages(node) {
+      node.querySelectorAll('img').forEach(unwatch);
+    }
     function fileCard(f, draft) {
       var box = el('div', 'chat-file'), title = el('div'), head = el('div');
       var size = bytes(f.size).join(' '), kind = f.mime.split('/')[0];
+      if (kind === 'video' || kind === 'audio') size += ' · ' + f.mime;
       title.append(el('b', '', f.name), el('small', '', size + (f.mode ? ' · ' + label(f.mode === 'unavailable' ? 'fileUnavailable' : f.mode) : '')));
       head.append(title);
       box.append(head);
-      if (['image', 'video', 'audio'].includes(kind)) {
-        var media = el(kind === 'image' ? 'img' : kind);
-        if (kind === 'image') {
-          media.alt = f.name;
-          media.loading = 'lazy';
-        } else {
+      if (kind === 'image') {
+        var full = el('a', 'chat-picture'), img = draft && draft.img || picture(f.name);
+        full.href = fileURL(f, 'preview');
+        if (demo) full.download = f.name;
+        else full.target = '_blank';
+        full.rel = 'noopener noreferrer';
+        full.append(img);
+        box.prepend(full);
+        if (!draft || !draft.img || draft.failed) watchImage(img, { file: f });
+      } else if (kind === 'video' || kind === 'audio') {
+        var play = button('▶ ' + label('play'), function () {
+          var media = el(kind);
           media.controls = true;
-          media.preload = 'metadata';
-        }
-        media.onerror = function () { media.replaceWith(el('small', '', label('noPreview'))); };
-        media.src = fileURL(f, 'preview');
-        box.prepend(media);
+          media.playsInline = true;
+          media.preload = 'none';
+          media.onerror = function () { media.replaceWith(el('small', '', label('noPreview'))); };
+          media.src = fileURL(f, 'preview');
+          play.remove();
+          box.prepend(media);
+          media.play().catch(function () {});
+        });
+        head.append(play);
       } else if (f.mime === 'application/pdf' || f.mime === 'text/plain') {
         var view = button(label('preview'), async function () {
           if (box.lastChild !== head) { box.lastChild.remove(); return; }
@@ -50,10 +121,21 @@
       }
       return box;
     }
+    // Beim Abgleich des Verlaufs bleiben Bilder, offene PDFs und laufende
+    // Wiedergabe erhalten. Jede Gruppe nur einmal wiederverwenden (Demo).
+    var fileGroups = new Map();
     function showFiles(body, list) {
       if (!list || !list.length) return;
-      var group = el('div', 'chat-files');
-      list.forEach(function (f) { group.append(fileCard(f, false)); });
+      var key = JSON.stringify([lang, list]), group = fileGroups.get(key);
+      if (group) {
+        fileGroups.delete(key);
+        if (body.moveBefore) body.moveBefore(group, null);
+        else body.append(group);
+        return;
+      }
+      group = el('div', 'chat-files');
+      group.dataset.files = key;
+      list.forEach(function (f) { group.append(fileCard(f)); });
       body.append(group);
     }
     // Externe Adressen nur auf ausdrücklichen Klick öffnen.
@@ -76,12 +158,14 @@
     function userMessage(text, list) {
       var body = el('div', 'chat-me');
       setMessageText(body, text);
-      showFiles(body, list);
       messages.append(body);
+      showFiles(body, list);
     }
     function forgetFiles(sent) {
-      pending.forEach(function (d) { if (!sent) discard(d); });
+      var old = pending;
       pending = [];
+      if (!sent) old.forEach(discard);
+      forgetImages(tray);
       tray.replaceChildren();
     }
     function attach(files) {
@@ -93,16 +177,23 @@
           return;
         }
         var node = el('div', 'chat-draft'), progress = el('progress');
-        var d = { node: node }, remove = button('×', function () {
+        var d = {}, remove = button('×', function () {
           if (sending) return;
           pending.splice(pending.indexOf(d), 1);
           discard(d);
+          forgetImages(node);
           node.remove();
           controls();
         }, 'chat-x');
         remove.setAttribute('aria-label', label('remove') + ' ' + file.name);
         var name = el('div', 'chat-upload', file.name);
         progress.max = file.size || 1;
+        if (!demo && localImage(file)) {
+          d.img = picture(file.name);
+          d.local = file;
+          name.prepend(d.img);
+          watchImage(d.img, d);
+        }
         name.append(progress);
         node.append(name, remove);
         tray.append(node);
@@ -111,7 +202,8 @@
           if (!pending.includes(d)) return;
           if (f) {
             d.file = f;
-            name.replaceWith(fileCard(f, true));
+            if (d.img && !f.mime.startsWith('image/')) unwatch(d.img);
+            name.replaceWith(fileCard(f, d));
           } else {
             progress.replaceWith(el('small', 'chat-danger', label(error)));
           }

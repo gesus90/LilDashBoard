@@ -30,6 +30,7 @@
   "chat.attach": "ファイルを添付",
   "chat.remove": "外す",
   "chat.download": "ダウンロード",
+  "chat.play": "再生",
   "chat.preview": "プレビュー",
   "chat.noPreview": "プレビューできません。",
   "chat.native": "直接入力",

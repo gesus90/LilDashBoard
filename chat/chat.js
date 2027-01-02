@@ -334,13 +334,16 @@
     var duration = durationDialog('chat', setSessionInfo, function () { signOut(label('expired')); });
     $('chat-session').onclick = $('chat-session-card').onclick = duration.open;
     [manager, picker].forEach(closable);
-    function clearChat(keep) {
+    function clearChat(keep, reuse) {
       if (!keep) forgetFiles(false);
       current = '';
       busy = sending = yolo = false;
       retry = null;
       parts.clear();
-      messages.replaceChildren();
+      if (!reuse) {
+        forgetImages(messages);
+        messages.replaceChildren();
+      }
       asks.replaceChildren();
       $('chat-error').textContent = input.value = '';
       input.style.height = '';
@@ -446,7 +449,9 @@
         forgetFiles(true);
       }
       unsure = false;
-      clearChat(same);
+      var previous = same ? Array.from(messages.children) : [];
+      if (same) messages.querySelectorAll('.chat-files').forEach(function (g) { fileGroups.set(g.dataset.files, g); });
+      clearChat(same, same);
       // Ohne Antwort steht der Fehler nicht im Verlauf.
       if (!last || last.info.role === 'user') $('chat-error').textContent = error;
       current = d.id;
@@ -472,6 +477,8 @@
         if (hint) body.append(el('small', '', label(hint)));
         if (d.live && m === last) liveReply = body;
       });
+      fileGroups.clear();
+      previous.forEach(function (row) { forgetImages(row); row.remove(); });
       // Hier wird gerade gearbeitet, vielleicht auf einem anderen Gerät begonnen.
       if (d.live) {
         busy = true;
