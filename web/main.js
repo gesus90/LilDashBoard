@@ -158,10 +158,11 @@ function switchView() {
   if (next !== view) {
     if (view === 'terminal') terminal.leave();
     if (view === 'chat' && chat) chat.leave();
+    var first = !view;
     view = next;
     stopDrives();
     loadDrives();
-    if (view === 'settings' || view === 'processes' || view === 'terminal') loadSettings();
+    if (first || ['settings', 'processes', 'terminal'].includes(view)) loadSettings();
     if (view === 'settings') { loadDevices(); loadLog(); }
     else deviceCode = null;
     tasks = null; // beim nächsten Öffnen wäre die Liste veraltet
@@ -255,6 +256,4 @@ document.addEventListener('DOMContentLoaded', function () {
   addEventListener('pageshow', refresh); // auch der erste Abruf
   new ResizeObserver(queueDraw).observe($('main'));
   applyLang();
-  loadSettings();
-  if (view === 'settings') { loadDevices(); loadLog(); }
 });

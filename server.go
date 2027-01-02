@@ -29,7 +29,7 @@ func (p *packed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 		p.once.Do(func() {
 			var out bytes.Buffer
-			z := gzip.NewWriter(&out)
+			z, _ := gzip.NewWriterLevel(&out, gzip.BestCompression)
 			z.Write(p.raw)
 			z.Close()
 			p.zip = out.Bytes()
