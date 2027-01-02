@@ -96,6 +96,7 @@ function dots(node, s, p, max, least, like) {
 }
 function title() {
   var brand = document.querySelector('.brand'), conn = $('conn'), phone = mode() === 'm';
+  if (phone && !conn.offsetWidth) return; // Vollbild: Navigation erst wieder messen, wenn sie sichtbar ist.
   var max = (phone ? conn.offsetLeft - 6 : innerWidth - conn.offsetWidth - 40) - brand.offsetLeft;
   dots(brand, 'LilDashBoard', phone ? 1.5 : 3, max, 1);
   // Passen auf dem Handy nicht alle Namen in höchstens zwei Zeilen in die Leiste, wird

@@ -48,7 +48,7 @@ The message box and both sides of the conversation use LilDots. Your device supp
 
 Select the whole message text to copy the original Markdown. Select code to copy it with its spacing and indentation. HTML stays plain text, and Markdown images never load automatically.
 
-Choose a model and effort level below the message box. Both lists come from the agents. If a provider is missing, the model list says why.
+Choose a model and effort level below the message box or in the **⋯** menu on a phone. Both lists come from the agents. If a provider is missing, the model list says why.
 
 Model names are formatted dynamically into readable titles with the maker and qualifiers underneath where applicable. Verified free models carry a **FREE** tag and can be filtered with the **All / Free** toggle in the picker. Detection uses price metadata first and falls back to `:free` or `-free` suffixes; when unclear (for example flat-rate subscriptions or unpriced OpenRouter routers), models are not marked free. The raw model ID stays unchanged for requests and saved sessions, remains searchable alongside the readable name and maker, and is shown in tooltips.
 
@@ -61,6 +61,14 @@ Requests in different chats can run at the same time, up to four. You can leave 
 Running requests stop 30 seconds after the last browser has left LilChat, and at once when the last device logs out. Reloading the page does not stop them.
 
 The agents read their models and logins when they start. After signing in to a CLI or adding a key, reload the page or choose **Refresh** in the model list. Both take effect only while no request is running.
+
+### On a phone
+
+After you sign in, LilChat fills the screen. The top bar shows the provider, connection status, model, reasoning effort (when available) and YOLO setting. Tap **‹** to return to the dashboard without signing out.
+
+The message box grows to four lines. Tap **+** to attach files and **↑** to send. While the agent works, the arrow becomes a stop button. Tool requests appear in the conversation. The latest message stays in view when the keyboard opens, unless you scrolled up to read older messages.
+
+Tap **⋯** to open the menu at the bottom of the screen. You can switch models, set the effort, choose **Ask first** or **YOLO**, and open **Sessions** to start a new chat or browse [all sessions on the system](#all-sessions-on-this-system). The menu also has AI usage, the terminal if enabled, your sign-in duration, the dashboard and logout. Tap outside the menu, press Escape or use the Back button to close it.
 
 ## Files and media
 

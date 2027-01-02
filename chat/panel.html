@@ -4,7 +4,7 @@
     <button class="chat-on" id="chat-new" data-t="chat.new"></button>
     <div id="chat-recent"></div>
     <div class="chat-links">
-      <button id="chat-manage" data-t="chat.sessions"></button>
+      <button id="chat-manage" aria-haspopup="dialog" data-t="chat.sessions"></button>
       <button id="chat-info" data-t="usage"></button>
       <button id="chat-session" aria-haspopup="dialog" data-t-label="chat.duration"></button>
       <a id="chat-terminal" href="#terminal" data-t="terminal"></a>
@@ -12,6 +12,14 @@
     </div>
   </aside>
   <div id="chat-center">
+    <div id="chat-bar">
+      <a href="#dashboard" data-t-label="chat.dashboard">‹</a>
+      <div id="chat-title" aria-live="polite">
+        <div><b id="chat-name"></b><i id="chat-status" role="img"></i></div>
+        <div><span id="chat-choice"></span><span id="chat-effort"></span><span id="chat-mode"></span></div>
+      </div>
+      <button id="chat-more" aria-haspopup="dialog" aria-controls="chat-sheet" data-t-label="chat.actions">⋯</button>
+    </div>
     <div id="chat-feed" tabindex="0" role="log" data-t-label="chat">
       <div id="chat-empty"><i class="ic" aria-hidden="true">/*bubble*/</i><span data-t="chat.empty"></span><div id="chat-choices"></div></div>
       <div id="chat-messages"></div>
@@ -34,11 +42,25 @@
           <button id="chat-level" aria-haspopup="dialog"></button>
           <button id="chat-yolo" aria-pressed="false"></button>
           <span id="chat-host"></span>
-          <button id="chat-send" class="chat-go" data-t="chat.send"></button>
-          <button id="chat-stop" class="chat-stop" data-t="chat.stop" hidden></button>
+          <button id="chat-send" class="chat-go" data-t-label="chat.send"><span data-t="chat.send"></span></button>
+          <button id="chat-stop" class="chat-stop" data-t-label="chat.stop" hidden><span data-t="chat.stop"></span></button>
         </div>
       </div>
     </div>
+    <dialog id="chat-sheet" data-t-label="chat.actions">
+      <button class="chat-x" data-t-label="chat.close"></button>
+      <small data-t="chat.selection"></small>
+      <div id="chat-sheet-model"></div>
+      <small data-t="chat.approvals"></small>
+      <div id="chat-sheet-approval">
+        <button id="chat-ask" data-t="chat.ask" aria-pressed="true"></button>
+      </div>
+      <small>LilChat</small>
+      <div id="chat-sheet-chat"></div>
+      <small>LilDashBoard</small>
+      <div id="chat-sheet-dashboard"><a href="#dashboard" data-t="chat.dashboard"></a></div>
+    </dialog>
+    <dialog id="chat-stats" data-t-label="usage"></dialog>
     <dialog id="chat-picker" data-t-label="chat.model">
       <div class="chat-search"><input type="search" id="chat-q" data-t-label="chat.model"><button id="chat-refresh" data-t="log.refresh"></button><button data-t-label="chat.close" class="chat-x">×</button></div>
       <div class="chat-filter" role="group"><button type="button" id="chat-all" data-t="chat.all" aria-pressed="true"></button><button type="button" id="chat-free" data-t="chat.free" aria-pressed="false"></button></div>

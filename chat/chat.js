@@ -59,6 +59,7 @@
       var choice = info ? [modelLabel(info, rawID), modelSub(info)].filter(Boolean).join(' · ') : label('model');
       var free = !!(info && info.free);
       var title = name + ' · ' + (rawID || label('model'));
+      if (phone.matches) phoneHeader(name, title, info);
       var key = title + '|' + choice + '|' + free + '|' + lang;
       headers.forEach(function (head) {
         if (head.dataset.key === key) return;
@@ -79,6 +80,7 @@
       $('chat-send').hidden = busy;
       $('chat-stop').hidden = !busy;
       input.disabled = readOnly;
+      if (phone.matches && input.value && !input.style.height && !viewing) fitDraft();
       $('chat-send').disabled = !sendable();
       add.disabled = readOnly || sending || !linked;
       add.title = label('attach');
@@ -86,7 +88,7 @@
       setText($('chat-link'), linked ? '' : t('connecting'));
       $('chat-new').disabled = $('chat-manage').disabled = sending;
       $('chat-model').disabled = $('chat-level').disabled = busy && !demo || sending || readOnly;
-      $('chat-yolo').disabled = busy || sending || readOnly;
+      $('chat-ask').disabled = $('chat-yolo').disabled = busy || sending || readOnly;
       $('chat-model').replaceChildren();
       if (model) $('chat-model').append(logo(provider.id));
       $('chat-model').append(el('span', 'chat-model-name', model ? modelCompact(provider, model, model.id) : label('model')));
@@ -94,8 +96,10 @@
       $('chat-model').title = model ? names[provider.id] + ' · ' + model.id : label('model');
       $('chat-level').hidden = !model || !model.variants.length;
       setText($('chat-level'), level || label('default'));
+      $('chat-level').setAttribute('aria-label', label('effort') + ' · ' + $('chat-level').textContent);
+      $('chat-ask').setAttribute('aria-pressed', String(!yolo));
       $('chat-yolo').setAttribute('aria-pressed', String(yolo));
-      setText($('chat-yolo'), 'YOLO ' + (yolo ? label('on') : label('off')));
+      setText($('chat-yolo'), phone.matches ? 'YOLO' : yoloText());
       input.placeholder = readOnly ? label('archive') : label('message') + ' …';
       $('chat-empty').hidden = !!messages.childElementCount || busy;
       var choices = $('chat-choices');
@@ -131,7 +135,8 @@
         box.append(button(v || label('default'), function () {
           level = v;
           controls();
-          variants();
+          if (phone.matches) picker.close();
+          else variants();
         }, level === v ? 'chat-on' : ''));
       });
     }
@@ -193,16 +198,19 @@
       if (!list.childElementCount) list.append(el('p', '', t('task.none')));
       variants();
     }
-    function showModels(group) {
+    function showModels(group, effort) {
       $('chat-q').value = group ? names[group.id] : '';
       freeOnly = false;
       models();
+      picker.autofocus = phone.matches;
       picker.showModal();
       var active = $('chat-models').querySelector('.chat-on');
       if (active) active.scrollIntoView({ block: 'center' });
-      $('chat-q').select();
+      if (!phone.matches) $('chat-q').select();
+      else if (effort) $('chat-variants').querySelector('.chat-on')?.focus();
+      else if (active) active.focus({ preventScroll: true });
     }
-    $('chat-model').onclick = $('chat-level').onclick = function () { showModels(); };
+    $('chat-model').onclick = $('chat-level').onclick = function () { showModels(null, this === $('chat-level')); };
     $('chat-all').onclick = function () { freeOnly = false; models(); $('chat-models').scrollTop = 0; };
     $('chat-free').onclick = function () { freeOnly = true; models(); $('chat-models').scrollTop = 0; };
     $('chat-refresh').hidden = !!demo;
@@ -214,7 +222,13 @@
       models();
       $('chat-models').scrollTop = 0;
     };
+    function yoloText() { return 'YOLO ' + (yolo ? label('on') : label('off')); }
+    $('chat-ask').onclick = function () {
+      yolo = false;
+      controls();
+    };
     $('chat-yolo').onclick = function () {
+      if (phone.matches && yolo) return;
       yolo = !yolo && confirm(label('confirm'));
       controls();
     };
@@ -326,12 +340,15 @@
     $('chat-filter').oninput = function () { if (everything) sift(); else manage(); };
     $('chat-archive').onclick = function () { archive = true; manage(); };
     $('chat-active').onclick = function () { archive = false; manage(); };
-    $('chat-info').onclick = function () { info.classList.toggle('open'); };
-    info.querySelector('button').onclick = function () { info.classList.remove('open'); };
+    $('chat-info').onclick = function () {
+      if (phone.matches) stats.showModal();
+      else info.classList.toggle('open');
+    };
     function renderSessionInfo() {
       var days = sessionState.days;
       duration.draw(sessionState);
       durationButton($('chat-session'), days);
+      if (phone.matches) $('chat-session').append(' ' + label('keep'));
       $('chat-session-card').replaceChildren(el('b', '', durationText(days, true)));
       if (days && sessionState.expiresAt) $('chat-session-card').append(el('small', '', expiryText(sessionState)));
     }
@@ -634,11 +651,17 @@
           break;
         default: receiveSystem(type, d); return;
       }
-      if (bottom) feed.scrollTop = feed.scrollHeight;
+      if (bottom) {
+        follow = true;
+        feed.scrollTop = feed.scrollHeight;
+      }
     }
-    input.oninput = function () {
+    function fitDraft() {
       input.style.height = 'auto';
       input.style.height = input.scrollHeight + 'px';
+    }
+    input.oninput = function () {
+      fitDraft();
       $('chat-send').disabled = !sendable();
     };
     input.onkeydown = function (e) {
@@ -712,14 +735,16 @@
       usagePanel();
     }
     function leave() {
+      sheet.close();
+      stats.close();
       picker.close();
       manager.close();
       duration.close();
       info.classList.remove('open');
     }
     $('chat-terminal').hidden = !$('terminal');
-    $('chat-close').hidden = !!demo;
     $('chat-close').onclick = logout;
+    /*PHONE*/
     /*ADAPTER*/
     return { draw: draw, leave: leave, hide: hide };
   }

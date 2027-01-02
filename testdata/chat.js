@@ -39,6 +39,7 @@ class Element {
 for (const name of ['setAttribute', 'addEventListener', 'focus', 'select', 'showModal', 'close', 'scrollIntoView']) Element.prototype[name] = function () {};
 
 let intersect;
+const phone = { matches: false, addEventListener(_, fn) { this.change = fn; }, set(value) { this.matches = value; this.change(); } };
 const page = {}, sockets = [], store = { 'lildashboard-chat-session': 'ses_old' };
 const words = { 'chat.retryAt': 'next {time}' };
 Object.assign(globalThis, {
@@ -52,6 +53,8 @@ Object.assign(globalThis, {
   weekOf: function () { return null; },
   PROVIDERS: new Proxy({}, { get: function () { return ['', '<svg/>']; } }),
   LOCALE: 'en', lang: 'en', demo: null, data: null, view: 'chat', root: { dataset: {} },
+  window: {}, matchMedia: () => phone,
+  ResizeObserver: class { observe() {} },
   location: { protocol: 'https:', host: 'test' },
   sessionStorage: { getItem: (k) => store[k] || null, setItem: (k, v) => { store[k] = v; }, removeItem: (k) => { delete store[k]; } },
   addEventListener: function () {}, dispatchEvent: function () {}, document: { addEventListener: function () {}, hidden: false },
@@ -275,9 +278,30 @@ const chat = (0, eval)('(function () {\n' + require('node:fs').readFileSync(proc
   assert.equal($('chat-model').title, 'Gemini · agy · gemini-4-neon');
   assert.deepEqual(sent(), [{ action: 'close' }], 'switching agent closes previous session');
   $('chat-text').value = 'ping';
+
+  // Das Handy übernimmt Auswahl und Entwurf und verwendet dieselben Freigaben.
+  phone.set(true);
+  assert.equal($('chat-model').parent, $('chat-sheet-model'));
+  assert.equal($('chat-manage').parent, $('chat-sheet-chat'));
+  assert.equal($('chat-send').parent, $('chat-panel').querySelector('.chat-line'));
+  assert.deepEqual(['name', 'choice', 'effort', 'mode'].map(k => $('chat-' + k).textContent),
+    ['Gemini · agy', 'Neon 4', ' · low', ' · YOLO chat.off']);
+  globalThis.confirm = () => false;
+  $('chat-yolo').onclick();
+  assert.equal($('chat-mode').textContent, ' · YOLO chat.off');
+  globalThis.confirm = () => true;
+  $('chat-yolo').onclick();
+  assert.equal($('chat-mode').textContent, ' · YOLO chat.on');
+  $('chat-ask').onclick();
   $('chat-send').onclick();
-  assert.equal(sent()[0].model, 'gemini-4-neon', 'real model ID is sent to server');
+  const command = sent()[0];
+  assert.deepEqual([command.model, command.variant, command.text, command.yolo], ['gemini-4-neon', 'low', 'ping', false]);
   receive('started', { id: 'ses_agy', text: 'ping', own: true });
+  assert.equal($('chat-stop').hidden, false);
+  assert.equal($('chat-status').title, 'code.running');
+  phone.set(false);
+  assert.equal($('chat-stop').parent, $('chat-panel').querySelector('.chat-options'));
+  assert.equal($('chat-yolo').textContent, 'YOLO chat.off');
   // Verlauf zeigt lesbare Namen und findet sowohl Name als auch rohe ID.
   receive('sessions', [{ id: 'ses_or', title: 'Chat OR', metadata: {}, time: { updated: 2, archived: 0 }, model: { id: 'google/gemma-4-31b-it:free', providerID: 'openrouter' } }]);
   $('chat-manage').onclick();

@@ -30,7 +30,8 @@
         head.dataset.key = '';
       });
       $('chat-model').title = '';
-      ['choices', 'recent', 'list', 'bulk', 'rail', 'models', 'variants', 'folder', 'model'].forEach(function (id) {
+      $('chat-title').title = '';
+      ['choices', 'recent', 'list', 'bulk', 'rail', 'models', 'variants', 'folder', 'model', 'name', 'choice', 'effort', 'mode'].forEach(function (id) {
         $('chat-' + id).replaceChildren();
       });
       code.value = $('chat-filter').value = $('chat-q').value = '';

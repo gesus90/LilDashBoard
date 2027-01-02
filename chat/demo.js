@@ -4,7 +4,10 @@
     function hide() {}
     function checkSession() {}
     function signOut() {}
-    function logout() {}
+    function logout() {
+      leaveChat(false);
+      location.replace('#dashboard');
+    }
     var sampleText = 'LilDashBoard · Demo\nCPU 12%   RAM 34%   SSD 62%';
     var sampleFile = { id: 'report', name: 'status.txt', size: sampleText.length + 1, mime: 'text/plain', mode: 'native' };
     var plot = el('canvas');
