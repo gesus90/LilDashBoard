@@ -305,13 +305,15 @@ func cacheTotals(root string, ids []int) (l1, l2, l3 num) {
 			total[c.level] += size // NaN bleibt NaN
 		}
 	}
-	level := func(name string) num {
-		if v, ok := total[name]; ok {
-			return v
-		}
-		return none
+	return lookup(total, "1"), lookup(total, "2"), lookup(total, "3")
+}
+
+// lookup liefert none, wenn es den Wert nicht gibt.
+func lookup[K comparable](values map[K]num, key K) num {
+	if v, ok := values[key]; ok {
+		return v
 	}
-	return level("1"), level("2"), level("3")
+	return none
 }
 
 // cacheBytes liest Größen wie "1280K".
@@ -464,10 +466,7 @@ func (t topology) measure(prev, cur map[int]cpuTime, ghz map[int]num) cpuInfo {
 			c.Threads = slices.Clone(c.Threads)
 			for k := range c.Threads {
 				th := &c.Threads[k]
-				th.Load = load(prev, cur, th.ID)
-				if v, ok := ghz[th.ID]; ok {
-					th.GHz = v
-				}
+				th.Load, th.GHz = load(prev, cur, th.ID), lookup(ghz, th.ID)
 			}
 		}
 	}
@@ -508,12 +507,7 @@ func parseMeminfo(text string) memInfo {
 			vals[strings.TrimSuffix(f[0], ":")] = parseNum(f[1]) * 1024
 		}
 	}
-	get := func(name string) num {
-		if v, ok := vals[name]; ok {
-			return v
-		}
-		return none
-	}
+	get := func(name string) num { return lookup(vals, name) }
 	positive := func(v num) num {
 		if v >= 0 {
 			return v

@@ -23,6 +23,8 @@ LilDashBoard is one Go program without a separate frontend build. Everything the
 | `contrib/smart/`, `contrib/spd/`, `internal/` | Optional root helpers and the code they share with the server |
 | `DONE.md` | Work log |
 
+At startup, `page.go` puts the page together from `web/`, `chat/` and `terminal/`. Names like `/*chip*/` in these files are placeholders for icons, logos, fonts and data. Comments and indentation are left out of the delivered page.
+
 ## Checks
 
 ```bash

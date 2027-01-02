@@ -66,7 +66,7 @@ func update(lang, font string) error {
 }
 
 // glyphs liest die gesuchten Zeichen aus einer BDF-Datei, eine Zeile je Zeichen
-// im Format von dotChars.
+// im Format von chars.txt.
 func glyphs(path string, wanted map[rune]bool) (lines []string, err error) {
 	file, err := os.Open(path)
 	if err != nil {
